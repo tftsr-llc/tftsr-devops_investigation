@@ -11,6 +11,7 @@ pub mod db_drivers;
 pub mod docs;
 pub mod integrations;
 pub mod kube;
+pub mod licensing;
 pub mod mcp;
 pub mod metrics;
 pub mod ollama;
