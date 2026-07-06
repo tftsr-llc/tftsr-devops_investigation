@@ -1839,7 +1839,7 @@ export interface QueryResult {
     nullable: boolean;
     primary_key: boolean;
   }>;
-  rows: any[][];
+  rows: unknown[][];
   total_rows: number;
   execution_time_ms: number;
 }
@@ -2241,14 +2241,14 @@ export const exportQueryResultsCmd = (
 export const previewCsvFileCmd = (filePath: string, limit: number) =>
   invoke<{
     columns: string[];
-    rows: any[][];
+    rows: unknown[][];
     totalRows: number;
   }>("preview_csv_file", { filePath, limit });
 
 export const previewJsonFileCmd = (filePath: string, limit: number) =>
   invoke<{
     columns: string[];
-    rows: any[][];
+    rows: unknown[][];
     totalRows: number;
   }>("preview_json_file", { filePath, limit });
 

@@ -2,7 +2,6 @@
 
 import { useState } from 'react';
 import { ChevronRight, ChevronDown, Database, Table, Columns } from 'lucide-react';
-import { Button } from '@/components/ui';
 
 export interface TreeNode {
   id: string;

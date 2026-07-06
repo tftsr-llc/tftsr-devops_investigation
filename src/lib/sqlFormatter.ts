@@ -34,7 +34,7 @@ export function formatSQLForDatabase(sql: string, dbType: string): string {
   };
 
   return formatSQL(sql, {
-    language: (languageMap[dbType] || 'sql') as any,
+    language: (languageMap[dbType] || 'sql') as FormatOptions['language'],
     uppercase: true,
   });
 }

@@ -1,9 +1,9 @@
 // Query History Page
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Button, Input } from '@/components/ui';
-import { RefreshCw, Search, Play, Trash2 } from 'lucide-react';
+import { RefreshCw, Search, Play } from 'lucide-react';
 import { useDatabaseStore } from '@/stores/databaseStore';
 import { getQueryHistoryCmd, searchQueryHistoryCmd } from '@/lib/tauriCommands';
 import { toast } from 'sonner';
@@ -17,24 +17,7 @@ export function QueryHistoryPage() {
   const [searchTerm, setSearchTerm] = useState('');
   const [loading, setLoading] = useState(false);
 
-  useEffect(() => {
-    if (activeConnectionId) {
-      loadHistory();
-    }
-  }, [activeConnectionId]);
-
-  useEffect(() => {
-    if (searchTerm) {
-      const filtered = history.filter((item) =>
-        item.queryText.toLowerCase().includes(searchTerm.toLowerCase())
-      );
-      setFilteredHistory(filtered);
-    } else {
-      setFilteredHistory(history);
-    }
-  }, [searchTerm, history]);
-
-  const loadHistory = async () => {
+  const loadHistory = useCallback(async () => {
     if (!activeConnectionId) {
       toast.error('No active connection');
       return;
@@ -50,7 +33,24 @@ export function QueryHistoryPage() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [activeConnectionId]);
+
+  useEffect(() => {
+    if (activeConnectionId) {
+      loadHistory();
+    }
+  }, [activeConnectionId, loadHistory]);
+
+  useEffect(() => {
+    if (searchTerm) {
+      const filtered = history.filter((item) =>
+        item.queryText.toLowerCase().includes(searchTerm.toLowerCase())
+      );
+      setFilteredHistory(filtered);
+    } else {
+      setFilteredHistory(history);
+    }
+  }, [searchTerm, history]);
 
   const handleSearch = async () => {
     if (!activeConnectionId || !searchTerm) return;

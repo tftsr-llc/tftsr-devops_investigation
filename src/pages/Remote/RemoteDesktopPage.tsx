@@ -436,7 +436,7 @@ function SessionView({ session, onDisconnect }: SessionViewProps) {
       // the user explicitly disconnects. The WebSocket might reconnect,
       // and stopping the session prematurely causes the black screen issue.
     };
-  }, [session.websocket_url]);
+  }, [session.websocket_url, sendResize]);
 
   const sendInput = (payload: Record<string, unknown>) => {
     if (wsRef.current?.readyState === WebSocket.OPEN) {
