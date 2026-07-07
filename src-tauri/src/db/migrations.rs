@@ -582,6 +582,27 @@ pub fn run_migrations(conn: &Connection) -> anyhow::Result<()> {
              ALTER TABLE database_connections ADD COLUMN ssh_private_key_encrypted TEXT;
              ALTER TABLE database_connections ADD COLUMN ssh_key_passphrase_encrypted TEXT;",
         ),
+        (
+            // Singleton row (id always 1) -- a single-seat desktop app has exactly
+            // one active license at a time, either online (license_key_encrypted +
+            // machine_id) or offline (offline_cert), never both. last_ok_server_time/
+            // monotonic_high_water are the online path's grace-period evidence (see
+            // licensing::grace); unused in offline mode, where the certificate's own
+            // signature and TTL are re-verified fresh on every launch instead.
+            "043_create_licensing",
+            "CREATE TABLE IF NOT EXISTS licensing (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                mode TEXT NOT NULL CHECK (mode IN ('online', 'offline')),
+                license_key_encrypted TEXT,
+                machine_id TEXT,
+                fingerprint TEXT,
+                offline_cert TEXT,
+                last_ok_server_time TEXT,
+                monotonic_high_water TEXT,
+                entitlements TEXT NOT NULL DEFAULT '[]',
+                updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+            );",
+        ),
     ];
 
     for (name, sql) in migrations {
@@ -1925,5 +1946,49 @@ users:
             )
             .unwrap();
         assert_eq!(stored, "enc:sshpw");
+    }
+
+    #[test]
+    fn test_043_licensing_singleton_row_enforced() {
+        let conn = setup_test_db();
+
+        conn.execute(
+            "INSERT INTO licensing (id, mode, license_key_encrypted, machine_id, fingerprint, entitlements)
+             VALUES (1, 'online', 'enc:key', 'mach_1', 'fp_1', '[\"PRO\"]')",
+            [],
+        )
+        .expect("first singleton insert must succeed");
+
+        let second = conn.execute("INSERT INTO licensing (id, mode) VALUES (2, 'online')", []);
+        assert!(
+            second.is_err(),
+            "a second row (or any id != 1) must be rejected by the CHECK constraint"
+        );
+
+        let bad_mode = conn.execute(
+            "INSERT OR REPLACE INTO licensing (id, mode) VALUES (1, 'not-a-real-mode')",
+            [],
+        );
+        assert!(
+            bad_mode.is_err(),
+            "mode must be constrained to online/offline"
+        );
+    }
+
+    #[test]
+    fn test_043_licensing_offline_row_omits_online_only_columns() {
+        let conn = setup_test_db();
+
+        conn.execute(
+            "INSERT INTO licensing (id, mode, offline_cert, entitlements)
+             VALUES (1, 'offline', '-----BEGIN LICENSE FILE-----...-----END LICENSE FILE-----', '[\"PRO\"]')",
+            [],
+        )
+        .expect("offline-mode insert with no online columns must succeed");
+
+        let mode: String = conn
+            .query_row("SELECT mode FROM licensing WHERE id = 1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(mode, "offline");
     }
 }

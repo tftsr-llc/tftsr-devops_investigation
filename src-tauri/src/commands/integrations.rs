@@ -439,6 +439,7 @@ pub async fn initiate_oauth(
         let pty_sessions = app_state.pty_sessions.clone();
         let proxmox_clusters = app_state.proxmox_clusters.clone();
         let rdp_manager = app_state.rdp_manager.clone();
+        let license_state = app_state.license_state.clone();
 
         tokio::spawn(async move {
             let db_pool_manager = Arc::new(tokio::sync::Mutex::new(
@@ -460,6 +461,7 @@ pub async fn initiate_oauth(
                 proxmox_clusters,
                 rdp_manager,
                 db_pool_manager,
+                license_state,
             };
             while let Some(callback) = callback_rx.recv().await {
                 tracing::info!("Received OAuth callback for state: {}", callback.state);

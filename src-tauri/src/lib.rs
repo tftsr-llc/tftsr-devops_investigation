@@ -143,6 +143,7 @@ pub fn run() {
         pty_sessions: Arc::new(crate::shell::SessionManager::new()),
         rdp_manager: Arc::new(std::sync::Mutex::new(crate::remote::rdp::RdpManager::new())),
         db_pool_manager,
+        license_state: Arc::new(Mutex::new(None)),
     };
     let stronghold_salt = format!(
         "tftsr-stronghold-salt-v1-{:x}",
@@ -180,6 +181,9 @@ pub fn run() {
             // Note: Kubeconfig auto-detection is implemented in shell::kubeconfig::auto_detect_kubeconfig
             // but not called at startup because it requires database access which may not be initialized yet.
             // Users can manually upload kubeconfig files via the frontend UI.
+
+            // Online license revalidation (no-ops for offline-mode/no-license installs)
+            crate::licensing::scheduler::spawn(app.handle().clone());
 
             Ok(())
         })
@@ -635,6 +639,11 @@ pub fn run() {
             commands::proxmox::get_pbs_node_status,
             // Proxmox Subscription Update
             commands::proxmox::update_subscription,
+            // Licensing
+            licensing::commands::activate_license,
+            licensing::commands::import_offline_license,
+            licensing::commands::license_status,
+            licensing::commands::deactivate_license,
         ])
         .run(tauri::generate_context!())
         .expect("Error running Troubleshooting and RCA Assistant application");

@@ -154,6 +154,12 @@ pub struct AppState {
     pub rdp_manager: Arc<std::sync::Mutex<crate::remote::rdp::RdpManager>>,
     /// Database connection pool manager for multi-database support
     pub db_pool_manager: Arc<TokioMutex<crate::db_drivers::DatabasePoolManager>>,
+    /// Cached last-computed license state. `None` until the first read (either
+    /// `license_status` or the startup revalidation tick computes it from the
+    /// `licensing` DB table) -- lets `license_status` answer UI polls without
+    /// a network call or DB read on every invocation. Short-lived
+    /// `std::sync::Mutex`.
+    pub license_state: Arc<Mutex<Option<crate::licensing::LicenseState>>>,
 }
 
 /// Determine the application data directory.
