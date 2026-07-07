@@ -1,6 +1,6 @@
 [package]
 name = "trcaa"
-version = "3.1.0"
+version = "4.0.0"
 edition = "2021"
 license = "MIT"
 
@@ -152,5 +152,6 @@ keyring = { version = "3.0", features = ["sync-secret-service"] }
 [profile.release]
 opt-level = "s"
 strip = true
+
 
 
