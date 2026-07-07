@@ -45,6 +45,51 @@ AES-256-GCM helper used above. Decrypted values are only ever used in-process to
 the SSH tunnel; `commands/database.rs`'s list/get connection paths never return the
 decrypted secret to the frontend, only whether a credential is configured.
 
+**Licensing (v4.0.0):** `licensing.license_key_encrypted` (migration 043 — see
+[Database](Database.md)) uses the same `integrations::auth::encrypt_token` helper. The
+offline license certificate (`licensing.offline_cert`) is stored as plain text — it is a
+verifiable signed artifact rather than a bare credential, and SQLCipher already encrypts
+the whole database in release builds.
+
+---
+
+## Licensing Cryptography (v4.0.0)
+
+See [Licensing](Licensing.md) for the full design; security-relevant details only below.
+
+**Offline license files** are verified via Ed25519 signature (`ed25519-dalek`, verify-only
+— no signing/RNG capability exists client-side). The account's public key is a hardcoded
+default in `licensing::commands` (not a secret — it exists specifically to be embedded in
+client binaries), overridable via `TRCAA_KEYGEN_PUBLIC_KEY` for testing. Verification
+happens fresh on every app launch — a stored certificate is treated as untrusted disk
+input each time, never cached as pre-verified. All of signature validity, hardware
+fingerprint match, and file-TTL expiry must pass before any entitlement is trusted; a
+failure on any single check rejects the whole certificate.
+
+**Online license validation** (`licensing::client`) talks to the self-hosted Keygen
+instance over TLS with no response-signature verification (`Keygen-Signature` header) —
+a live, directly-connected TLS session already covers this path's threat model (no proxy
+chain, no cached/replayed response to defend against). Response signing matters for the
+offline path instead, precisely because that certificate has no live channel protecting it.
+
+**Machine activation auth**: our Keygen policies use `authenticationStrategy: LICENSE`
+with signed (`ED25519_SIGN`-scheme) keys, which requires the non-standard
+`Authorization: License <key>` header — a plain `Bearer <key>` is rejected
+(`TOKEN_INVALID`). Confirmed against the live instance before shipping, since generic
+Keygen documentation describes Bearer auth for license-key authentication (true only for
+simpler, unsigned key schemes).
+
+**Hardware fingerprint** (`licensing::fingerprint`) is derived from the OS platform
+identifier (via the `machine-uid` crate) but SHA-256 hashed before use or transmission —
+the literal platform UUID is never sent to the licensing server or persisted anywhere.
+
+**Grace-period clock-rollback resistance** (`licensing::grace`): the persisted
+"monotonic high-water mark" is anchored to the licensing server's own reported
+timestamp, never the local system clock, so winding the local clock backward cannot
+extend the 72h offline grace window. See [Licensing](Licensing.md) for the accepted
+limitations of this design (it is not a defense against a permanently frozen clock
+combined with permanent disconnection — no purely client-side check can be).
+
 ---
 
 ## PII Redaction

@@ -426,6 +426,28 @@ The project ships two update channels:
 |----------|---------|---------|
 | `auto-tag.yml` | push to `master` | Stable release, wiki sync, CHANGELOG committed back to master |
 | `release-beta.yml` | push to `beta` | Pre-release, no wiki sync |
+| `sync-beta.yml` | push to `master` | Merges `master` into `beta` so `beta` never falls behind — internal to Gitea only, unrelated to the GitHub mirror below |
+
+### GitHub mirror sync — removed for v4.0.0
+
+`sync-outbound.yml`, `sync-inbound.yml`, and `release-mirror-github.yml` (a
+bidirectional Gitea⇄GitHub sync with the public mirror `msicie/apollo_nxt-trcaa`) were
+**permanently removed** starting with v4.0.0: this repo now carries proprietary
+licensing-adjacent code (`src-tauri/src/licensing/`) that must never reach that public
+mirror. The sync engine scripts they called (`scripts/sync/reconcile.sh`,
+`mirror_prs.sh`, `test_reconcile.sh`) and their GitHub-side workflow reference copies
+(`scripts/sync/github/gitea-sync-notify.yml`, `release-beta.yml`) were removed in the
+same change, since they have no remaining caller.
+
+**Manual follow-up required outside this repo's push access**: the GitHub-side
+workflows deployed at `msicie/apollo_nxt-trcaa`'s `.github/workflows/` —
+`gitea-sync-notify.yml` and `release-beta.yml` — still exist on GitHub and need to be
+removed there directly (`gh workflow disable` or delete via the GitHub UI/API), since
+that repo's `.github/` directory was never part of the sync surface itself and this
+repo has no push access to it.
+
+`sync-beta.yml` (above) is unaffected — it is a purely internal Gitea `master → beta`
+merge with no GitHub involvement at all.
 
 ### Beta tag numbering
 
