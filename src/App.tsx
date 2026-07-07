@@ -24,6 +24,7 @@ import {
   Settings,
   Database,
   Wrench,
+  KeyRound,
 } from "lucide-react";
 import { Toaster } from "sonner";
 import { SidebarNav, type NavItem } from "@/components/SidebarNav";
@@ -77,6 +78,8 @@ import { ProxmoxConsolePage } from "@/pages/Proxmox/ConsolePage";
 import { ProxmoxShellPage } from "@/pages/Proxmox/ShellPage";
 import { ProxmoxSettings } from "@/pages/Settings/Proxmox";
 import { Updater } from "@/pages/Settings/Updater";
+import { License } from "@/pages/Settings/License";
+import { LicenseBanner } from "@/components/LicenseBanner";
 import { RouteErrorBoundary } from "@/components/RouteErrorBoundary";
 
 // Database Management Pages
@@ -158,6 +161,7 @@ const settingsNavItem: NavItem = {
     { id: "settings-mcp", to: "/settings/mcp", icon: Plug, label: "MCP Servers" },
     { id: "settings-security", to: "/settings/security", icon: Shield, label: "Security" },
     { id: "settings-updater", to: "/settings/updater", icon: RefreshCw, label: "Updater" },
+    { id: "settings-license", to: "/settings/license", icon: KeyRound, label: "License" },
     { id: "settings-proxmox", to: "/settings/proxmox", icon: Settings, label: "Proxmox" },
   ],
 };
@@ -288,6 +292,7 @@ export default function App() {
 
         {/* Main content */}
         <main className="overflow-y-auto bg-background">
+          <LicenseBanner />
           <RouteErrorBoundary>
           <Routes>
             <Route path="/" element={<Dashboard />} />
@@ -327,6 +332,7 @@ export default function App() {
           <Route path="/proxmox/console/:clusterId/:node/:vmid/:kind" element={<ProxmoxConsolePage />} />
           <Route path="/proxmox/shell/:clusterId/:node" element={<ProxmoxShellPage />} />
           <Route path="/settings/updater" element={<Updater />} />
+          <Route path="/settings/license" element={<License />} />
           <Route path="/settings/proxmox" element={<ProxmoxSettings />} />
             <Route path="/settings/integrations" element={<Integrations />} />
             <Route path="/settings/mcp" element={<MCPServers />} />

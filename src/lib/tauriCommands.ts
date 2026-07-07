@@ -2309,3 +2309,25 @@ export interface ExplainResult {
 
 export const explainQueryCmd = (connectionId: string, query: string) =>
   invoke<ExplainResult>("explain_query", { connectionId: connectionId, query });
+
+// ─── Licensing ───────────────────────────────────────────────────────────────
+// Mirrors the Rust `LicenseState` enum (src-tauri/src/licensing/mod.rs), which
+// serializes with `#[serde(tag = "type")]` -- each variant is a `type` literal
+// discriminant plus its own fields.
+
+export type LicenseState =
+  | { type: "Unlicensed" }
+  | { type: "ValidOnline"; entitlements: string[]; machines_used: number; machines_max: number | null }
+  | { type: "ValidOffline"; entitlements: string[]; expiry: string | null }
+  | { type: "Grace"; entitlements: string[]; expires_at: string }
+  | { type: "Locked"; reason: string };
+
+export const activateLicenseCmd = (key: string) =>
+  invoke<LicenseState>("activate_license", { key });
+
+export const importOfflineLicenseCmd = (certText: string) =>
+  invoke<LicenseState>("import_offline_license", { certText: certText });
+
+export const licenseStatusCmd = () => invoke<LicenseState>("license_status");
+
+export const deactivateLicenseCmd = () => invoke<void>("deactivate_license");
