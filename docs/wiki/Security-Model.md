@@ -235,6 +235,40 @@ MCP server support introduces external tool execution capabilities. The followin
 
 ---
 
+## Infra Secrets (trcaa-website — HashiCorp Vault)
+
+Distinct from the Tauri app's own secret storage (Stronghold/SQLCipher above)
+— this covers the deployed website/GLPI/Directus/SSO infra under
+`trcaa-website/infra/`, which previously relied on plaintext, gitignored
+`.env` files on the Docker host.
+
+- **Backend:** self-hosted HashiCorp Vault, 3-node Raft (integrated storage)
+  cluster across 172.0.0.100 / 172.0.0.29 / 172.0.0.30, reachable at
+  `vault.tftsr.com`. Full topology, bootstrap, and runbooks:
+  `trcaa-website/infra/vault/README.md`.
+- **Secret organization:** two KV-v2 mounts — `trcaa/` (this project) and
+  `tftsr/` (scaffold for unrelated future projects), never shared.
+- **Runtime delivery:** a Vault Agent process (AppRole auth, CIDR-bound to
+  172.0.0.100) renders `trcaa/data/*` directly into the same `.env` filenames
+  the existing compose stacks already read via `env_file:` — no app compose
+  file needed to change shape.
+- **Unseal:** automatic via a dedicated single-node Transit Vault
+  (`vault-seal`, 172.0.0.29:8210) — no unseal keys or scripts on disk
+  anywhere in the main cluster's path. `vault-seal` itself is still manually
+  (Shamir) unsealed by design, to avoid reintroducing a plaintext-key
+  automation problem.
+- **Human admin access:** Keycloak OIDC, bound to the `master` realm
+  (idm.tftsr.com) — deliberately separate from the `trcaa` realm used for
+  end-user/staff SSO elsewhere in this infra. A `vault-admins` Vault identity
+  group is aliased to a Keycloak `Administrators` group in `master`; members
+  get the `admin-full` policy (full access, including `sudo`).
+- **Legacy instance:** an undocumented, bare-metal Vault instance was found
+  already running on 172.0.0.100 during this rollout (file storage, no HA,
+  no IaC) and was decommissioned (archived, not migrated) — see
+  `trcaa-website/infra/vault/docs/decommission-legacy-vault.md`.
+
+---
+
 ## Security Checklist for New Features
 
 - [ ] Does it send data externally? → Add audit log entry
