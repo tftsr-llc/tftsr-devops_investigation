@@ -6,6 +6,7 @@ import {
   activateLicenseCmd,
   deactivateLicenseCmd,
   importOfflineLicenseCmd,
+  licenseEnforcementEnabledCmd,
   licenseStatusCmd,
   type LicenseState,
 } from "@/lib/tauriCommands";
@@ -17,7 +18,14 @@ interface LicenseStoreState {
   isLoading: boolean;
   error: string | null;
 
+  /** Whether this build enforces licensing (false in debug and in release
+   * built `--no-default-features`). Build-constant, fetched once. `null`
+   * until loaded -- treated as "enforced" by consumers until proven otherwise
+   * so a slow/failed fetch never accidentally unlocks paid UI. */
+  enforcementEnabled: boolean | null;
+
   refresh: () => Promise<void>;
+  loadEnforcement: () => Promise<void>;
   activate: (key: string) => Promise<void>;
   importOffline: (certText: string) => Promise<void>;
   deactivate: () => Promise<void>;
@@ -32,6 +40,7 @@ export const useLicenseStore = create<LicenseStoreState>((set) => ({
   licenseState: null,
   isLoading: false,
   error: null,
+  enforcementEnabled: null,
 
   refresh: async () => {
     set({ isLoading: true, error: null });
@@ -40,6 +49,15 @@ export const useLicenseStore = create<LicenseStoreState>((set) => ({
       set({ licenseState: state, isLoading: false });
     } catch (err) {
       set({ error: String(err), isLoading: false });
+    }
+  },
+
+  loadEnforcement: async () => {
+    try {
+      const enabled = await licenseEnforcementEnabledCmd();
+      set({ enforcementEnabled: enabled });
+    } catch {
+      // Leave `null` -- consumers treat unknown as enforced (fail closed).
     }
   },
 

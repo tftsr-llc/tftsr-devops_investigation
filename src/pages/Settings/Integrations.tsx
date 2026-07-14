@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from "react";
 import { ExternalLink, Check, X, Loader2, Key, Globe, Lock } from "lucide-react";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "@/lib/invoke";
 import {
   Card,
   CardHeader,

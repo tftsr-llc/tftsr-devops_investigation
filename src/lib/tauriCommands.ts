@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "@/lib/invoke";
 
 // ─── Types matching Rust backend models ───────────────────────────────────────
 
@@ -2340,3 +2340,10 @@ export const importOfflineLicenseCmd = (certText: string) =>
 export const licenseStatusCmd = () => invoke<LicenseState>("license_status");
 
 export const deactivateLicenseCmd = () => invoke<void>("deactivate_license");
+
+/** Whether the backend enforces licensing for this build. Debug builds and
+ * release builds compiled `--no-default-features` return `false`, so the UI
+ * can skip all lock badges/upsell panels — the Rust guards are authoritative
+ * either way; this is purely a UX affordance. */
+export const licenseEnforcementEnabledCmd = () =>
+  invoke<boolean>("license_enforcement_enabled");

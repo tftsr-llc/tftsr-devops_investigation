@@ -5,7 +5,7 @@
 // Proxmox client module
 // Provides TypeScript client wrapper for Proxmox API
 
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "@/lib/invoke";
 import { ClusterInfo, ClusterType } from "./domain";
 
 /**

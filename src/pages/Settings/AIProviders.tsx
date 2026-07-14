@@ -1,5 +1,8 @@
 import React, { useState, useEffect } from "react";
 import { Plus, Pencil, Trash2, CheckCircle, XCircle, Zap } from "lucide-react";
+import { InlineUpsell } from "@/components/InlineUpsell";
+import { ENTITLEMENTS } from "@/lib/entitlements";
+import { useEntitlement } from "@/hooks/useEntitlement";
 import {
   Card,
   CardHeader,
@@ -71,6 +74,7 @@ const emptyProvider: ProviderConfig = {
 };
 
 export default function AIProviders() {
+  const { entitled: agenticEntitled } = useEntitlement(ENTITLEMENTS.AGENTIC);
   const {
     ai_providers,
     active_provider,
@@ -314,6 +318,9 @@ export default function AIProviders() {
             </CardTitle>
           </CardHeader>
           <CardContent className="space-y-4">
+            {form.provider_type !== "ollama" && (
+              <InlineUpsell code={ENTITLEMENTS.CLOUD_AI} />
+            )}
             <div className="grid grid-cols-2 gap-4">
               <div className="space-y-2">
                 <Label>Name</Label>
@@ -575,8 +582,9 @@ export default function AIProviders() {
                     </div>
                   )}
 
-                  {/* Tool Calling Support Toggle */}
+                  {/* Tool Calling Support Toggle — agentic is a paid feature */}
                   <div className="space-y-2 pt-4 border-t">
+                    {!agenticEntitled && <InlineUpsell code={ENTITLEMENTS.AGENTIC} />}
                     <div className="flex items-center justify-between">
                       <div className="space-y-0.5">
                         <Label htmlFor="supports-tool-calling" className="text-base">Tool Calling Support</Label>
@@ -588,17 +596,18 @@ export default function AIProviders() {
                         id="supports-tool-calling"
                         type="checkbox"
                         checked={form.supports_tool_calling ?? false}
+                        disabled={!agenticEntitled}
                         onChange={(e) =>
                           setForm({ ...form, supports_tool_calling: e.target.checked })
                         }
-                        className="h-5 w-5 rounded border-gray-300 text-primary focus:ring-primary cursor-pointer"
+                        className="h-5 w-5 rounded border-gray-300 text-primary focus:ring-primary cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
                       />
                     </div>
                     <Button
                       variant="outline"
                       size="sm"
                       onClick={handleAutoDetectToolCalling}
-                      disabled={isTestingConnection || isDetectingToolCalling}
+                      disabled={isTestingConnection || isDetectingToolCalling || !agenticEntitled}
                       className="w-full"
                     >
                       <Zap className="w-4 h-4 mr-2" />

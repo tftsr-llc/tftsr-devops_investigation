@@ -20,10 +20,15 @@ export function LicenseBanner() {
   const licenseState = useLicenseStore((s) => s.licenseState);
   const setLicenseState = useLicenseStore((s) => s.setLicenseState);
   const refresh = useLicenseStore((s) => s.refresh);
+  const loadEnforcement = useLicenseStore((s) => s.loadEnforcement);
 
   useEffect(() => {
+    // Both are app-global and fetched once here: the banner is always
+    // mounted (App shell), so this is the single startup fetch that also
+    // primes the entitlement hooks used by RequireEntitlement/SidebarNav.
     void refresh();
-  }, [refresh]);
+    void loadEnforcement();
+  }, [refresh, loadEnforcement]);
 
   useEffect(() => {
     let unlisten: UnlistenFn | undefined;
