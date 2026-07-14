@@ -645,6 +645,7 @@ pub fn run() {
             licensing::commands::import_offline_license,
             licensing::commands::license_status,
             licensing::commands::deactivate_license,
+            licensing::commands::license_enforcement_enabled,
         ])
         .run(tauri::generate_context!())
         .expect("Error running Troubleshooting and RCA Assistant application");
