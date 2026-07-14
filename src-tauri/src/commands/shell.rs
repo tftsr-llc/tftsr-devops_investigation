@@ -82,6 +82,7 @@ pub async fn upload_kubeconfig(
     content: String,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     // Generate ID
     let id = uuid::Uuid::now_v7().to_string();
 
@@ -122,6 +123,7 @@ pub async fn upload_kubeconfig(
 
 #[tauri::command]
 pub fn list_kubeconfigs(state: State<'_, AppState>) -> Result<Vec<KubeconfigInfo>, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let db = state.db.lock().map_err(|e| e.to_string())?;
 
     let mut stmt = db
@@ -147,6 +149,7 @@ pub fn list_kubeconfigs(state: State<'_, AppState>) -> Result<Vec<KubeconfigInfo
 
 #[tauri::command]
 pub fn activate_kubeconfig(id: String, state: State<'_, AppState>) -> Result<(), String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let db = state.db.lock().map_err(|e| e.to_string())?;
 
     // Deactivate all configs
@@ -165,6 +168,7 @@ pub fn activate_kubeconfig(id: String, state: State<'_, AppState>) -> Result<(),
 
 #[tauri::command]
 pub fn delete_kubeconfig(id: String, state: State<'_, AppState>) -> Result<(), String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let db = state.db.lock().map_err(|e| e.to_string())?;
 
     db.execute("DELETE FROM kubeconfig_files WHERE id = ?1", params![&id])
@@ -179,6 +183,7 @@ pub async fn respond_to_shell_approval(
     decision: String, // "deny", "allow_once", "allow_session"
     state: State<'_, AppState>,
 ) -> Result<(), String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     // Retrieve the pending approval channel
     let sender = {
         let mut approvals = state.pending_approvals.lock().await;
@@ -205,6 +210,7 @@ pub fn list_command_executions(
     issue_id: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<Vec<CommandExecution>, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let db = state.db.lock().map_err(|e| e.to_string())?;
 
     let (query, params_vec): (String, Vec<String>) = if let Some(issue_id) = issue_id {
@@ -258,6 +264,7 @@ pub fn list_command_executions(
 
 #[tauri::command]
 pub async fn check_kubectl_installed(_state: State<'_, AppState>) -> Result<KubectlStatus, String> {
+    crate::licensing::guard::require(&_state, crate::licensing::guard::Entitlement::Kubernetes)?;
     match crate::shell::kubectl::locate_kubectl() {
         Ok(path) => {
             // Try to get version
@@ -323,6 +330,7 @@ pub async fn start_pty_exec_session(
     pod: String,
     container: Option<String>,
 ) -> Result<String, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     // Get active kubeconfig — the guard ensures the temp file is removed
     // if anything between here and `disarm()` fails.
     let kubeconfig_guard: Option<KubeconfigGuard> = {
@@ -393,6 +401,7 @@ pub async fn start_pty_attach_session(
     pod: String,
     container: Option<String>,
 ) -> Result<String, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     // Get active kubeconfig — the guard ensures the temp file is removed
     // if anything between here and `disarm()` fails.
     let kubeconfig_guard: Option<KubeconfigGuard> = {
@@ -458,6 +467,7 @@ pub async fn send_pty_stdin(
     session_id: String,
     data: Vec<u8>,
 ) -> Result<(), String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     state
         .pty_sessions
         .send_stdin(&session_id, data)
@@ -473,6 +483,7 @@ pub async fn resize_pty_session(
     rows: u16,
     cols: u16,
 ) -> Result<(), String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     state
         .pty_sessions
         .resize_session(&session_id, rows, cols)
@@ -486,6 +497,7 @@ pub async fn terminate_pty_session(
     state: State<'_, AppState>,
     session_id: String,
 ) -> Result<(), String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     state
         .pty_sessions
         .terminate_session(&session_id)
@@ -496,6 +508,7 @@ pub async fn terminate_pty_session(
 /// List all active PTY sessions
 #[tauri::command]
 pub async fn list_pty_sessions(state: State<'_, AppState>) -> Result<Vec<PtySessionInfo>, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let sessions = state.pty_sessions.list_sessions().await;
 
     Ok(sessions

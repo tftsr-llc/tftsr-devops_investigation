@@ -8,6 +8,17 @@ use crate::ai::{AnalysisResult, ChatResponse, Message, ProviderInfo};
 use crate::db::models::{AiConversation, AiMessage, AuditEntry};
 use crate::state::{AppState, ProviderConfig};
 
+/// Cloud AI providers are gated on `CLOUD_AI`; local Ollama chat stays free.
+/// Mirrors the provider-kind logic used for OpenAI-compat detection.
+fn provider_is_cloud(config: &ProviderConfig) -> bool {
+    let kind = if config.provider_type.is_empty() {
+        config.name.as_str()
+    } else {
+        config.provider_type.as_str()
+    };
+    kind != "ollama"
+}
+
 #[tauri::command]
 pub async fn analyze_logs(
     issue_id: String,
@@ -15,6 +26,9 @@ pub async fn analyze_logs(
     provider_config: ProviderConfig,
     state: State<'_, AppState>,
 ) -> Result<AnalysisResult, String> {
+    if provider_is_cloud(&provider_config) {
+        crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::CloudAi)?;
+    }
     // Load log file contents — only redacted files may be sent to an AI provider
     let mut log_contents = String::new();
     {
@@ -189,6 +203,13 @@ pub async fn chat_message(
     app_handle: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<ChatResponse, String> {
+    if provider_is_cloud(&provider_config) {
+        crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::CloudAi)?;
+    }
+    // Agentic tool-calling is a paid feature even over local Ollama.
+    if provider_config.supports_tool_calling.unwrap_or(false) {
+        crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Agentic)?;
+    }
     // Find or create a conversation for this issue + provider
     let conversation_id = {
         let db = state.db.lock().map_err(|e| e.to_string())?;
@@ -642,7 +663,11 @@ pub async fn chat_message(
 #[tauri::command]
 pub async fn test_provider_connection(
     provider_config: ProviderConfig,
+    state: State<'_, AppState>,
 ) -> Result<ChatResponse, String> {
+    if provider_is_cloud(&provider_config) {
+        crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::CloudAi)?;
+    }
     let provider = create_provider(&provider_config);
     let messages = vec![Message {
         role: "user".into(),
@@ -662,7 +687,13 @@ pub async fn test_provider_connection(
 }
 
 #[tauri::command]
-pub async fn detect_tool_calling_support(provider_config: ProviderConfig) -> Result<bool, String> {
+pub async fn detect_tool_calling_support(
+    provider_config: ProviderConfig,
+    state: State<'_, AppState>,
+) -> Result<bool, String> {
+    if provider_is_cloud(&provider_config) {
+        crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::CloudAi)?;
+    }
     use crate::ai::{Tool, ToolParameters};
     use std::collections::HashMap;
     use tracing::info;

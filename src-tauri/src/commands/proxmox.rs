@@ -42,6 +42,7 @@ pub async fn add_proxmox_cluster(
     password: String,
     state: State<'_, AppState>,
 ) -> Result<ClusterInfo, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Proxmox)?;
     // Authenticate immediately — this verifies credentials and gives us a live
     // ticketed client. If auth fails we return early before touching the DB.
     let mut client = ProxmoxClient::new(&connection.url, connection.port, &username);
@@ -113,6 +114,7 @@ pub async fn add_proxmox_cluster(
 /// Remove a Proxmox cluster
 #[tauri::command]
 pub async fn remove_proxmox_cluster(id: String, state: State<'_, AppState>) -> Result<(), String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Proxmox)?;
     // Remove from database
     {
         let db = state
@@ -138,6 +140,7 @@ pub async fn remove_proxmox_cluster(id: String, state: State<'_, AppState>) -> R
 pub async fn list_proxmox_clusters(
     state: State<'_, AppState>,
 ) -> Result<Vec<ClusterInfoWithHealth>, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Proxmox)?;
     let db_clusters = {
         let db = state
             .db
@@ -290,6 +293,11 @@ async fn get_proxmox_client_for_cluster(
     cluster_id: &str,
     state: &State<'_, AppState>,
 ) -> Result<Arc<Mutex<crate::proxmox::ProxmoxClient>>, String> {
+    // Single choke point: every Proxmox operation resolves its client here
+    // (162 call sites), so gating here covers all of them. Cluster-CRUD
+    // commands that never call this are guarded individually below.
+    crate::licensing::guard::require(state, crate::licensing::guard::Entitlement::Proxmox)?;
+
     // First, try to get from in-memory pool
     let cached = {
         let clusters = state.proxmox_clusters.lock().await;
@@ -382,6 +390,7 @@ pub async fn update_proxmox_cluster(
     password: &str,
     state: State<'_, AppState>,
 ) -> Result<ClusterInfo, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Proxmox)?;
     let credentials = serde_json::json!({ "password": password, "username": username });
     let encrypted_credentials = crate::integrations::auth::encrypt_token(
         &serde_json::to_string(&credentials).map_err(|e| e.to_string())?,
@@ -3106,6 +3115,7 @@ pub async fn connect_proxmox_cluster(
     cluster_id: String,
     state: State<'_, AppState>,
 ) -> Result<bool, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Proxmox)?;
     let (url, port, username, encrypted_credentials) = {
         let db = state
             .db
@@ -3165,6 +3175,7 @@ pub async fn disconnect_proxmox_cluster(
     cluster_id: String,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Proxmox)?;
     let mut clusters = state.proxmox_clusters.lock().await;
     clusters.remove(&cluster_id);
     Ok(())
