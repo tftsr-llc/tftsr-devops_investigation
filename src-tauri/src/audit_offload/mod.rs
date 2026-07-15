@@ -13,6 +13,8 @@
 pub mod config;
 pub mod pg;
 pub mod sink;
+pub mod worker;
 
 pub use config::OffloadSettings;
 pub use sink::{AuditRow, DocRow, IssueRow, OffloadSink};
+pub use worker::{run_tick, TickOutcome};
