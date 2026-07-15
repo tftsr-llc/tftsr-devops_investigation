@@ -10051,6 +10051,8 @@ dependencies = [
  "flate2",
  "futures",
  "hex",
+ "hkdf 0.12.4",
+ "hmac 0.12.1",
  "http 1.4.2",
  "image",
  "infer 0.15.0",

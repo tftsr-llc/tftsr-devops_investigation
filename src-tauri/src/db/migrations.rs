@@ -603,6 +603,104 @@ pub fn run_migrations(conn: &Connection) -> anyhow::Result<()> {
                 updated_at TEXT NOT NULL DEFAULT (datetime('now'))
             );",
         ),
+        (
+            // Team shared audit trail (Phase 7, TEAM_AUDIT). Peers replicate each
+            // other's audit chain + incident history READ-ONLY over a LAN Noise
+            // channel; everything a peer sends is quarantined in these peer_*
+            // tables, keyed by origin_node_id, and never presented as editable.
+            "044_create_peer_nodes",
+            "CREATE TABLE IF NOT EXISTS peer_nodes (
+                node_id TEXT PRIMARY KEY,
+                display_name TEXT NOT NULL DEFAULT '',
+                static_pubkey TEXT NOT NULL DEFAULT '',
+                paired INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'discovered',
+                last_error TEXT NOT NULL DEFAULT '',
+                first_seen TEXT NOT NULL DEFAULT (datetime('now')),
+                last_seen TEXT NOT NULL DEFAULT (datetime('now'))
+            );",
+        ),
+        (
+            "045_create_peer_audit_log",
+            "CREATE TABLE IF NOT EXISTS peer_audit_log (
+                origin_node_id TEXT NOT NULL,
+                id TEXT NOT NULL,
+                timestamp TEXT NOT NULL DEFAULT '',
+                action TEXT NOT NULL DEFAULT '',
+                entity_type TEXT NOT NULL DEFAULT '',
+                entity_id TEXT NOT NULL DEFAULT '',
+                user_id TEXT NOT NULL DEFAULT '',
+                details TEXT NOT NULL DEFAULT '{}',
+                prev_hash TEXT NOT NULL DEFAULT '',
+                entry_hash TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY (origin_node_id, id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_peer_audit_origin_ts
+                ON peer_audit_log(origin_node_id, timestamp);",
+        ),
+        (
+            "046_create_peer_issues",
+            "CREATE TABLE IF NOT EXISTS peer_issues (
+                origin_node_id TEXT NOT NULL,
+                id TEXT NOT NULL,
+                title TEXT NOT NULL DEFAULT '',
+                description TEXT NOT NULL DEFAULT '',
+                severity TEXT NOT NULL DEFAULT 'medium',
+                status TEXT NOT NULL DEFAULT 'open',
+                category TEXT NOT NULL DEFAULT 'general',
+                source TEXT NOT NULL DEFAULT 'manual',
+                created_at TEXT NOT NULL DEFAULT '',
+                updated_at TEXT NOT NULL DEFAULT '',
+                resolved_at TEXT,
+                assigned_to TEXT NOT NULL DEFAULT '',
+                tags TEXT NOT NULL DEFAULT '[]',
+                PRIMARY KEY (origin_node_id, id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_peer_issues_origin_updated
+                ON peer_issues(origin_node_id, updated_at);
+            CREATE TABLE IF NOT EXISTS peer_resolution_steps (
+                origin_node_id TEXT NOT NULL,
+                id TEXT NOT NULL,
+                issue_id TEXT NOT NULL,
+                step_order INTEGER NOT NULL DEFAULT 0,
+                why_question TEXT NOT NULL DEFAULT '',
+                answer TEXT NOT NULL DEFAULT '',
+                evidence TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY (origin_node_id, id)
+            );
+            CREATE TABLE IF NOT EXISTS peer_timeline_events (
+                origin_node_id TEXT NOT NULL,
+                id TEXT NOT NULL,
+                issue_id TEXT NOT NULL,
+                event_type TEXT NOT NULL DEFAULT '',
+                description TEXT NOT NULL DEFAULT '',
+                metadata TEXT NOT NULL DEFAULT '{}',
+                created_at TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY (origin_node_id, id)
+            );
+            CREATE TABLE IF NOT EXISTS peer_documents (
+                origin_node_id TEXT NOT NULL,
+                id TEXT NOT NULL,
+                issue_id TEXT NOT NULL,
+                doc_type TEXT NOT NULL DEFAULT '',
+                title TEXT NOT NULL DEFAULT '',
+                content_md TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL DEFAULT 0,
+                updated_at INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (origin_node_id, id)
+            );",
+        ),
+        (
+            "047_create_peer_sync_state",
+            "CREATE TABLE IF NOT EXISTS peer_sync_state (
+                origin_node_id TEXT NOT NULL,
+                datatype TEXT NOT NULL,
+                high_water TEXT NOT NULL DEFAULT '',
+                updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+                PRIMARY KEY (origin_node_id, datatype)
+            );",
+        ),
     ];
 
     for (name, sql) in migrations {

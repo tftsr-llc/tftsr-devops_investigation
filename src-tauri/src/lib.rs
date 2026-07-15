@@ -21,6 +21,7 @@ pub mod remote;
 pub mod secure_storage;
 pub mod shell;
 pub mod state;
+pub mod team;
 
 use sha2::{Digest, Sha256};
 use state::AppState;
