@@ -701,6 +701,34 @@ pub fn run_migrations(conn: &Connection) -> anyhow::Result<()> {
                 PRIMARY KEY (origin_node_id, datatype)
             );",
         ),
+        (
+            // Enterprise audit/history offload to a customer PostgreSQL (Phase 8,
+            // AUDIT_OFFLOAD). Singleton config row; the DB password is stored
+            // AES-256-GCM-encrypted. High-water marks make the offload worker
+            // resumable + idempotent; origin_fingerprint keys this machine's rows
+            // on the shared server.
+            "048_create_audit_offload",
+            "CREATE TABLE IF NOT EXISTS audit_offload (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                enabled INTEGER NOT NULL DEFAULT 0,
+                host TEXT NOT NULL DEFAULT '',
+                port INTEGER NOT NULL DEFAULT 5432,
+                dbname TEXT NOT NULL DEFAULT '',
+                username TEXT NOT NULL DEFAULT '',
+                password_encrypted TEXT NOT NULL DEFAULT '',
+                require_tls INTEGER NOT NULL DEFAULT 1,
+                offload_audit INTEGER NOT NULL DEFAULT 1,
+                offload_issues INTEGER NOT NULL DEFAULT 1,
+                schema_name TEXT NOT NULL DEFAULT 'trcaa_offload',
+                origin_fingerprint TEXT NOT NULL DEFAULT '',
+                high_water_audit TEXT NOT NULL DEFAULT '',
+                high_water_issues TEXT NOT NULL DEFAULT '',
+                schema_ready INTEGER NOT NULL DEFAULT 0,
+                last_error TEXT NOT NULL DEFAULT '',
+                last_success_at TEXT NOT NULL DEFAULT '',
+                updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+            );",
+        ),
     ];
 
     for (name, sql) in migrations {

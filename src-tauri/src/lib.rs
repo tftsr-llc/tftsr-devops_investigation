@@ -3,6 +3,7 @@
 
 pub mod ai;
 pub mod audit;
+pub mod audit_offload;
 
 pub mod cli;
 pub mod commands;
