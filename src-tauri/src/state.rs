@@ -163,6 +163,9 @@ pub struct AppState {
     /// Team shared-audit-trail runtime (Phase 7, `TEAM_AUDIT`): holds the running
     /// LAN supervisor (when sharing is on) and the live discovered-peer map.
     pub team: Arc<crate::team::TeamRuntime>,
+    /// Audit-offload runtime (Phase 8, `AUDIT_OFFLOAD`): the background worker
+    /// mirroring audit/incident history to a customer PostgreSQL.
+    pub offload: Arc<crate::audit_offload::OffloadRuntime>,
 }
 
 /// Determine the application data directory.

@@ -147,6 +147,7 @@ pub fn run() {
         db_pool_manager,
         license_state: Arc::new(Mutex::new(None)),
         team: Arc::new(crate::team::TeamRuntime::new()),
+        offload: Arc::new(crate::audit_offload::OffloadRuntime::new()),
     };
     let stronghold_salt = format!(
         "tftsr-stronghold-salt-v1-{:x}",
@@ -195,6 +196,14 @@ pub fn run() {
                 use tauri::Manager;
                 let state = team_handle.state::<AppState>();
                 crate::team::commands::resume_if_enabled(&state).await;
+            });
+
+            // Resume audit offload (Phase 8) if enabled + entitled.
+            let offload_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                use tauri::Manager;
+                let state = offload_handle.state::<AppState>();
+                crate::audit_offload::commands::resume_if_enabled(&state).await;
             });
 
             Ok(())
@@ -668,6 +677,11 @@ pub fn run() {
             team::commands::team_list_peer_audit,
             team::commands::team_list_peer_issues,
             team::commands::team_verify_peer_chain,
+            // Enterprise audit offload (Phase 8)
+            audit_offload::commands::offload_status,
+            audit_offload::commands::offload_save_config,
+            audit_offload::commands::offload_test_connection,
+            audit_offload::commands::offload_set_enabled,
         ])
         .run(tauri::generate_context!())
         .expect("Error running Troubleshooting and RCA Assistant application");

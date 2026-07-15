@@ -487,6 +487,7 @@ pub async fn initiate_oauth(
                 db_pool_manager,
                 license_state,
                 team: Arc::new(crate::team::TeamRuntime::new()),
+                offload: Arc::new(crate::audit_offload::OffloadRuntime::new()),
             };
             while let Some(callback) = callback_rx.recv().await {
                 tracing::info!("Received OAuth callback for state: {}", callback.state);

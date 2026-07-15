@@ -10,11 +10,13 @@
 //! `docs/plans/audit-offload-design.md`. Built in phases: 8a config + sink
 //! (this), 8b worker, 8c commands + UI.
 
+pub mod commands;
 pub mod config;
 pub mod pg;
 pub mod sink;
 pub mod worker;
 
+pub use commands::OffloadRuntime;
 pub use config::OffloadSettings;
 pub use sink::{AuditRow, DocRow, IssueRow, OffloadSink};
 pub use worker::{run_tick, TickOutcome};
