@@ -43,6 +43,17 @@ impl PgSink {
             .await?;
         Ok(Self { pool })
     }
+
+    /// Connect from a full `postgres://…` URL (used by the env-gated integration
+    /// test; TLS is controlled by the URL's `sslmode`).
+    pub async fn connect_url(url: &str) -> Result<Self> {
+        let pool = PgPoolOptions::new()
+            .max_connections(2)
+            .acquire_timeout(Duration::from_secs(10))
+            .connect(url)
+            .await?;
+        Ok(Self { pool })
+    }
 }
 
 /// DDL for the offload schema. `schema` must already be validated.
@@ -211,5 +222,64 @@ mod tests {
         assert!(ddl.contains("PRIMARY KEY (origin_fingerprint, id, updated_at)"));
         // Chain columns carry through for server-side verification.
         assert!(ddl.contains("prev_hash") && ddl.contains("entry_hash"));
+    }
+
+    /// Real-Postgres round trip. Runs only when `TRCAA_TEST_PG_URL` is set (e.g.
+    /// against a throwaway `docker run --rm -e POSTGRES_PASSWORD=pw -p 5432:5432 postgres:16`
+    /// with `TRCAA_TEST_PG_URL=postgres://postgres:pw@localhost:5432/postgres?sslmode=disable`).
+    /// Skipped otherwise so the suite needs no database.
+    #[tokio::test]
+    async fn real_pg_round_trip_is_idempotent() {
+        let Ok(url) = std::env::var("TRCAA_TEST_PG_URL") else {
+            eprintln!("skipping real_pg_round_trip_is_idempotent: set TRCAA_TEST_PG_URL");
+            return;
+        };
+        let schema = "trcaa_offload_it";
+        let sink = PgSink::connect_url(&url).await.expect("connect");
+        sink.ping().await.expect("ping");
+        sink.ensure_schema(schema).await.expect("ensure_schema");
+        // Fresh start for a deterministic count.
+        sqlx::query(&format!(
+            "DELETE FROM {schema}.audit_log WHERE origin_fingerprint = 'it-fp'"
+        ))
+        .execute(&sink.pool)
+        .await
+        .unwrap();
+
+        let rows = vec![
+            AuditRow {
+                id: "it1".into(),
+                timestamp: "t1".into(),
+                action: "create".into(),
+                entity_type: "issue".into(),
+                entity_id: "1".into(),
+                user_id: "local".into(),
+                details: "{}".into(),
+                prev_hash: "".into(),
+                entry_hash: "h1".into(),
+            },
+            AuditRow {
+                id: "it2".into(),
+                timestamp: "t2".into(),
+                action: "resolve".into(),
+                entity_type: "issue".into(),
+                entity_id: "1".into(),
+                user_id: "local".into(),
+                details: "{}".into(),
+                prev_hash: "h1".into(),
+                entry_hash: "h2".into(),
+            },
+        ];
+        sink.write_audit(schema, "it-fp", &rows).await.unwrap();
+        // Re-writing the same rows must not error (ON CONFLICT DO NOTHING) or dup.
+        sink.write_audit(schema, "it-fp", &rows).await.unwrap();
+
+        let n: i64 = sqlx::query_scalar(&format!(
+            "SELECT count(*) FROM {schema}.audit_log WHERE origin_fingerprint = 'it-fp'"
+        ))
+        .fetch_one(&sink.pool)
+        .await
+        .unwrap();
+        assert_eq!(n, 2, "idempotent: two rows, no duplicates");
     }
 }
