@@ -66,6 +66,30 @@ impl NodeKeypair {
     pub fn public_hex(&self) -> String {
         to_hex(&self.public)
     }
+
+    /// Serialize as `privhex:pubhex` for at-rest storage (in the SQLCipher DB).
+    pub fn to_storage(&self) -> String {
+        format!("{}:{}", to_hex(&self.private), to_hex(&self.public))
+    }
+
+    /// Parse a `privhex:pubhex` storage string.
+    pub fn from_storage(s: &str) -> Result<Self> {
+        let (priv_hex, pub_hex) = s.split_once(':').context("malformed keypair storage")?;
+        Ok(Self {
+            private: from_hex(priv_hex).context("bad private key hex")?,
+            public: from_hex(pub_hex).context("bad public key hex")?,
+        })
+    }
+}
+
+fn from_hex(s: &str) -> Result<Vec<u8>> {
+    if !s.len().is_multiple_of(2) {
+        bail!("odd-length hex");
+    }
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).context("invalid hex digit"))
+        .collect()
 }
 
 impl std::fmt::Debug for NodeKeypair {

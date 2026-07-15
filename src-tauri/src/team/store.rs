@@ -11,6 +11,8 @@
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
+use super::transport::NodeKeypair;
+
 /// Peer lifecycle status. String-backed to match the `peer_nodes.status` column.
 pub mod status {
     /// Seen via discovery, not yet paired.
@@ -185,6 +187,65 @@ pub fn set_high_water(
     Ok(())
 }
 
+// ── Node identity + settings (persisted in the SQLCipher-encrypted DB) ──
+
+const K_NODE_ID: &str = "team.node_id";
+const K_KEYPAIR: &str = "team.keypair";
+pub const K_DISPLAY_NAME: &str = "team.display_name";
+pub const K_ENABLED: &str = "team.enabled";
+
+pub fn get_setting(conn: &Connection, key: &str) -> anyhow::Result<Option<String>> {
+    let v = conn
+        .query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| {
+            r.get::<_, String>(0)
+        })
+        .optional()?;
+    Ok(v)
+}
+
+pub fn set_setting(conn: &Connection, key: &str, value: &str) -> anyhow::Result<()> {
+    conn.execute(
+        "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, datetime('now'))
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')",
+        rusqlite::params![key, value],
+    )?;
+    Ok(())
+}
+
+/// This node's stable id + static keypair + display name.
+pub struct NodeIdentity {
+    pub node_id: String,
+    pub keypair: NodeKeypair,
+    pub display_name: String,
+}
+
+/// Load this node's identity, generating and persisting it on first use. The
+/// keypair lives in the SQLCipher-encrypted DB (encrypted at rest).
+pub fn load_or_create_identity(conn: &Connection) -> anyhow::Result<NodeIdentity> {
+    let node_id = match get_setting(conn, K_NODE_ID)? {
+        Some(id) => id,
+        None => {
+            let id = uuid::Uuid::now_v7().to_string();
+            set_setting(conn, K_NODE_ID, &id)?;
+            id
+        }
+    };
+    let keypair = match get_setting(conn, K_KEYPAIR)? {
+        Some(s) => NodeKeypair::from_storage(&s)?,
+        None => {
+            let kp = NodeKeypair::generate()?;
+            set_setting(conn, K_KEYPAIR, &kp.to_storage())?;
+            kp
+        }
+    };
+    let display_name = get_setting(conn, K_DISPLAY_NAME)?.unwrap_or_default();
+    Ok(NodeIdentity {
+        node_id,
+        keypair,
+        display_name,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -306,5 +367,25 @@ mod tests {
         let peers = list_peers(&conn).unwrap();
         assert_eq!(peers.len(), 2);
         assert_eq!(peers[0].node_id, "pair");
+    }
+
+    #[test]
+    fn identity_is_generated_once_then_stable() {
+        let conn = db();
+        let a = load_or_create_identity(&conn).unwrap();
+        let b = load_or_create_identity(&conn).unwrap();
+        assert_eq!(a.node_id, b.node_id);
+        assert_eq!(a.keypair.to_storage(), b.keypair.to_storage());
+        assert!(!a.node_id.is_empty());
+        assert_eq!(a.keypair.public.len(), 32);
+    }
+
+    #[test]
+    fn settings_round_trip() {
+        let conn = db();
+        assert_eq!(get_setting(&conn, "k").unwrap(), None);
+        set_setting(&conn, "k", "v1").unwrap();
+        set_setting(&conn, "k", "v2").unwrap();
+        assert_eq!(get_setting(&conn, "k").unwrap().as_deref(), Some("v2"));
     }
 }
