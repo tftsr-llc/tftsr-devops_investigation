@@ -24,7 +24,7 @@ jobs:
         shell: bash
         env:
           REPOSITORY: ${{ github.repository }}
-          GITEA_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITEA_TOKEN: ${{ secrets.TFT_GITEA_TOKEN }}
         run: |
           set -euo pipefail
           git init
