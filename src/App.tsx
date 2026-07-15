@@ -7,6 +7,7 @@ import {
   Home,
   Plus,
   Clock,
+  Users,
   Cpu,
   Bot,
   Shield,
@@ -82,6 +83,7 @@ import { License } from "@/pages/Settings/License";
 import { LicenseBanner } from "@/components/LicenseBanner";
 import { EntitlementErrorHandler } from "@/components/EntitlementErrorHandler";
 import { RequireEntitlement } from "@/components/RequireEntitlement";
+import { TeamPage } from "@/pages/Team/TeamPage";
 import { ENTITLEMENTS } from "@/lib/entitlements";
 import { RouteErrorBoundary } from "@/components/RouteErrorBoundary";
 
@@ -151,6 +153,7 @@ const navItems: NavItem[] = [
     ],
   },
   { id: "history", to: "/history", icon: Clock, label: "History" },
+  { id: "team", to: "/team", icon: Users, label: "Team", entitlement: ENTITLEMENTS.TEAM_AUDIT },
 ];
 
 const settingsNavItem: NavItem = {
@@ -310,6 +313,7 @@ export default function App() {
             <Route path="/issue/:id/postmortem" element={<Postmortem />} />
             <Route path="/history" element={<History />} />
             <Route path="/remote" element={<RequireEntitlement code={ENTITLEMENTS.REMOTE_DESKTOP}><RemoteDesktopPageAlt /></RequireEntitlement>} />
+            <Route path="/team" element={<RequireEntitlement code={ENTITLEMENTS.TEAM_AUDIT}><TeamPage /></RequireEntitlement>} />
             <Route path="/settings/providers" element={<AIProviders />} />
             <Route path="/settings/ollama" element={<Ollama />} />
             <Route path="/settings/shell" element={<RequireEntitlement code={ENTITLEMENTS.KUBERNETES}><ShellExecution /></RequireEntitlement>} />
