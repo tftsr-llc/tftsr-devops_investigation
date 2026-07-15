@@ -15,8 +15,10 @@
 
 pub mod identity;
 pub mod store;
+pub mod sync;
 pub mod transport;
 
 pub use identity::TeamIdentity;
 pub use store::PeerNode;
+pub use sync::SyncOutcome;
 pub use transport::{NodeKeypair, PeerTrust, Session};

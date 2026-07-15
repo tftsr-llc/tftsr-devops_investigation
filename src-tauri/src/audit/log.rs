@@ -5,15 +5,35 @@ use crate::db::models::AuditEntry;
 use sha2::{Digest, Sha256};
 
 fn compute_entry_hash(entry: &AuditEntry, prev_hash: &str) -> String {
+    compute_entry_hash_parts(
+        prev_hash,
+        &entry.id,
+        &entry.timestamp,
+        &entry.action,
+        &entry.entity_type,
+        &entry.entity_id,
+        &entry.user_id,
+        &entry.details,
+    )
+}
+
+/// Canonical audit-entry hash over its fields, chained to `prev_hash`. This is
+/// the single source of truth for the chain hash — the team-sync chain verifier
+/// (`crate::team::sync`) recomputes replicated peer entries with this exact
+/// function so tamper-evidence carries across the wire.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn compute_entry_hash_parts(
+    prev_hash: &str,
+    id: &str,
+    timestamp: &str,
+    action: &str,
+    entity_type: &str,
+    entity_id: &str,
+    user_id: &str,
+    details: &str,
+) -> String {
     let payload = format!(
-        "{prev_hash}|{}|{}|{}|{}|{}|{}|{}",
-        entry.id,
-        entry.timestamp,
-        entry.action,
-        entry.entity_type,
-        entry.entity_id,
-        entry.user_id,
-        entry.details
+        "{prev_hash}|{id}|{timestamp}|{action}|{entity_type}|{entity_id}|{user_id}|{details}"
     );
     format!("{:x}", Sha256::digest(payload.as_bytes()))
 }
