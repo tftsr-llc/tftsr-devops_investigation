@@ -1,8 +1,8 @@
 # Design — Team Shared Audit Trail (LAN) · Phase 7 (`TEAM_AUDIT`)
 
-**Status:** IMPLEMENTED (phases 7a–7g) on branch `feat/team-audit`. Signed off
+**Status:** IMPLEMENTED (phases 7a–7g) on branch `feat/licensing-v4`. Signed off
 with PSK transport (§18.1). User guide: `docs/wiki/team-audit.md`.
-**Repo:** `tftsr-devops_investigation` (branch `feat/team-audit`).
+**Repo:** `tftsr-devops_investigation` (branch `feat/licensing-v4`).
 **Entitlement:** `Entitlement::TeamAudit` → `TEAM_AUDIT` (already defined in
 `src-tauri/src/licensing/guard.rs`; app already renders a locked-feature panel).
 
