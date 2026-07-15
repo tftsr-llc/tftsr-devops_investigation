@@ -105,34 +105,47 @@ pair_key  = HKDF-Expand(team_root, info="pairing")                     // 32B, s
   discovered peers to matching `pubid`; non-matching services are ignored.
 - Loopback/self is filtered by `node` id.
 
-## 7. Pairing & trust (TOFU)
+## 7. Pairing & trust (PSK Noise handshake + static-key TOFU)
+
+**Decision (signed off): PSK transport — no certificates.** Trust is established
+by the Noise handshake itself; there is no separate HMAC challenge.
 
 On discovering a same-`pubid` peer not yet paired:
 
-1. **Mutual HMAC challenge** over `pair_key` (proves same license key, no key on
-   the wire): A→B nonce_a; B→A `HMAC(pair_key, nonce_a‖dir="b")` + nonce_b; A
-   verifies, replies `HMAC(pair_key, nonce_b‖dir="a")`; B verifies. Constant-time
-   compare. Failure → abort + log.
-2. **Cert fingerprint exchange + TOFU pin.** Each side sends its self-signed TLS
-   cert fingerprint; the app shows the user the peer's display name + a short
-   fingerprint code and asks to confirm (first contact only). On confirm, the
-   peer is written to `peer_nodes` with its pinned fingerprint.
-3. Subsequent connections skip the prompt and require the **pinned** fingerprint
-   (a changed cert → hard fail + re-confirm prompt, like SSH known-hosts).
+1. **Noise `XXpsk3` handshake** (see §8) keyed by `pair_key`. Completing it
+   proves **both** ends hold the same Team license key (a party without the PSK
+   cannot produce valid handshake MACs — the handshake aborts). This *is* the
+   same-team membership proof; no key material is ever on the wire.
+2. **Static-key TOFU pin.** The `XX` pattern exchanges each node's **static
+   X25519 public key** inside the (already PSK-authenticated, encrypted)
+   handshake. On first contact the app shows the peer's display name + a short
+   fingerprint of its static public key and asks the user to confirm; on confirm
+   the peer + pinned static key are written to `peer_nodes`.
+3. Subsequent connections require the **pinned static key** — a changed key →
+   hard fail + re-confirm prompt (SSH known-hosts model). The PSK still gates
+   membership on every connection, so a leaked/rotated license key revokes access
+   fleet-wide on the next handshake.
 
-The HMAC channel for step 1 runs *inside* the TLS session (encrypted), so nonces
-and MACs aren't visible on the wire; the TLS cert is pinned in step 2.
+This keeps the same-team gate (PSK) **and** a pinnable per-peer identity (static
+key) without any certificate management.
 
 ## 8. Transport
 
-- TLS 1.3 via `rustls` (already a dep) over `tokio` TCP.
-- Self-signed cert + key generated once per install (`rcgen`), stored in the
-  app data dir (key file `0600`); cert fingerprint is the pin identity.
-- **Both** ends use a custom `rustls` certificate verifier that accepts a peer
-  only if its cert fingerprint matches the pinned value in `peer_nodes`
-  (mutual). Unknown peers are allowed only during an in-progress pairing.
-- Application protocol: small length-prefixed JSON frames (request/response);
-  version negotiated (`proto=1`).
+- **Noise Protocol Framework** via the **`snow`** crate (pure-Rust, audited),
+  pattern **`Noise_XXpsk3_25519_ChaChaPoly_BLAKE2s`**, over `tokio` TCP.
+- **PSK** = `pair_key` (HKDF from the license key, §5) mixed at position 3.
+- Each install generates a persistent **static X25519 keypair** (the node
+  identity) via `snow`'s keygen, stored in the app data dir (key file `0600`,
+  encrypted at rest with the existing AES-256-GCM secure-storage helper). Its
+  public-key fingerprint is the pin identity.
+- Mutual auth = the PSK (both must hold it) + the pinned static public key (each
+  end checks the peer's static key against `peer_nodes` after the handshake;
+  unknown keys are accepted only during an in-progress pairing awaiting user
+  confirmation).
+- After the handshake, the established Noise transport state encrypts/authenticates
+  small **length-prefixed JSON frames** (request/response); version negotiated
+  (`proto=1`). Forward secrecy comes from the ephemeral DH in the handshake.
+- `rustls` is untouched (still used elsewhere); the team channel is Noise-only.
 
 ## 9. Sync protocol (read-only pull)
 
@@ -233,12 +246,12 @@ peer registry, channels). Commands (all `guard::require(TeamAudit)`-gated):
 ## 16. Dependencies to add (`src-tauri/Cargo.toml`)
 
 - `mdns-sd` — pure-Rust mDNS/DNS-SD discovery.
-- `hmac`, `hkdf` (RustCrypto; `sha2` already present) — derivation + challenge.
-- `rcgen` — self-signed cert/key generation.
+- `snow` — Noise Protocol Framework (PSK transport, static-key identity, AEAD).
+- `hmac`, `hkdf` (RustCrypto; `sha2` already present) — key derivation.
 - `if-addrs` (or rely on `mdns-sd`'s interface handling) — LAN interface scan.
 
 All pure-Rust / vendored-friendly, consistent with the existing stack; no new
-system libraries.
+system libraries. (No `rcgen`/cert tooling — PSK/Noise transport, per sign-off.)
 
 ## 17. Implementation phases (each: code → tests green → checkpoint)
 
@@ -256,11 +269,11 @@ system libraries.
 Phases land sequentially with a green build/test checkpoint between each, per the
 phased-execution rule.
 
-## 18. Open decisions (please confirm before 7a)
+## 18. Open decisions
 
-1. **Transport auth:** self-signed cert + TOFU pin (proposed) vs. deriving a TLS
-   1.3 external-PSK from `pair_key` (no certs, but fiddlier in rustls). *Proposed:
-   cert + TOFU pin — simpler, inspectable fingerprints, SSH-like mental model.*
+1. **Transport auth:** ✅ **RESOLVED (signed off) — PSK, no certs.** Implemented
+   as a Noise `XXpsk3` channel: PSK (from the license key) gates same-team
+   membership; the exchanged static X25519 key is TOFU-pinned per peer. See §7–§8.
 2. **Attachment blobs:** v1 shares issue/audit + document **metadata** only, not
    binary attachments (images/log files). *Proposed: metadata-only in v1; blobs
    later.* Confirm acceptable.
