@@ -280,6 +280,7 @@ pub struct PreviewData {
 }
 
 #[cfg(test)]
+#[allow(clippy::approx_constant)]
 mod tests {
     use super::*;
 
@@ -2320,6 +2321,7 @@ pub fn get_db_ssh_config(
 }
 
 #[cfg(test)]
+#[allow(clippy::approx_constant)]
 mod update_tests {
     use super::*;
     use crate::db_drivers::types::DataValue;

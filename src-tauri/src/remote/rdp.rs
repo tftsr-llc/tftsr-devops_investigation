@@ -603,8 +603,10 @@ mod tests {
     fn test_diagnostics_frame_tracking() {
         use crate::remote::diagnostics::RdpDiagnostics;
 
-        let mut diag = RdpDiagnostics::default();
-        diag.session_id = "test-session-diag".to_string();
+        let mut diag = RdpDiagnostics {
+            session_id: "test-session-diag".to_string(),
+            ..Default::default()
+        };
 
         // Record a frame sent
         diag.record_frame_sent(1920, 1080, 1920 * 1080 * 4);

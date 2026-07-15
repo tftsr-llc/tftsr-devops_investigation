@@ -46,114 +46,6 @@ impl Provider for OpenAiProvider {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{is_generic_genai_format, OpenAiProvider};
-
-    #[test]
-    fn generic_genai_format_is_recognized() {
-        assert!(is_generic_genai_format(Some("generic-genai")));
-    }
-
-    #[test]
-    fn custom_rest_format_backward_compatible() {
-        // Keep backward compatibility with old format name
-        assert!(is_generic_genai_format(Some("custom_rest")));
-    }
-
-    #[test]
-    fn openai_format_is_not_generic_genai() {
-        assert!(!is_generic_genai_format(Some("openai")));
-        assert!(!is_generic_genai_format(None));
-    }
-
-    #[test]
-    fn parse_genericai_chatgpt_tool_calls_from_json_text() {
-        // GenAI ChatGPT format: returns tool calls as JSON object in msg
-        let content = r#"{"tool_calls":[{"id":"call_1","type":"function","function":{"name":"execute_shell_command","arguments":{"command":"kubectl get namespaces"}}}]}"#;
-
-        let result = OpenAiProvider::parse_tool_calls_from_text(content);
-        assert!(result.is_some());
-
-        let calls = result.unwrap();
-        assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0].id, "call_1");
-        assert_eq!(calls[0].name, "execute_shell_command");
-        assert!(calls[0].arguments.contains("kubectl get namespaces"));
-    }
-
-    #[test]
-    fn parse_genericai_claude_tool_calls_from_xml_wrapper() {
-        // GenAI Claude format: XML wrapper around JSON array
-        let content = r#"<tool_calls>
-[{"id":"call_1","type":"function","function":{"name":"execute_shell_command","arguments":{"command":"kubectl get pods"}}}]
-</tool_calls>"#;
-
-        let result = OpenAiProvider::parse_tool_calls_from_text(content);
-        assert!(result.is_some());
-
-        let calls = result.unwrap();
-        assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0].id, "call_1");
-        assert_eq!(calls[0].name, "execute_shell_command");
-        assert!(calls[0].arguments.contains("kubectl get pods"));
-    }
-
-    #[test]
-    fn parse_multiple_tool_calls_from_text() {
-        let content = r#"{"tool_calls":[
-            {"id":"call_1","function":{"name":"kubectl_get","arguments":{"resource":"pods"}}},
-            {"id":"call_2","function":{"name":"kubectl_describe","arguments":{"resource":"svc/nginx"}}}
-        ]}"#;
-
-        let result = OpenAiProvider::parse_tool_calls_from_text(content);
-        assert!(result.is_some());
-
-        let calls = result.unwrap();
-        assert_eq!(calls.len(), 2);
-        assert_eq!(calls[0].name, "kubectl_get");
-        assert_eq!(calls[1].name, "kubectl_describe");
-    }
-
-    #[test]
-    fn parse_tool_calls_returns_none_for_normal_text() {
-        let content = "Hello, I found 5 pods running in the cluster.";
-        let result = OpenAiProvider::parse_tool_calls_from_text(content);
-        assert!(result.is_none());
-    }
-
-    #[test]
-    fn parse_tool_calls_handles_arguments_as_string() {
-        // Some providers return arguments as string, not object
-        let content = r#"{"tool_calls":[{"id":"call_1","function":{"name":"test","arguments":"{\"key\":\"value\"}"}}]}"#;
-
-        let result = OpenAiProvider::parse_tool_calls_from_text(content);
-        assert!(result.is_some());
-
-        let calls = result.unwrap();
-        assert_eq!(calls[0].arguments, r#"{"key":"value"}"#);
-    }
-
-    #[test]
-    fn parse_tool_calls_generates_fallback_id_when_missing() {
-        // Some providers may omit id field - generate fallback to prevent silent drop
-        let content = r#"{"tool_calls":[
-            {"function":{"name":"kubectl_get","arguments":{"resource":"pods"}}},
-            {"id":"call_2","function":{"name":"kubectl_describe","arguments":{"resource":"svc"}}}
-        ]}"#;
-
-        let result = OpenAiProvider::parse_tool_calls_from_text(content);
-        assert!(result.is_some());
-
-        let calls = result.unwrap();
-        assert_eq!(calls.len(), 2);
-        assert_eq!(calls[0].id, "tool_call_0"); // Fallback generated
-        assert_eq!(calls[0].name, "kubectl_get");
-        assert_eq!(calls[1].id, "call_2"); // Original preserved
-        assert_eq!(calls[1].name, "kubectl_describe");
-    }
-}
-
 impl OpenAiProvider {
     /// OpenAI-compatible API format (default)
     async fn chat_openai(
@@ -644,5 +536,113 @@ impl OpenAiProvider {
         } else {
             Some(parsed)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_generic_genai_format, OpenAiProvider};
+
+    #[test]
+    fn generic_genai_format_is_recognized() {
+        assert!(is_generic_genai_format(Some("generic-genai")));
+    }
+
+    #[test]
+    fn custom_rest_format_backward_compatible() {
+        // Keep backward compatibility with old format name
+        assert!(is_generic_genai_format(Some("custom_rest")));
+    }
+
+    #[test]
+    fn openai_format_is_not_generic_genai() {
+        assert!(!is_generic_genai_format(Some("openai")));
+        assert!(!is_generic_genai_format(None));
+    }
+
+    #[test]
+    fn parse_genericai_chatgpt_tool_calls_from_json_text() {
+        // GenAI ChatGPT format: returns tool calls as JSON object in msg
+        let content = r#"{"tool_calls":[{"id":"call_1","type":"function","function":{"name":"execute_shell_command","arguments":{"command":"kubectl get namespaces"}}}]}"#;
+
+        let result = OpenAiProvider::parse_tool_calls_from_text(content);
+        assert!(result.is_some());
+
+        let calls = result.unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].id, "call_1");
+        assert_eq!(calls[0].name, "execute_shell_command");
+        assert!(calls[0].arguments.contains("kubectl get namespaces"));
+    }
+
+    #[test]
+    fn parse_genericai_claude_tool_calls_from_xml_wrapper() {
+        // GenAI Claude format: XML wrapper around JSON array
+        let content = r#"<tool_calls>
+[{"id":"call_1","type":"function","function":{"name":"execute_shell_command","arguments":{"command":"kubectl get pods"}}}]
+</tool_calls>"#;
+
+        let result = OpenAiProvider::parse_tool_calls_from_text(content);
+        assert!(result.is_some());
+
+        let calls = result.unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].id, "call_1");
+        assert_eq!(calls[0].name, "execute_shell_command");
+        assert!(calls[0].arguments.contains("kubectl get pods"));
+    }
+
+    #[test]
+    fn parse_multiple_tool_calls_from_text() {
+        let content = r#"{"tool_calls":[
+            {"id":"call_1","function":{"name":"kubectl_get","arguments":{"resource":"pods"}}},
+            {"id":"call_2","function":{"name":"kubectl_describe","arguments":{"resource":"svc/nginx"}}}
+        ]}"#;
+
+        let result = OpenAiProvider::parse_tool_calls_from_text(content);
+        assert!(result.is_some());
+
+        let calls = result.unwrap();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].name, "kubectl_get");
+        assert_eq!(calls[1].name, "kubectl_describe");
+    }
+
+    #[test]
+    fn parse_tool_calls_returns_none_for_normal_text() {
+        let content = "Hello, I found 5 pods running in the cluster.";
+        let result = OpenAiProvider::parse_tool_calls_from_text(content);
+        assert!(result.is_none());
+    }
+
+    #[test]
+    fn parse_tool_calls_handles_arguments_as_string() {
+        // Some providers return arguments as string, not object
+        let content = r#"{"tool_calls":[{"id":"call_1","function":{"name":"test","arguments":"{\"key\":\"value\"}"}}]}"#;
+
+        let result = OpenAiProvider::parse_tool_calls_from_text(content);
+        assert!(result.is_some());
+
+        let calls = result.unwrap();
+        assert_eq!(calls[0].arguments, r#"{"key":"value"}"#);
+    }
+
+    #[test]
+    fn parse_tool_calls_generates_fallback_id_when_missing() {
+        // Some providers may omit id field - generate fallback to prevent silent drop
+        let content = r#"{"tool_calls":[
+            {"function":{"name":"kubectl_get","arguments":{"resource":"pods"}}},
+            {"id":"call_2","function":{"name":"kubectl_describe","arguments":{"resource":"svc"}}}
+        ]}"#;
+
+        let result = OpenAiProvider::parse_tool_calls_from_text(content);
+        assert!(result.is_some());
+
+        let calls = result.unwrap();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].id, "tool_call_0"); // Fallback generated
+        assert_eq!(calls[0].name, "kubectl_get");
+        assert_eq!(calls[1].id, "call_2"); // Original preserved
+        assert_eq!(calls[1].name, "kubectl_describe");
     }
 }

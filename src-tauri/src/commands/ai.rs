@@ -1696,6 +1696,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::unnecessary_literal_unwrap)]
     fn test_supports_tool_calling_flag_false_disables_tools() {
         // Test the logic that enforces supports_tool_calling flag
         // When flag is false, tools should be None even if tools exist
@@ -1721,6 +1722,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::unnecessary_literal_unwrap)]
     fn test_supports_tool_calling_flag_true_enables_tools() {
         let supports_tool_calling = Some(true);
         let has_tools_available = true;
@@ -1743,6 +1745,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::unnecessary_literal_unwrap)]
     fn test_supports_tool_calling_flag_none_defaults_to_false() {
         let supports_tool_calling: Option<bool> = None;
         let has_tools_available = true;
@@ -1764,6 +1767,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::unnecessary_literal_unwrap)]
     fn test_supports_tool_calling_true_but_no_tools_available() {
         let supports_tool_calling = Some(true);
         let has_tools_available = false;

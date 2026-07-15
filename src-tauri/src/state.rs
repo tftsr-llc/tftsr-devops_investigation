@@ -290,9 +290,5 @@ mod tests {
         let _settings = AppSettings::default();
 
         // If we reach here, libsodium is properly linked
-        assert!(
-            true,
-            "libsodium linking verified via stronghold dependency chain"
-        );
     }
 }

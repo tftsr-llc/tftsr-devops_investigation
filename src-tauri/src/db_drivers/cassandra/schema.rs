@@ -181,7 +181,6 @@ mod tests {
     fn test_schema_introspector_creation() {
         // This test just verifies the struct can be created
         // Actual testing would require a running Cassandra instance
-        assert!(true);
     }
 
     #[test]

@@ -1201,7 +1201,7 @@ mod tests {
 
         assert_eq!(name, "Test Provider");
         assert!(!use_datastore_upload);
-        assert!(created_at.len() > 0);
+        assert!(!created_at.is_empty());
     }
 
     #[test]

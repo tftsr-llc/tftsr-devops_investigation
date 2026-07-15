@@ -169,11 +169,8 @@ mod tests {
         // Should find either bundled or system kubectl
         // In CI environments without kubectl installed, this may fail gracefully
         let result = locate_kubectl();
-        if result.is_ok() {
-            assert!(
-                result.unwrap().exists(),
-                "kubectl path should exist if found"
-            );
+        if let Ok(path) = result {
+            assert!(path.exists(), "kubectl path should exist if found");
         }
         // Test passes whether kubectl is found or not - just verifying function doesn't panic
     }
