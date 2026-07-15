@@ -160,6 +160,9 @@ pub struct AppState {
     /// a network call or DB read on every invocation. Short-lived
     /// `std::sync::Mutex`.
     pub license_state: Arc<Mutex<Option<crate::licensing::LicenseState>>>,
+    /// Team shared-audit-trail runtime (Phase 7, `TEAM_AUDIT`): holds the running
+    /// LAN supervisor (when sharing is on) and the live discovered-peer map.
+    pub team: Arc<crate::team::TeamRuntime>,
 }
 
 /// Determine the application data directory.

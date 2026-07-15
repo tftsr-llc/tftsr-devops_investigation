@@ -13,6 +13,7 @@
 //! store (this), 7b transport/pairing, 7c sync, 7d discovery, 7e commands,
 //! 7f UI.
 
+pub mod commands;
 pub mod discovery;
 pub mod identity;
 pub mod service;
@@ -20,6 +21,7 @@ pub mod store;
 pub mod sync;
 pub mod transport;
 
+pub use commands::TeamRuntime;
 pub use identity::TeamIdentity;
 pub use service::TeamService;
 pub use store::{NodeIdentity, PeerNode};

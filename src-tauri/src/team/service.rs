@@ -10,6 +10,7 @@
 //! entitled ([`should_run`]) and sharing is enabled; pairing itself is
 //! user-initiated (7e), so auto-pull happens only for peers already pinned.
 
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
@@ -23,6 +24,9 @@ use super::transport::{evaluate_trust, PeerTrust, Session};
 use super::{sync, SyncOutcome};
 
 type Db = Arc<Mutex<Connection>>;
+/// Live peers seen on the network (node_id → peer), maintained by the browse
+/// loop so pairing commands know a peer's current address.
+pub type DiscoveredMap = Arc<Mutex<HashMap<String, DiscoveredPeer>>>;
 
 fn locked(db: &Mutex<Connection>) -> Result<std::sync::MutexGuard<'_, Connection>> {
     db.lock().map_err(|e| anyhow!("db mutex poisoned: {e}"))
@@ -46,6 +50,19 @@ where
 {
     let session = Session::respond(stream, &psk, &identity.keypair).await?;
     sync::serve(session, &db, &identity.node_id, &identity.display_name).await
+}
+
+/// Dial a peer and complete only the handshake, returning its static-key
+/// fingerprint (hex). Used by the pairing flow to show the user the peer's key
+/// before pinning it.
+pub async fn dial_probe(
+    addr: SocketAddr,
+    identity: Arc<NodeIdentity>,
+    psk: [u8; 32],
+) -> Result<String> {
+    let stream = TcpStream::connect(addr).await?;
+    let session = Session::initiate(stream, &psk, &identity.keypair).await?;
+    Ok(session.remote_static_hex())
 }
 
 /// Dial a paired peer and pull its audit chain + incident history. Refuses to
@@ -138,6 +155,7 @@ impl TeamService {
         psk: [u8; 32],
         pubid: String,
         discovery: Arc<dyn Discovery>,
+        discovered: DiscoveredMap,
     ) -> Result<Self> {
         let listener = TcpListener::bind("0.0.0.0:0").await?;
         let port = listener.local_addr()?.port();
@@ -180,6 +198,9 @@ impl TeamService {
             tokio::spawn(async move {
                 while let Some(peer) = brx.recv().await {
                     if is_teammate(&peer, &my_pubid, &identity.node_id) {
+                        if let Ok(mut map) = discovered.lock() {
+                            map.insert(peer.node_id.clone(), peer.clone());
+                        }
                         handle_discovered(&peer, &db, &identity, psk).await;
                     }
                 }
@@ -301,7 +322,8 @@ mod tests {
         let db: Db = Arc::new(Mutex::new(mem()));
         let id = identity("me");
         let disc = Arc::new(MockDiscovery::new(vec![]));
-        let svc = TeamService::start(db, id, [1u8; 32], "pubid".into(), disc)
+        let map: DiscoveredMap = Arc::new(Mutex::new(HashMap::new()));
+        let svc = TeamService::start(db, id, [1u8; 32], "pubid".into(), disc, map)
             .await
             .unwrap();
         assert!(svc.port > 0);
@@ -333,7 +355,8 @@ mod tests {
             pubid: "team".into(),
             addr,
         }]));
-        let svc = TeamService::start(client_db.clone(), cli, psk, "team".into(), disc)
+        let map: DiscoveredMap = Arc::new(Mutex::new(HashMap::new()));
+        let svc = TeamService::start(client_db.clone(), cli, psk, "team".into(), disc, map)
             .await
             .unwrap();
 

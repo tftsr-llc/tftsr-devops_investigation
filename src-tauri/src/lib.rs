@@ -145,6 +145,7 @@ pub fn run() {
         rdp_manager: Arc::new(std::sync::Mutex::new(crate::remote::rdp::RdpManager::new())),
         db_pool_manager,
         license_state: Arc::new(Mutex::new(None)),
+        team: Arc::new(crate::team::TeamRuntime::new()),
     };
     let stronghold_salt = format!(
         "tftsr-stronghold-salt-v1-{:x}",
@@ -185,6 +186,15 @@ pub fn run() {
 
             // Online license revalidation (no-ops for offline-mode/no-license installs)
             crate::licensing::scheduler::spawn(app.handle().clone());
+
+            // Resume team sharing (Phase 7) if it was enabled and the node is
+            // entitled — best-effort, never blocks launch.
+            let team_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                use tauri::Manager;
+                let state = team_handle.state::<AppState>();
+                crate::team::commands::resume_if_enabled(&state).await;
+            });
 
             Ok(())
         })
@@ -647,6 +657,16 @@ pub fn run() {
             licensing::commands::license_status,
             licensing::commands::deactivate_license,
             licensing::commands::license_enforcement_enabled,
+            // Team shared audit trail (Phase 7)
+            team::commands::team_status,
+            team::commands::team_set_enabled,
+            team::commands::team_set_display_name,
+            team::commands::team_list_peers,
+            team::commands::team_pair_peer,
+            team::commands::team_unpair_peer,
+            team::commands::team_list_peer_audit,
+            team::commands::team_list_peer_issues,
+            team::commands::team_verify_peer_chain,
         ])
         .run(tauri::generate_context!())
         .expect("Error running Troubleshooting and RCA Assistant application");
