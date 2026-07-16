@@ -1,7 +1,7 @@
 // Virtual Table for Query Results
 
 import { useMemo } from 'react';
-// @ts-ignore - react-window types issue
+// @ts-expect-error - react-window v2 no longer exports FixedSizeList
 import { FixedSizeList as List } from 'react-window';
 import type { QueryResult } from '@/lib/tauriCommands';
 
@@ -28,10 +28,6 @@ export function ResultTable({ result, height = 400 }: ResultTableProps) {
     });
     return widths;
   }, [result]);
-
-  const totalWidth = useMemo(() => {
-    return result.columns.reduce((sum, col) => sum + columnWidths[col.name], 0);
-  }, [result.columns, columnWidths]);
 
   const Row = ({ index, style }: { index: number; style: React.CSSProperties }) => {
     const row = result.rows[index];
@@ -118,7 +114,7 @@ export function ResultTable({ result, height = 400 }: ResultTableProps) {
   );
 }
 
-function formatCellValue(value: any): string {
+function formatCellValue(value: unknown): string {
   if (value === null || value === undefined) {
     return 'NULL';
   }

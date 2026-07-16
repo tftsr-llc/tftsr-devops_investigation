@@ -78,6 +78,7 @@ pub async fn browse_table_data(
     filters: Option<Vec<FilterCondition>>,
     state: State<'_, AppState>,
 ) -> Result<BrowseTableResponse, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::DbGui)?;
     let pagination = pagination.unwrap_or_default();
     let table_ident = sanitize_identifier(&table)?;
 
@@ -151,6 +152,7 @@ pub async fn get_table_row_count(
     table: String,
     state: State<'_, AppState>,
 ) -> Result<i64, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::DbGui)?;
     let table_ident = sanitize_identifier(&table)?;
     let config = load_connection_config(&connection_id, &state).await?;
     ensure_sql_table_browser_supported(config.database_type)?;
@@ -183,6 +185,7 @@ pub async fn get_table_metadata(
     table: String,
     state: State<'_, AppState>,
 ) -> Result<TableMetadata, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::DbGui)?;
     let config = load_connection_config(&connection_id, &state).await?;
     ensure_sql_table_browser_supported(config.database_type)?;
 
@@ -252,6 +255,7 @@ pub async fn insert_table_row(
     row_data: RowData,
     state: State<'_, AppState>,
 ) -> Result<RowData, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::DbGui)?;
     if row_data.values.is_empty() {
         return Err("No values provided for insert".to_string());
     }
@@ -307,6 +311,7 @@ pub async fn update_table_row(
     row_data: RowData,
     state: State<'_, AppState>,
 ) -> Result<RowData, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::DbGui)?;
     if row_data.values.is_empty() {
         return Err("No values provided for update".to_string());
     }
@@ -360,6 +365,7 @@ pub async fn delete_table_row(
     primary_key_value: DataValue,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::DbGui)?;
     let table_ident = sanitize_identifier(&table)?;
     let pk_ident = sanitize_identifier(&primary_key_col)?;
     let pk_literal = data_value_to_sql_literal(&primary_key_value)?;

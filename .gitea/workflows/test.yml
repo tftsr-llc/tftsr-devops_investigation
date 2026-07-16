@@ -16,10 +16,12 @@ jobs:
       SODIUM_LIB_DIR: /usr/lib/x86_64-linux-gnu
     steps:
       - name: Checkout
+        env:
+          GITEA_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -eux
           git init
-          git remote add origin https://gogs.tftsr.com/sarman/tftsr-devops_investigation.git
+          git remote add origin "https://x-access-token:${GITEA_TOKEN}@gogs.tftsr.com/sarman/tftsr-devops_investigation.git"
           if [ -n "${GITHUB_SHA:-}" ] && git fetch --depth=1 origin "$GITHUB_SHA"; then
             echo "Fetched commit SHA: $GITHUB_SHA"
           elif [ -n "${GITHUB_REF_NAME:-}" ] && git fetch --depth=1 origin "$GITHUB_REF_NAME"; then
@@ -83,10 +85,12 @@ jobs:
       SODIUM_LIB_DIR: /usr/lib/x86_64-linux-gnu
     steps:
       - name: Checkout
+        env:
+          GITEA_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -eux
           git init
-          git remote add origin https://gogs.tftsr.com/sarman/tftsr-devops_investigation.git
+          git remote add origin "https://x-access-token:${GITEA_TOKEN}@gogs.tftsr.com/sarman/tftsr-devops_investigation.git"
           if [ -n "${GITHUB_SHA:-}" ] && git fetch --depth=1 origin "$GITHUB_SHA"; then
             echo "Fetched commit SHA: $GITHUB_SHA"
           elif [ -n "${GITHUB_REF_NAME:-}" ] && git fetch --depth=1 origin "$GITHUB_REF_NAME"; then
@@ -131,10 +135,12 @@ jobs:
       SODIUM_LIB_DIR: /usr/lib/x86_64-linux-gnu
     steps:
       - name: Checkout
+        env:
+          GITEA_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -eux
           git init
-          git remote add origin https://gogs.tftsr.com/sarman/tftsr-devops_investigation.git
+          git remote add origin "https://x-access-token:${GITEA_TOKEN}@gogs.tftsr.com/sarman/tftsr-devops_investigation.git"
           if [ -n "${GITHUB_SHA:-}" ] && git fetch --depth=1 origin "$GITHUB_SHA"; then
             echo "Fetched commit SHA: $GITHUB_SHA"
           elif [ -n "${GITHUB_REF_NAME:-}" ] && git fetch --depth=1 origin "$GITHUB_REF_NAME"; then
@@ -178,11 +184,13 @@ jobs:
       image: node:22-alpine
     steps:
       - name: Checkout
+        env:
+          GITEA_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -eux
           apk add --no-cache git
           git init
-          git remote add origin https://gogs.tftsr.com/sarman/tftsr-devops_investigation.git
+          git remote add origin "https://x-access-token:${GITEA_TOKEN}@gogs.tftsr.com/sarman/tftsr-devops_investigation.git"
           if [ -n "${GITHUB_SHA:-}" ] && git fetch --depth=1 origin "$GITHUB_SHA"; then
             echo "Fetched commit SHA: $GITHUB_SHA"
           elif [ -n "${GITHUB_REF_NAME:-}" ] && git fetch --depth=1 origin "$GITHUB_REF_NAME"; then
@@ -222,11 +230,13 @@ jobs:
       image: node:22-alpine
     steps:
       - name: Checkout
+        env:
+          GITEA_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -eux
           apk add --no-cache git
           git init
-          git remote add origin https://gogs.tftsr.com/sarman/tftsr-devops_investigation.git
+          git remote add origin "https://x-access-token:${GITEA_TOKEN}@gogs.tftsr.com/sarman/tftsr-devops_investigation.git"
           if [ -n "${GITHUB_SHA:-}" ] && git fetch --depth=1 origin "$GITHUB_SHA"; then
             echo "Fetched commit SHA: $GITHUB_SHA"
           elif [ -n "${GITHUB_REF_NAME:-}" ] && git fetch --depth=1 origin "$GITHUB_REF_NAME"; then
@@ -268,6 +278,8 @@ jobs:
       - name: Install git
         run: apk add --no-cache git
       - name: Checkout
+        env:
+          GITEA_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         # Gitea Actions (act_runner) is GitHub Actions-compatible and exposes the same
         # environment variables: GITHUB_SHA, GITHUB_REF_NAME, GITHUB_REF. This is
         # intentional — see https://docs.gitea.com/usage/actions/act-runner.
@@ -276,7 +288,7 @@ jobs:
         run: |
           set -eux
           git init
-          git remote add origin https://gogs.tftsr.com/sarman/tftsr-devops_investigation.git
+          git remote add origin "https://x-access-token:${GITEA_TOKEN}@gogs.tftsr.com/sarman/tftsr-devops_investigation.git"
           if [ -n "${GITHUB_SHA:-}" ] && git fetch --depth=1 origin "$GITHUB_SHA"; then
             echo "Fetched commit SHA: $GITHUB_SHA"
           elif [ -n "${GITHUB_REF_NAME:-}" ] && git fetch --depth=1 origin "$GITHUB_REF_NAME"; then

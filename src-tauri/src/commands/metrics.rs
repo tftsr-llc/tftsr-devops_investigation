@@ -55,6 +55,7 @@ pub async fn get_pod_metrics(
     namespace: String,
     state: State<'_, AppState>,
 ) -> Result<Vec<PodMetrics>, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let clusters = state.clusters.lock().await;
     let cluster = clusters
         .get(&cluster_id)
@@ -95,6 +96,7 @@ pub async fn get_node_metrics(
     cluster_id: String,
     state: State<'_, AppState>,
 ) -> Result<Vec<NodeMetrics>, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let clusters = state.clusters.lock().await;
     let cluster = clusters
         .get(&cluster_id)

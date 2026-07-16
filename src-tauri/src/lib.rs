@@ -3,6 +3,7 @@
 
 pub mod ai;
 pub mod audit;
+pub mod audit_offload;
 
 pub mod cli;
 pub mod commands;
@@ -11,6 +12,7 @@ pub mod db_drivers;
 pub mod docs;
 pub mod integrations;
 pub mod kube;
+pub mod licensing;
 pub mod mcp;
 pub mod metrics;
 pub mod ollama;
@@ -20,6 +22,7 @@ pub mod remote;
 pub mod secure_storage;
 pub mod shell;
 pub mod state;
+pub mod team;
 
 use sha2::{Digest, Sha256};
 use state::AppState;
@@ -142,6 +145,9 @@ pub fn run() {
         pty_sessions: Arc::new(crate::shell::SessionManager::new()),
         rdp_manager: Arc::new(std::sync::Mutex::new(crate::remote::rdp::RdpManager::new())),
         db_pool_manager,
+        license_state: Arc::new(Mutex::new(None)),
+        team: Arc::new(crate::team::TeamRuntime::new()),
+        offload: Arc::new(crate::audit_offload::OffloadRuntime::new()),
     };
     let stronghold_salt = format!(
         "tftsr-stronghold-salt-v1-{:x}",
@@ -179,6 +185,26 @@ pub fn run() {
             // Note: Kubeconfig auto-detection is implemented in shell::kubeconfig::auto_detect_kubeconfig
             // but not called at startup because it requires database access which may not be initialized yet.
             // Users can manually upload kubeconfig files via the frontend UI.
+
+            // Online license revalidation (no-ops for offline-mode/no-license installs)
+            crate::licensing::scheduler::spawn(app.handle().clone());
+
+            // Resume team sharing (Phase 7) if it was enabled and the node is
+            // entitled — best-effort, never blocks launch.
+            let team_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                use tauri::Manager;
+                let state = team_handle.state::<AppState>();
+                crate::team::commands::resume_if_enabled(&state).await;
+            });
+
+            // Resume audit offload (Phase 8) if enabled + entitled.
+            let offload_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                use tauri::Manager;
+                let state = offload_handle.state::<AppState>();
+                crate::audit_offload::commands::resume_if_enabled(&state).await;
+            });
 
             Ok(())
         })
@@ -635,6 +661,27 @@ pub fn run() {
             commands::proxmox::get_pbs_node_status,
             // Proxmox Subscription Update
             commands::proxmox::update_subscription,
+            // Licensing
+            licensing::commands::activate_license,
+            licensing::commands::import_offline_license,
+            licensing::commands::license_status,
+            licensing::commands::deactivate_license,
+            licensing::commands::license_enforcement_enabled,
+            // Team shared audit trail (Phase 7)
+            team::commands::team_status,
+            team::commands::team_set_enabled,
+            team::commands::team_set_display_name,
+            team::commands::team_list_peers,
+            team::commands::team_pair_peer,
+            team::commands::team_unpair_peer,
+            team::commands::team_list_peer_audit,
+            team::commands::team_list_peer_issues,
+            team::commands::team_verify_peer_chain,
+            // Enterprise audit offload (Phase 8)
+            audit_offload::commands::offload_status,
+            audit_offload::commands::offload_save_config,
+            audit_offload::commands::offload_test_connection,
+            audit_offload::commands::offload_set_enabled,
         ])
         .run(tauri::generate_context!())
         .expect("Error running Troubleshooting and RCA Assistant application");

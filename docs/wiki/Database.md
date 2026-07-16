@@ -410,6 +410,35 @@ PSQL database over SSH). All three columns store ciphertext only, via
 
 ---
 
+### 043 — licensing (v4.0.0)
+
+```sql
+CREATE TABLE IF NOT EXISTS licensing (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    mode TEXT NOT NULL CHECK (mode IN ('online', 'offline')),
+    license_key_encrypted TEXT,
+    machine_id TEXT,
+    fingerprint TEXT,
+    offline_cert TEXT,
+    last_ok_server_time TEXT,
+    monotonic_high_water TEXT,
+    entitlements TEXT NOT NULL DEFAULT '[]',
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+```
+
+Singleton row (`id` always `1`) — a single-seat desktop app has exactly one active
+license at a time, either `online` (`license_key_encrypted` + `machine_id`,
+encrypted via `integrations::auth::encrypt_token`, AES-256-GCM — the same mechanism
+as migration 042's SSH credentials) or `offline` (`offline_cert`, plain text — a
+verifiable signed artifact, not a bare credential). `last_ok_server_time`/
+`monotonic_high_water` are the online path's clock-rollback-resistant grace-period
+evidence, unused in offline mode where the certificate's own signature and TTL are
+re-verified fresh on every launch instead. See [Licensing](Licensing.md) for the full
+design and [Security Model](Security-Model.md) for the crypto details.
+
+---
+
 ## Key Design Notes
 
 - All primary keys are **UUID v7** (time-sortable)

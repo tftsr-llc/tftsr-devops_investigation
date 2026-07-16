@@ -182,6 +182,7 @@ pub fn export_sql_with_schema(
 }
 
 #[cfg(test)]
+#[allow(clippy::approx_constant)]
 mod tests {
     use super::*;
     use crate::db_drivers::types::ColumnMetadata;

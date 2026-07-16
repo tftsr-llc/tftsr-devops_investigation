@@ -46,33 +46,21 @@ export function QueryBuilder() {
   const [whereConditions, setWhereConditions] = useState<WhereCondition[]>([]);
   const [generatedSQL, setGeneratedSQL] = useState<string>('');
 
-  useEffect(() => {
-    loadConnections();
-  }, []);
-
-  useEffect(() => {
-    if (activeConnectionId) {
-      loadSchema(activeConnectionId);
-    }
-  }, [activeConnectionId]);
-
-  useEffect(() => {
-    generateSQL();
-  }, [nodes, edges, selectedColumns, whereConditions]);
-
-  const loadConnections = async () => {
+  const loadConnections = useCallback(async () => {
     try {
       const conns = await listDatabaseConnectionsCmd();
       setConnections(conns);
-      if (conns.length > 0 && !activeConnectionId) {
-        setActiveConnectionId(conns[0].id);
+      if (conns.length > 0) {
+        // Functional update avoids closing over `activeConnectionId`, keeping
+        // this callback's identity stable across renders.
+        setActiveConnectionId((prev) => prev ?? conns[0].id);
       }
     } catch (error) {
       toast.error('Failed to load connections: ' + String(error));
     }
-  };
+  }, [setConnections]);
 
-  const loadSchema = async (connectionId: string) => {
+  const loadSchema = useCallback(async (connectionId: string) => {
     try {
       const databases = await getDatabasesCmd(connectionId);
       const tables: SchemaTable[] = [];
@@ -101,7 +89,7 @@ export function QueryBuilder() {
     } catch (error) {
       toast.error('Failed to load schema: ' + String(error));
     }
-  };
+  }, []);
 
   const generateSQL = useCallback(() => {
     if (nodes.length === 0) {
@@ -173,6 +161,20 @@ export function QueryBuilder() {
     const sql = parts.join('\n');
     setGeneratedSQL(sql);
   }, [nodes, edges, selectedColumns, whereConditions]);
+
+  useEffect(() => {
+    loadConnections();
+  }, [loadConnections]);
+
+  useEffect(() => {
+    if (activeConnectionId) {
+      loadSchema(activeConnectionId);
+    }
+  }, [activeConnectionId, loadSchema]);
+
+  useEffect(() => {
+    generateSQL();
+  }, [nodes, edges, selectedColumns, whereConditions, generateSQL]);
 
   const handleSendToEditor = () => {
     if (!generatedSQL.trim()) {

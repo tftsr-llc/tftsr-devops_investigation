@@ -67,7 +67,7 @@ export function ERDiagram() {
       const diagram = await generateErDiagramCmd(activeConnectionId, selectedDatabase);
 
       // Convert backend diagram data to React Flow nodes and edges
-      const flowNodes: Node[] = diagram.tables.map((table: any) => ({
+      const flowNodes: Node[] = diagram.tables.map((table) => ({
         id: table.name,
         type: 'table',
         position: table.position || { x: Math.random() * 500, y: Math.random() * 500 },
@@ -77,7 +77,7 @@ export function ERDiagram() {
         } as TableNodeData,
       }));
 
-      const flowEdges: Edge[] = diagram.relationships.map((rel: any, index: number) => ({
+      const flowEdges: Edge[] = diagram.relationships.map((rel, index: number) => ({
         id: `edge-${index}`,
         source: rel.from_table,
         target: rel.to_table,

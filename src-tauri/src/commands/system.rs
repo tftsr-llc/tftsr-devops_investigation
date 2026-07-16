@@ -114,6 +114,7 @@ pub async fn get_audit_log(
     filter: AuditFilter,
     state: tauri::State<'_, AppState>,
 ) -> Result<Vec<AuditEntry>, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Audit)?;
     let db = state.db.lock().map_err(|e| e.to_string())?;
     let limit = filter.limit.unwrap_or(100);
 

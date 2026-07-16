@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "@/lib/invoke";
 
 // ─── Types matching Rust backend models ───────────────────────────────────────
 
@@ -1848,7 +1848,7 @@ export interface QueryResult {
     nullable: boolean;
     primary_key: boolean;
   }>;
-  rows: any[][];
+  rows: unknown[][];
   total_rows: number;
   execution_time_ms: number;
 }
@@ -2250,14 +2250,14 @@ export const exportQueryResultsCmd = (
 export const previewCsvFileCmd = (filePath: string, limit: number) =>
   invoke<{
     columns: string[];
-    rows: any[][];
+    rows: unknown[][];
     totalRows: number;
   }>("preview_csv_file", { filePath, limit });
 
 export const previewJsonFileCmd = (filePath: string, limit: number) =>
   invoke<{
     columns: string[];
-    rows: any[][];
+    rows: unknown[][];
     totalRows: number;
   }>("preview_json_file", { filePath, limit });
 
@@ -2318,3 +2318,32 @@ export interface ExplainResult {
 
 export const explainQueryCmd = (connectionId: string, query: string) =>
   invoke<ExplainResult>("explain_query", { connectionId: connectionId, query });
+
+// ─── Licensing ───────────────────────────────────────────────────────────────
+// Mirrors the Rust `LicenseState` enum (src-tauri/src/licensing/mod.rs), which
+// serializes with `#[serde(tag = "type")]` -- each variant is a `type` literal
+// discriminant plus its own fields.
+
+export type LicenseState =
+  | { type: "Unlicensed" }
+  | { type: "ValidOnline"; entitlements: string[]; machines_used: number; machines_max: number | null }
+  | { type: "ValidOffline"; entitlements: string[]; expiry: string | null }
+  | { type: "Grace"; entitlements: string[]; expires_at: string }
+  | { type: "Locked"; reason: string };
+
+export const activateLicenseCmd = (key: string) =>
+  invoke<LicenseState>("activate_license", { key });
+
+export const importOfflineLicenseCmd = (certText: string) =>
+  invoke<LicenseState>("import_offline_license", { certText: certText });
+
+export const licenseStatusCmd = () => invoke<LicenseState>("license_status");
+
+export const deactivateLicenseCmd = () => invoke<void>("deactivate_license");
+
+/** Whether the backend enforces licensing for this build. Debug builds and
+ * release builds compiled `--no-default-features` return `false`, so the UI
+ * can skip all lock badges/upsell panels — the Rust guards are authoritative
+ * either way; this is purely a UX affordance. */
+export const licenseEnforcementEnabledCmd = () =>
+  invoke<boolean>("license_enforcement_enabled");

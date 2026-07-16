@@ -56,6 +56,5 @@ mod openssl_vendored_tests {
 
         let _version = version::version();
         // If we got here, vendored OpenSSL is working correctly
-        assert!(true, "Vendored OpenSSL build successful");
     }
 }

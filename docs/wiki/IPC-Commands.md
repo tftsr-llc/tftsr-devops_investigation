@@ -1514,3 +1514,59 @@ string, and issues the migration. The caller polls `get_task_status` on the
 source node and deletes the temporary token (`delete_user_token`) once the task
 finishes. `migrate_vm` (intra-cluster) returns the task so the UI can poll and
 surface the real Proxmox exit status instead of a false success.
+
+---
+
+## Licensing Commands
+
+Handlers live in `src-tauri/src/licensing/commands.rs` (not `src-tauri/src/commands/`
+— the whole licensing module is self-contained under `src-tauri/src/licensing/`). See
+[Licensing](Licensing.md) for the full design.
+
+### `activate_license`
+```typescript
+activateLicenseCmd(key: string) → LicenseState
+```
+Validates `key` against Keygen (`POST .../actions/validate-key`), activates this
+machine (`POST .../machines`, `Authorization: License <key>`), fetches entitlements,
+persists the encrypted key + machine id + grace evidence, and caches the resulting
+`LicenseState` in `AppState.license_state`.
+
+### `import_offline_license`
+```typescript
+importOfflineLicenseCmd(certText: string) → LicenseState
+```
+Verifies a Keygen license file entirely locally (Ed25519 signature, fingerprint
+match, file-TTL check — see [Licensing](Licensing.md)) and persists it. No network
+access.
+
+### `license_status`
+```typescript
+licenseStatusCmd() → LicenseState
+```
+Returns the cached `LicenseState` if one exists (no network call, no DB read — the
+common case for UI polling). On the very first call after launch, computes it fresh
+from the `licensing` DB table (offline certs re-verified; online state evaluated via
+`grace::check`, not a live revalidation) and caches the result.
+
+### `deactivate_license`
+```typescript
+deactivateLicenseCmd() → void
+```
+Best-effort deactivates the machine server-side (online mode only; ignored if the
+server is unreachable — the user isn't held hostage by a network failure) and always
+clears the local `licensing` row, resetting to `Unlicensed`.
+
+```typescript
+type LicenseState =
+  | { type: "Unlicensed" }
+  | { type: "ValidOnline"; entitlements: string[]; machines_used: number; machines_max: number | null }
+  | { type: "ValidOffline"; entitlements: string[]; expiry: string | null }
+  | { type: "Grace"; entitlements: string[]; expires_at: string }
+  | { type: "Locked"; reason: string };
+```
+
+A `license://status` event carrying the same `LicenseState` shape is emitted by the
+background revalidation scheduler (`licensing::scheduler::spawn` →
+`licensing::commands::run_revalidation_tick`) on every tick — the frontend
+(`LicenseBanner.tsx`) listens for it rather than polling.

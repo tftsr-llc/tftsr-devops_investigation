@@ -177,9 +177,10 @@ pub fn cql_type_to_string(type_name: &str) -> String {
 }
 
 #[cfg(test)]
+#[allow(clippy::approx_constant)]
 mod tests {
     use super::*;
-    use scylla::frame::value::{CqlDate, CqlDuration, CqlTime, CqlTimestamp};
+
     use uuid::Uuid;
 
     #[test]

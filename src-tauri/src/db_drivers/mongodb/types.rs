@@ -142,6 +142,7 @@ impl BsonConverter {
 }
 
 #[cfg(test)]
+#[allow(clippy::approx_constant)]
 mod tests {
     use super::*;
     use bson::doc;

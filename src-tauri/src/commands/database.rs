@@ -107,6 +107,7 @@ pub async fn export_query_results(
     table_name: Option<String>,
     _state: State<'_, AppState>,
 ) -> Result<ExportStats, String> {
+    crate::licensing::guard::require(&_state, crate::licensing::guard::Entitlement::DbGui)?;
     let start_time = std::time::Instant::now();
     let row_count = query_result.rows.len();
 
@@ -153,6 +154,7 @@ pub async fn generate_er_diagram(
     database: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<visualization::ERDiagramData, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::DbGui)?;
     // Get pool manager from app state
     let pool = state.db_pool_manager.lock().await;
 
@@ -168,6 +170,16 @@ pub async fn generate_er_diagram(
 /// * `max_rows` - Maximum rows to preview (default: 100)
 #[tauri::command]
 pub async fn preview_csv_file(
+    file_path: String,
+    max_rows: Option<usize>,
+    state: tauri::State<'_, AppState>,
+) -> Result<PreviewData, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::DbGui)?;
+    preview_csv_file_inner(file_path, max_rows).await
+}
+
+/// Guard-free parsing core (unit-tested without a `State`).
+async fn preview_csv_file_inner(
     file_path: String,
     max_rows: Option<usize>,
 ) -> Result<PreviewData, String> {
@@ -219,6 +231,16 @@ pub async fn preview_csv_file(
 pub async fn preview_json_file(
     file_path: String,
     max_records: Option<usize>,
+    state: tauri::State<'_, AppState>,
+) -> Result<serde_json::Value, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::DbGui)?;
+    preview_json_file_inner(file_path, max_records).await
+}
+
+/// Guard-free parsing core (unit-tested without a `State`).
+async fn preview_json_file_inner(
+    file_path: String,
+    max_records: Option<usize>,
 ) -> Result<serde_json::Value, String> {
     use std::fs;
 
@@ -258,6 +280,7 @@ pub struct PreviewData {
 }
 
 #[cfg(test)]
+#[allow(clippy::approx_constant)]
 mod tests {
     use super::*;
 
@@ -271,7 +294,7 @@ mod tests {
         )
         .unwrap();
 
-        let result = preview_csv_file(temp_file.to_str().unwrap().to_string(), Some(10))
+        let result = preview_csv_file_inner(temp_file.to_str().unwrap().to_string(), Some(10))
             .await
             .unwrap();
 
@@ -293,7 +316,7 @@ mod tests {
         )
         .unwrap();
 
-        let result = preview_json_file(temp_file.to_str().unwrap().to_string(), Some(10))
+        let result = preview_json_file_inner(temp_file.to_str().unwrap().to_string(), Some(10))
             .await
             .unwrap();
 
@@ -339,6 +362,7 @@ pub async fn create_database_connection(
     params: CreateConnectionParams,
     state: State<'_, AppState>,
 ) -> Result<DatabaseConnection, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::DbGui)?;
     let CreateConnectionParams {
         name,
         db_type,
@@ -524,6 +548,7 @@ pub async fn update_database_connection(
     params: UpdateConnectionParams,
     state: State<'_, AppState>,
 ) -> Result<DatabaseConnection, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::DbGui)?;
     let UpdateConnectionParams {
         id,
         name,
@@ -713,6 +738,7 @@ pub async fn delete_database_connection(
     id: String,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::DbGui)?;
     // Remove from database
     {
         let db = state
@@ -755,6 +781,7 @@ pub async fn delete_database_connection(
 pub async fn list_database_connections(
     state: State<'_, AppState>,
 ) -> Result<Vec<DatabaseConnection>, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::DbGui)?;
     let db = state
         .db
         .lock()
@@ -804,6 +831,7 @@ pub async fn test_database_connection(
     connection_id: String,
     state: State<'_, AppState>,
 ) -> Result<ConnectionTestResult, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::DbGui)?;
     let start = std::time::Instant::now();
 
     // Load connection config
@@ -869,6 +897,7 @@ pub async fn execute_database_query(
     page_size: usize,
     state: State<'_, AppState>,
 ) -> Result<QueryExecutionResult, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::DbGui)?;
     let start = std::time::Instant::now();
 
     // Get or create driver
@@ -931,6 +960,7 @@ pub async fn get_databases(
     connection_id: String,
     state: State<'_, AppState>,
 ) -> Result<Vec<String>, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::DbGui)?;
     let config = load_connection_config(&connection_id, &state).await?;
     let pool = state.db_pool_manager.lock().await;
     let driver_arc = pool
@@ -952,6 +982,7 @@ pub async fn get_schema(
     database: String,
     state: State<'_, AppState>,
 ) -> Result<crate::db_drivers::types::Schema, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::DbGui)?;
     let config = load_connection_config(&connection_id, &state).await?;
     let pool = state.db_pool_manager.lock().await;
     let driver_arc = pool
@@ -973,6 +1004,7 @@ pub async fn get_tables(
     database: String,
     state: State<'_, AppState>,
 ) -> Result<Vec<String>, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::DbGui)?;
     let config = load_connection_config(&connection_id, &state).await?;
     let pool = state.db_pool_manager.lock().await;
     let driver_arc = pool
@@ -997,6 +1029,7 @@ pub async fn get_table_schema(
     table: String,
     state: State<'_, AppState>,
 ) -> Result<crate::db_drivers::types::Table, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::DbGui)?;
     let config = load_connection_config(&connection_id, &state).await?;
     let pool = state.db_pool_manager.lock().await;
     let driver_arc = pool
@@ -1023,6 +1056,7 @@ pub async fn begin_transaction(
     connection_id: String,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::DbGui)?;
     let config = load_connection_config(&connection_id, &state).await?;
     let pool = state.db_pool_manager.lock().await;
     let driver_arc = pool
@@ -1046,6 +1080,7 @@ pub async fn commit_transaction(
     transaction_id: String,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::DbGui)?;
     let config = load_connection_config(&connection_id, &state).await?;
     let pool = state.db_pool_manager.lock().await;
     let driver_arc = pool
@@ -1071,6 +1106,7 @@ pub async fn rollback_transaction(
     transaction_id: String,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::DbGui)?;
     let config = load_connection_config(&connection_id, &state).await?;
     let pool = state.db_pool_manager.lock().await;
     let driver_arc = pool
@@ -1096,6 +1132,7 @@ pub async fn get_query_history(
     limit: Option<usize>,
     state: State<'_, AppState>,
 ) -> Result<Vec<QueryHistory>, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::DbGui)?;
     let db = state
         .db
         .lock()
@@ -1139,6 +1176,7 @@ pub async fn search_query_history(
     connection_id: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<Vec<QueryHistory>, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::DbGui)?;
     let db = state
         .db
         .lock()
@@ -1217,6 +1255,7 @@ pub async fn create_query_bookmark(
     description: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<QueryBookmark, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::DbGui)?;
     let bookmark = QueryBookmark {
         id: Uuid::now_v7().to_string(),
         name: name.clone(),
@@ -1256,6 +1295,7 @@ pub async fn list_query_bookmarks(
     connection_id: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<Vec<QueryBookmark>, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::DbGui)?;
     let db = state
         .db
         .lock()
@@ -1320,6 +1360,7 @@ pub async fn list_query_bookmarks(
 /// Delete query bookmark
 #[tauri::command]
 pub async fn delete_query_bookmark(id: String, state: State<'_, AppState>) -> Result<(), String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::DbGui)?;
     let db = state
         .db
         .lock()
@@ -1651,6 +1692,7 @@ pub async fn update_table_rows(
     updates: Vec<RowUpdate>,
     state: State<'_, AppState>,
 ) -> Result<UpdateResult, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::DbGui)?;
     if updates.is_empty() {
         return Ok(UpdateResult {
             rows_updated: 0,
@@ -2015,6 +2057,7 @@ pub fn establish_db_ssh_tunnel(
     params: EstablishDbSshTunnelParams,
     state: State<'_, AppState>,
 ) -> Result<ConnectionTestResult, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::DbGui)?;
     let EstablishDbSshTunnelParams {
         connection_id,
         ssh_hostname,
@@ -2222,6 +2265,7 @@ pub fn verify_db_ssh_tunnel(
     connection_id: String,
     state: State<'_, AppState>,
 ) -> Result<bool, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::DbGui)?;
     let db = state
         .db
         .lock()
@@ -2244,6 +2288,7 @@ pub fn get_db_ssh_config(
     connection_id: String,
     state: State<'_, AppState>,
 ) -> Result<serde_json::Value, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::DbGui)?;
     let db = state
         .db
         .lock()
@@ -2276,6 +2321,7 @@ pub fn get_db_ssh_config(
 }
 
 #[cfg(test)]
+#[allow(clippy::approx_constant)]
 mod update_tests {
     use super::*;
     use crate::db_drivers::types::DataValue;
@@ -2503,6 +2549,7 @@ pub async fn explain_query(
     query: String,
     state: State<'_, AppState>,
 ) -> Result<ExplainResult, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::DbGui)?;
     let config = load_connection_config(&connection_id, &state).await?;
 
     let explain_sql = build_explain_sql(&query, &config.database_type)?;

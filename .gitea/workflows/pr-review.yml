@@ -24,10 +24,11 @@ jobs:
         shell: bash
         env:
           REPOSITORY: ${{ github.repository }}
+          GITEA_TOKEN: ${{ secrets.TFT_GITEA_TOKEN }}
         run: |
           set -euo pipefail
           git init
-          git remote add origin "https://gogs.tftsr.com/${REPOSITORY}.git"
+          git remote add origin "https://x-access-token:${GITEA_TOKEN}@gogs.tftsr.com/${REPOSITORY}.git"
           git fetch --depth=1 origin ${{ github.head_ref }}
           git checkout FETCH_HEAD
 

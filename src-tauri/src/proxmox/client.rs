@@ -661,6 +661,7 @@ mod tests {
             .expect("Authentication failed");
 
         #[derive(serde::Deserialize, Debug)]
+        #[allow(dead_code)]
         struct Resource {
             #[serde(default)]
             vmid: Option<u32>,
@@ -684,6 +685,7 @@ mod tests {
         }
     }
 
+    #[allow(dead_code)]
     fn get_test_client() -> ProxmoxClient {
         let host = std::env::var("PROXMOX_HOST").unwrap_or_else(|_| "proxmox-server".to_string());
         ProxmoxClient::new(&host, 8006, "root@pam")
@@ -707,6 +709,7 @@ mod tests {
             .expect("Authentication failed");
 
         #[derive(serde::Deserialize, Debug)]
+        #[allow(dead_code)]
         struct Node {
             node: String,
             status: String,
@@ -750,6 +753,7 @@ mod tests {
             .expect("Authentication failed");
 
         #[derive(serde::Deserialize, Debug)]
+        #[allow(dead_code)]
         struct Resource {
             #[serde(default)]
             vmid: Option<u32>,

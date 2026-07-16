@@ -121,6 +121,7 @@ pub async fn add_cluster(
     kubeconfig_content: String,
     state: State<'_, AppState>,
 ) -> Result<ClusterInfo, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     if kubeconfig_content.trim().is_empty() {
         return Err("Kubeconfig content cannot be empty".to_string());
     }
@@ -213,6 +214,7 @@ pub async fn connect_cluster_from_kubeconfig(
     id: String,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     // Read name and encrypted content from DB
     let (name, encrypted_content) = {
         let db = state.db.lock().map_err(|e| e.to_string())?;
@@ -319,6 +321,7 @@ pub async fn test_kubectl_connection(
     cluster_id: String,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let (kubeconfig_content, context) = {
         let clusters = state.clusters.lock().await;
         let cluster = clusters.get(&cluster_id).ok_or_else(|| {
@@ -407,6 +410,7 @@ pub async fn test_kubectl_connection(
 
 #[tauri::command]
 pub async fn remove_cluster(id: String, state: State<'_, AppState>) -> Result<(), String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     // Check existence in memory BEFORE touching the DB
     let exists = {
         let clusters = state.clusters.lock().await;
@@ -445,6 +449,7 @@ pub async fn remove_cluster(id: String, state: State<'_, AppState>) -> Result<()
 
 #[tauri::command]
 pub async fn list_clusters(state: State<'_, AppState>) -> Result<Vec<ClusterInfo>, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let clusters = state.clusters.lock().await;
 
     let cluster_list: Vec<ClusterInfo> = clusters
@@ -465,6 +470,7 @@ pub async fn test_cluster_connection(
     cluster_id: String,
     state: State<'_, AppState>,
 ) -> Result<ClusterConnectionStatus, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let clusters = state.clusters.lock().await;
     let cluster = clusters
         .get(&cluster_id)
@@ -514,6 +520,7 @@ pub async fn discover_pods(
     namespace: String,
     state: State<'_, AppState>,
 ) -> Result<Vec<PodInfo>, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let clusters = state.clusters.lock().await;
     let cluster = clusters
         .get(&cluster_id)
@@ -611,6 +618,7 @@ pub async fn start_port_forward(
     request: PortForwardRequest,
     state: State<'_, AppState>,
 ) -> Result<PortForwardResponse, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let session_id = uuid::Uuid::now_v7().to_string();
 
     // Validate namespace and pod names FIRST to prevent command injection
@@ -720,6 +728,7 @@ pub async fn start_port_forward(
 
 #[tauri::command]
 pub async fn stop_port_forward(id: String, state: State<'_, AppState>) -> Result<(), String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let mut port_forwards = state.port_forwards.lock().await;
 
     if let Some(session) = port_forwards.get_mut(&id) {
@@ -735,6 +744,7 @@ pub async fn stop_port_forward(id: String, state: State<'_, AppState>) -> Result
 pub async fn list_port_forwards(
     state: State<'_, AppState>,
 ) -> Result<Vec<PortForwardResponse>, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let port_forwards = state.port_forwards.lock().await;
 
     let mut forwards = Vec::new();
@@ -763,6 +773,7 @@ pub async fn list_port_forwards(
 
 #[tauri::command]
 pub async fn delete_port_forward(id: String, state: State<'_, AppState>) -> Result<(), String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     // Delete from database
     {
         let db = state.db.lock().map_err(|e| e.to_string())?;
@@ -876,6 +887,7 @@ mod tests {
 
 #[tauri::command]
 pub async fn shutdown_port_forwards(state: State<'_, AppState>) -> Result<(), String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let mut port_forwards = state.port_forwards.lock().await;
 
     // Close all active port forward sessions
@@ -962,6 +974,7 @@ pub async fn list_namespaces(
     cluster_id: String,
     state: State<'_, AppState>,
 ) -> Result<Vec<NamespaceInfo>, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let clusters = state.clusters.lock().await;
     let cluster = clusters
         .get(&cluster_id)
@@ -1044,6 +1057,7 @@ pub async fn list_pods(
     namespace: String,
     state: State<'_, AppState>,
 ) -> Result<Vec<PodInfo>, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let clusters = state.clusters.lock().await;
     let cluster = clusters
         .get(&cluster_id)
@@ -1203,6 +1217,7 @@ pub async fn list_services(
     namespace: String,
     state: State<'_, AppState>,
 ) -> Result<Vec<ServiceInfo>, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let clusters = state.clusters.lock().await;
     let cluster = clusters
         .get(&cluster_id)
@@ -1361,6 +1376,7 @@ pub async fn list_deployments(
     namespace: String,
     state: State<'_, AppState>,
 ) -> Result<Vec<DeploymentInfo>, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let clusters = state.clusters.lock().await;
     let cluster = clusters
         .get(&cluster_id)
@@ -1495,6 +1511,7 @@ pub async fn list_statefulsets(
     namespace: String,
     state: State<'_, AppState>,
 ) -> Result<Vec<StatefulSetInfo>, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let clusters = state.clusters.lock().await;
     let cluster = clusters
         .get(&cluster_id)
@@ -1613,6 +1630,7 @@ pub async fn list_daemonsets(
     namespace: String,
     state: State<'_, AppState>,
 ) -> Result<Vec<DaemonSetInfo>, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let clusters = state.clusters.lock().await;
     let cluster = clusters
         .get(&cluster_id)
@@ -1781,6 +1799,7 @@ pub async fn get_pod_logs(
     container_name: String,
     state: State<'_, AppState>,
 ) -> Result<LogResponse, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let clusters = state.clusters.lock().await;
     let cluster = clusters
         .get(&cluster_id)
@@ -1830,6 +1849,7 @@ pub async fn scale_deployment(
     replicas: i32,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let clusters = state.clusters.lock().await;
     let cluster = clusters
         .get(&cluster_id)
@@ -1877,6 +1897,7 @@ pub async fn restart_deployment(
     deployment_name: String,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let clusters = state.clusters.lock().await;
     let cluster = clusters
         .get(&cluster_id)
@@ -1924,6 +1945,7 @@ pub async fn delete_resource(
     resource_name: String,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let clusters = state.clusters.lock().await;
     let cluster = clusters
         .get(&cluster_id)
@@ -1972,6 +1994,7 @@ pub async fn exec_pod(
     command: String,
     state: State<'_, AppState>,
 ) -> Result<ExecResponse, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let clusters = state.clusters.lock().await;
     let cluster = clusters
         .get(&cluster_id)
@@ -2249,6 +2272,7 @@ pub async fn list_replicasets(
     namespace: String,
     state: State<'_, AppState>,
 ) -> Result<Vec<ReplicaSetInfo>, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let clusters = state.clusters.lock().await;
     let cluster = clusters
         .get(&cluster_id)
@@ -2367,6 +2391,7 @@ pub async fn list_jobs(
     namespace: String,
     state: State<'_, AppState>,
 ) -> Result<Vec<JobInfo>, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let clusters = state.clusters.lock().await;
     let cluster = clusters
         .get(&cluster_id)
@@ -2523,6 +2548,7 @@ pub async fn list_cronjobs(
     namespace: String,
     state: State<'_, AppState>,
 ) -> Result<Vec<CronJobInfo>, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let clusters = state.clusters.lock().await;
     let cluster = clusters
         .get(&cluster_id)
@@ -2650,6 +2676,7 @@ pub async fn list_configmaps(
     namespace: String,
     state: State<'_, AppState>,
 ) -> Result<Vec<ConfigMapInfo>, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let clusters = state.clusters.lock().await;
     let cluster = clusters
         .get(&cluster_id)
@@ -2748,6 +2775,7 @@ pub async fn list_secrets(
     namespace: String,
     state: State<'_, AppState>,
 ) -> Result<Vec<SecretInfo>, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let clusters = state.clusters.lock().await;
     let cluster = clusters
         .get(&cluster_id)
@@ -2852,6 +2880,7 @@ pub async fn list_nodes(
     cluster_id: String,
     state: State<'_, AppState>,
 ) -> Result<Vec<NodeInfo>, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let clusters = state.clusters.lock().await;
     let cluster = clusters
         .get(&cluster_id)
@@ -3040,6 +3069,7 @@ pub async fn list_events(
     namespace: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<Vec<EventInfo>, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let clusters = state.clusters.lock().await;
     let cluster = clusters
         .get(&cluster_id)
@@ -3169,6 +3199,7 @@ pub async fn list_ingresses(
     namespace: String,
     state: State<'_, AppState>,
 ) -> Result<Vec<IngressInfo>, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let clusters = state.clusters.lock().await;
     let cluster = clusters
         .get(&cluster_id)
@@ -3295,6 +3326,7 @@ pub async fn list_persistentvolumeclaims(
     namespace: String,
     state: State<'_, AppState>,
 ) -> Result<Vec<PersistentVolumeClaimInfo>, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let clusters = state.clusters.lock().await;
     let cluster = clusters
         .get(&cluster_id)
@@ -3425,6 +3457,7 @@ pub async fn list_persistentvolumes(
     cluster_id: String,
     state: State<'_, AppState>,
 ) -> Result<Vec<PersistentVolumeInfo>, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let clusters = state.clusters.lock().await;
     let cluster = clusters
         .get(&cluster_id)
@@ -3551,6 +3584,7 @@ pub async fn list_serviceaccounts(
     namespace: String,
     state: State<'_, AppState>,
 ) -> Result<Vec<ServiceAccountInfo>, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let clusters = state.clusters.lock().await;
     let cluster = clusters
         .get(&cluster_id)
@@ -3649,6 +3683,7 @@ pub async fn list_roles(
     namespace: String,
     state: State<'_, AppState>,
 ) -> Result<Vec<RoleInfo>, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let clusters = state.clusters.lock().await;
     let cluster = clusters
         .get(&cluster_id)
@@ -3739,6 +3774,7 @@ pub async fn list_clusterroles(
     cluster_id: String,
     state: State<'_, AppState>,
 ) -> Result<Vec<ClusterRoleInfo>, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let clusters = state.clusters.lock().await;
     let cluster = clusters
         .get(&cluster_id)
@@ -3814,6 +3850,7 @@ pub async fn list_rolebindings(
     namespace: String,
     state: State<'_, AppState>,
 ) -> Result<Vec<RoleBindingInfo>, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let clusters = state.clusters.lock().await;
     let cluster = clusters
         .get(&cluster_id)
@@ -3912,6 +3949,7 @@ pub async fn list_clusterrolebindings(
     cluster_id: String,
     state: State<'_, AppState>,
 ) -> Result<Vec<ClusterRoleBindingInfo>, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let clusters = state.clusters.lock().await;
     let cluster = clusters
         .get(&cluster_id)
@@ -3998,6 +4036,7 @@ pub async fn list_horizontalpodautoscalers(
     namespace: String,
     state: State<'_, AppState>,
 ) -> Result<Vec<HorizontalPodAutoscalerInfo>, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let clusters = state.clusters.lock().await;
     let cluster = clusters
         .get(&cluster_id)
@@ -4116,6 +4155,7 @@ pub async fn list_storageclasses(
     cluster_id: String,
     state: State<'_, AppState>,
 ) -> Result<Vec<StorageClassInfo>, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let clusters = state.clusters.lock().await;
     let cluster = clusters
         .get(&cluster_id)
@@ -4221,6 +4261,7 @@ pub async fn list_networkpolicies(
     namespace: String,
     state: State<'_, AppState>,
 ) -> Result<Vec<NetworkPolicyInfo>, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let clusters = state.clusters.lock().await;
     let cluster = clusters
         .get(&cluster_id)
@@ -4332,6 +4373,7 @@ pub async fn list_resourcequotas(
     namespace: String,
     state: State<'_, AppState>,
 ) -> Result<Vec<ResourceQuotaInfo>, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let clusters = state.clusters.lock().await;
     let cluster = clusters
         .get(&cluster_id)
@@ -4453,6 +4495,7 @@ pub async fn list_limitranges(
     namespace: String,
     state: State<'_, AppState>,
 ) -> Result<Vec<LimitRangeInfo>, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let clusters = state.clusters.lock().await;
     let cluster = clusters
         .get(&cluster_id)
@@ -4552,6 +4595,7 @@ pub async fn cordon_node(
     node_name: String,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let clusters = state.clusters.lock().await;
     let cluster = clusters
         .get(&cluster_id)
@@ -4593,6 +4637,7 @@ pub async fn uncordon_node(
     node_name: String,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let clusters = state.clusters.lock().await;
     let cluster = clusters
         .get(&cluster_id)
@@ -4634,6 +4679,7 @@ pub async fn drain_node(
     node_name: String,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let clusters = state.clusters.lock().await;
     let cluster = clusters
         .get(&cluster_id)
@@ -4679,6 +4725,7 @@ pub async fn rollback_deployment(
     deployment_name: String,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let clusters = state.clusters.lock().await;
     let cluster = clusters
         .get(&cluster_id)
@@ -4726,6 +4773,7 @@ pub async fn create_resource(
     yaml_content: String,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let clusters = state.clusters.lock().await;
     let cluster = clusters
         .get(&cluster_id)
@@ -4789,6 +4837,7 @@ pub async fn edit_resource(
     yaml_content: String,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let clusters = state.clusters.lock().await;
     let cluster = clusters
         .get(&cluster_id)
@@ -4850,6 +4899,7 @@ pub async fn subscribe_to_k8s_events(
     resource_type: String,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let _app_state = state.inner();
 
     let rx = crate::kube::start_resource_watcher(_app_state, cluster_id, namespace, resource_type)
@@ -4876,6 +4926,7 @@ pub async fn subscribe_to_all_k8s_events(
     cluster_id: String,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let _app_state = state.inner();
 
     let rx = crate::kube::start_all_resources_watcher(_app_state, cluster_id)
@@ -4902,6 +4953,7 @@ pub async fn unsubscribe_from_k8s_events(
     unsubscribe_id: String,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let removed = state
         .inner()
         .watchers
@@ -5059,6 +5111,7 @@ pub async fn list_replicationcontrollers(
     namespace: String,
     state: State<'_, AppState>,
 ) -> Result<Vec<ReplicationControllerInfo>, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let clusters = state.clusters.lock().await;
     let cluster = clusters
         .get(&cluster_id)
@@ -5183,6 +5236,7 @@ pub async fn list_poddisruptionbudgets(
     namespace: String,
     state: State<'_, AppState>,
 ) -> Result<Vec<PodDisruptionBudgetInfo>, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let clusters = state.clusters.lock().await;
     let cluster = clusters
         .get(&cluster_id)
@@ -5298,6 +5352,7 @@ pub async fn list_priorityclasses(
     cluster_id: String,
     state: State<'_, AppState>,
 ) -> Result<Vec<PriorityClassInfo>, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let clusters = state.clusters.lock().await;
     let cluster = clusters
         .get(&cluster_id)
@@ -5395,6 +5450,7 @@ pub async fn list_runtimeclasses(
     cluster_id: String,
     state: State<'_, AppState>,
 ) -> Result<Vec<RuntimeClassInfo>, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let clusters = state.clusters.lock().await;
     let cluster = clusters
         .get(&cluster_id)
@@ -5480,6 +5536,7 @@ pub async fn list_leases(
     namespace: String,
     state: State<'_, AppState>,
 ) -> Result<Vec<LeaseInfo>, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let clusters = state.clusters.lock().await;
     let cluster = clusters
         .get(&cluster_id)
@@ -5582,6 +5639,7 @@ pub async fn list_mutatingwebhookconfigurations(
     cluster_id: String,
     state: State<'_, AppState>,
 ) -> Result<Vec<MutatingWebhookConfigurationInfo>, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let clusters = state.clusters.lock().await;
     let cluster = clusters
         .get(&cluster_id)
@@ -5672,6 +5730,7 @@ pub async fn list_validatingwebhookconfigurations(
     cluster_id: String,
     state: State<'_, AppState>,
 ) -> Result<Vec<ValidatingWebhookConfigurationInfo>, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let clusters = state.clusters.lock().await;
     let cluster = clusters
         .get(&cluster_id)
@@ -5763,6 +5822,7 @@ pub async fn list_endpoints(
     namespace: String,
     state: State<'_, AppState>,
 ) -> Result<Vec<EndpointInfo>, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let clusters = state.clusters.lock().await;
     let cluster = clusters
         .get(&cluster_id)
@@ -5878,6 +5938,7 @@ pub async fn list_endpointslices(
     namespace: String,
     state: State<'_, AppState>,
 ) -> Result<Vec<EndpointSliceInfo>, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let clusters = state.clusters.lock().await;
     let cluster = clusters
         .get(&cluster_id)
@@ -6000,6 +6061,7 @@ pub async fn list_ingressclasses(
     cluster_id: String,
     state: State<'_, AppState>,
 ) -> Result<Vec<IngressClassInfo>, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let clusters = state.clusters.lock().await;
     let cluster = clusters
         .get(&cluster_id)
@@ -6100,6 +6162,7 @@ pub async fn list_namespaces_resource(
     cluster_id: String,
     state: State<'_, AppState>,
 ) -> Result<Vec<NamespaceResourceInfo>, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let clusters = state.clusters.lock().await;
     let cluster = clusters
         .get(&cluster_id)
@@ -6185,6 +6248,7 @@ pub async fn list_crds(
     cluster_id: String,
     state: State<'_, AppState>,
 ) -> Result<Vec<CrdInfo>, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let clusters = state.clusters.lock().await;
     let cluster = clusters
         .get(&cluster_id)
@@ -6384,6 +6448,7 @@ pub async fn list_custom_resources(
     namespace: String,
     state: State<'_, AppState>,
 ) -> Result<Vec<CustomResourceInfo>, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     validate_resource_name(&group, "group")?;
     validate_resource_name(&resource, "resource")?;
 
@@ -6517,6 +6582,7 @@ pub async fn force_delete_resource(
     resource_name: String,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     validate_resource_name(&resource_name, "resource_name")?;
 
     let clusters = state.clusters.lock().await;
@@ -6575,6 +6641,7 @@ pub async fn describe_resource(
     resource_name: String,
     state: State<'_, AppState>,
 ) -> Result<DescribeResponse, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     validate_resource_name(&resource_name, "resource_name")?;
 
     let clusters = state.clusters.lock().await;
@@ -6629,6 +6696,7 @@ pub async fn get_resource_yaml(
     resource_name: String,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     validate_resource_name(&resource_name, "resource_name")?;
 
     let clusters = state.clusters.lock().await;
@@ -6680,6 +6748,7 @@ pub async fn attach_pod(
     container_name: String,
     state: State<'_, AppState>,
 ) -> Result<ExecSessionResponse, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     validate_resource_name(&pod_name, "pod_name")?;
     validate_resource_name(&namespace, "namespace")?;
 
@@ -6750,6 +6819,7 @@ pub async fn restart_statefulset(
     name: String,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     validate_resource_name(&name, "name")?;
 
     let clusters = state.clusters.lock().await;
@@ -6797,6 +6867,7 @@ pub async fn restart_daemonset(
     name: String,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     validate_resource_name(&name, "name")?;
 
     let clusters = state.clusters.lock().await;
@@ -6845,6 +6916,7 @@ pub async fn scale_statefulset(
     replicas: i32,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     validate_resource_name(&name, "name")?;
 
     let clusters = state.clusters.lock().await;
@@ -6893,6 +6965,7 @@ pub async fn scale_replicaset(
     replicas: i32,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     validate_resource_name(&name, "name")?;
 
     let clusters = state.clusters.lock().await;
@@ -6941,6 +7014,7 @@ pub async fn scale_replicationcontroller(
     replicas: i32,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     validate_resource_name(&name, "name")?;
 
     let clusters = state.clusters.lock().await;
@@ -6988,6 +7062,7 @@ pub async fn suspend_cronjob(
     name: String,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     validate_resource_name(&name, "name")?;
 
     let clusters = state.clusters.lock().await;
@@ -7036,6 +7111,7 @@ pub async fn resume_cronjob(
     name: String,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     validate_resource_name(&name, "name")?;
 
     let clusters = state.clusters.lock().await;
@@ -7084,6 +7160,7 @@ pub async fn trigger_cronjob(
     name: String,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     validate_resource_name(&name, "name")?;
 
     let clusters = state.clusters.lock().await;
@@ -7135,6 +7212,7 @@ pub async fn create_namespace(
     name: String,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     validate_resource_name(&name, "name")?;
 
     let clusters = state.clusters.lock().await;
@@ -7181,6 +7259,7 @@ pub async fn delete_namespace(
     name: String,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     validate_resource_name(&name, "name")?;
 
     let clusters = state.clusters.lock().await;
@@ -7248,6 +7327,7 @@ pub async fn stream_pod_logs(
     state: State<'_, AppState>,
     app_handle: tauri::AppHandle,
 ) -> Result<String, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     validate_resource_name(&config.pod_name, "pod_name")?;
     validate_resource_name(&config.namespace, "namespace")?;
 
@@ -7346,6 +7426,7 @@ pub async fn stream_pod_logs(
 
 #[tauri::command]
 pub async fn stop_log_stream(stream_id: String, state: State<'_, AppState>) -> Result<(), String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let mut streams = state.log_streams.lock().await;
     if let Some(handle) = streams.remove(&stream_id) {
         handle.abort();
@@ -7400,6 +7481,7 @@ pub async fn save_log_file(
     container_name: String,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let byte_len = content.len();
     write_log_content(&path, &content)?;
 
@@ -7453,6 +7535,7 @@ pub async fn helm_list_repos(
     _cluster_id: String,
     _state: State<'_, AppState>,
 ) -> Result<Vec<HelmRepository>, String> {
+    crate::licensing::guard::require(&_state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let helm_path = locate_helm()?;
 
     let output = Command::new(helm_path)
@@ -7512,6 +7595,7 @@ pub async fn helm_add_repo(
     url: String,
     _state: State<'_, AppState>,
 ) -> Result<(), String> {
+    crate::licensing::guard::require(&_state, crate::licensing::guard::Entitlement::Kubernetes)?;
     validate_resource_name(&name, "repo name")?;
 
     let helm_path = locate_helm()?;
@@ -7540,6 +7624,7 @@ pub async fn helm_update_repos(
     _cluster_id: String,
     _state: State<'_, AppState>,
 ) -> Result<(), String> {
+    crate::licensing::guard::require(&_state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let helm_path = locate_helm()?;
 
     let output = Command::new(helm_path)
@@ -7563,6 +7648,7 @@ pub async fn helm_search_repo(
     query: String,
     _state: State<'_, AppState>,
 ) -> Result<Vec<HelmChart>, String> {
+    crate::licensing::guard::require(&_state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let helm_path = locate_helm()?;
 
     let output = Command::new(helm_path)
@@ -7639,6 +7725,7 @@ pub async fn helm_list_releases(
     namespace: String,
     state: State<'_, AppState>,
 ) -> Result<Vec<HelmRelease>, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let kubeconfig_content = {
         let clusters = state.clusters.lock().await;
         let cluster = clusters
@@ -7760,6 +7847,7 @@ pub async fn helm_uninstall(
     release_name: String,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     validate_resource_name(&release_name, "release_name")?;
 
     let kubeconfig_content = {
@@ -7811,6 +7899,7 @@ pub async fn helm_rollback(
     revision: Option<u32>,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     validate_resource_name(&release_name, "release_name")?;
 
     let kubeconfig_content = {
@@ -8111,5 +8200,59 @@ mod new_command_tests {
             .unwrap();
         assert!(details.contains("my-pod"));
         assert!(details.contains("pod-logs.txt"));
+    }
+}
+
+#[cfg(test)]
+mod guard_completeness_tests {
+    //! Drift protection: every `#[tauri::command]` in this file must gate on the
+    //! Kubernetes entitlement. This is a source-text scan (no AST) — it reads the
+    //! module's own file and asserts each command's body contains a
+    //! `guard::require(..., Entitlement::Kubernetes)` call. New Kubernetes
+    //! commands added without a guard will fail this test.
+    //!
+    //! Allowlist: the two helper fns that are `#[tauri::command]`-wrapped
+    //! elsewhere (`save_log_file` carries the guard; these are its internals).
+
+    const ALLOW_UNGUARDED: &[&str] = &[];
+
+    #[test]
+    fn every_kube_command_gates_on_kubernetes() {
+        let full = include_str!("kube.rs");
+        // Scan only the non-test portion — the test modules below contain the
+        // literal "#[tauri::command]" string, which is not a real command.
+        let src = &full[..full.find("#[cfg(test)]").unwrap_or(full.len())];
+        let mut ungated: Vec<String> = Vec::new();
+
+        let mut idx = 0;
+        while let Some(pos) = src[idx..].find("#[tauri::command]") {
+            let start = idx + pos;
+            idx = start + "#[tauri::command]".len();
+            // command name
+            let after = &src[idx..];
+            let fnpos = after.find("fn ").expect("command without fn");
+            let name_start = idx + fnpos + 3;
+            let name_end = src[name_start..]
+                .find(['(', '<', ' ', '\n'])
+                .map(|o| name_start + o)
+                .unwrap();
+            let name = src[name_start..name_end].trim().to_string();
+            // body: from this command's opening brace to the next command (or EOF)
+            let brace = src[name_end..].find('{').map(|o| name_end + o).unwrap();
+            let next_cmd = src[brace..]
+                .find("#[tauri::command]")
+                .map(|o| brace + o)
+                .unwrap_or(src.len());
+            let body = &src[brace..next_cmd];
+            let gated = body.contains("Entitlement::Kubernetes");
+            if !gated && !ALLOW_UNGUARDED.contains(&name.as_str()) {
+                ungated.push(name);
+            }
+        }
+
+        assert!(
+            ungated.is_empty(),
+            "Kubernetes commands missing a guard::require(Entitlement::Kubernetes): {ungated:?}"
+        );
     }
 }

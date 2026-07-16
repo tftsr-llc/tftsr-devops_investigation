@@ -7,6 +7,7 @@ import {
   Home,
   Plus,
   Clock,
+  Users,
   Cpu,
   Bot,
   Shield,
@@ -24,6 +25,7 @@ import {
   Settings,
   Database,
   Wrench,
+  KeyRound,
 } from "lucide-react";
 import { Toaster } from "sonner";
 import { SidebarNav, type NavItem } from "@/components/SidebarNav";
@@ -77,6 +79,13 @@ import { ProxmoxConsolePage } from "@/pages/Proxmox/ConsolePage";
 import { ProxmoxShellPage } from "@/pages/Proxmox/ShellPage";
 import { ProxmoxSettings } from "@/pages/Settings/Proxmox";
 import { Updater } from "@/pages/Settings/Updater";
+import { License } from "@/pages/Settings/License";
+import { LicenseBanner } from "@/components/LicenseBanner";
+import { EntitlementErrorHandler } from "@/components/EntitlementErrorHandler";
+import { RequireEntitlement } from "@/components/RequireEntitlement";
+import { TeamPage } from "@/pages/Team/TeamPage";
+import { AuditOffloadSettings } from "@/pages/Settings/AuditOffload";
+import { ENTITLEMENTS } from "@/lib/entitlements";
 import { RouteErrorBoundary } from "@/components/RouteErrorBoundary";
 
 // Database Management Pages
@@ -97,10 +106,11 @@ const navItems: NavItem[] = [
     icon: Wrench,
     label: "Tools",
     children: [
-      { id: "kubernetes", to: "/kubernetes", icon: Server, label: "Kubernetes" },
+      { id: "kubernetes", to: "/kubernetes", icon: Server, label: "Kubernetes", entitlement: ENTITLEMENTS.KUBERNETES },
       {
         id: "proxmox",
         to: "/proxmox",
+        entitlement: ENTITLEMENTS.PROXMOX,
         icon: ServerIcon,
         label: "Proxmox",
         children: [
@@ -126,6 +136,7 @@ const navItems: NavItem[] = [
       },
       {
         id: "database",
+        entitlement: ENTITLEMENTS.DB_GUI,
         icon: Database,
         label: "Database",
         children: [
@@ -139,10 +150,11 @@ const navItems: NavItem[] = [
           { id: "db-er-diagram", to: "/database/er-diagram", label: "ER Diagram" },
         ],
       },
-      { id: "remote-desktop", to: "/remote-desktop", icon: Server, label: "Remote Desktop" },
+      { id: "remote-desktop", to: "/remote-desktop", icon: Server, label: "Remote Desktop", entitlement: ENTITLEMENTS.REMOTE_DESKTOP },
     ],
   },
   { id: "history", to: "/history", icon: Clock, label: "History" },
+  { id: "team", to: "/team", icon: Users, label: "Team", entitlement: ENTITLEMENTS.TEAM_AUDIT },
 ];
 
 const settingsNavItem: NavItem = {
@@ -152,12 +164,14 @@ const settingsNavItem: NavItem = {
   children: [
     { id: "settings-providers", to: "/settings/providers", icon: Cpu, label: "AI Providers" },
     { id: "settings-ollama", to: "/settings/ollama", icon: Bot, label: "Ollama" },
-    { id: "settings-shell", to: "/settings/shell", icon: Terminal, label: "Shell Execution" },
-    { id: "settings-kubeconfig", to: "/settings/kubeconfig", icon: FileCode, label: "Kubeconfig" },
-    { id: "settings-integrations", to: "/settings/integrations", icon: Link, label: "Integrations" },
-    { id: "settings-mcp", to: "/settings/mcp", icon: Plug, label: "MCP Servers" },
+    { id: "settings-shell", to: "/settings/shell", icon: Terminal, label: "Shell Execution", entitlement: ENTITLEMENTS.KUBERNETES },
+    { id: "settings-kubeconfig", to: "/settings/kubeconfig", icon: FileCode, label: "Kubeconfig", entitlement: ENTITLEMENTS.KUBERNETES },
+    { id: "settings-integrations", to: "/settings/integrations", icon: Link, label: "Integrations", entitlement: ENTITLEMENTS.INTEGRATIONS },
+    { id: "settings-mcp", to: "/settings/mcp", icon: Plug, label: "MCP Servers", entitlement: ENTITLEMENTS.AGENTIC },
     { id: "settings-security", to: "/settings/security", icon: Shield, label: "Security" },
+    { id: "settings-offload", to: "/settings/audit-offload", icon: Database, label: "Audit Offload", entitlement: ENTITLEMENTS.AUDIT_OFFLOAD },
     { id: "settings-updater", to: "/settings/updater", icon: RefreshCw, label: "Updater" },
+    { id: "settings-license", to: "/settings/license", icon: KeyRound, label: "License" },
     { id: "settings-proxmox", to: "/settings/proxmox", icon: Settings, label: "Proxmox" },
   ],
 };
@@ -288,6 +302,8 @@ export default function App() {
 
         {/* Main content */}
         <main className="overflow-y-auto bg-background">
+          <EntitlementErrorHandler />
+          <LicenseBanner />
           <RouteErrorBoundary>
           <Routes>
             <Route path="/" element={<Dashboard />} />
@@ -298,49 +314,52 @@ export default function App() {
             <Route path="/issue/:id/rca" element={<RCA />} />
             <Route path="/issue/:id/postmortem" element={<Postmortem />} />
             <Route path="/history" element={<History />} />
-            <Route path="/remote" element={<RemoteDesktopPageAlt />} />
+            <Route path="/remote" element={<RequireEntitlement code={ENTITLEMENTS.REMOTE_DESKTOP}><RemoteDesktopPageAlt /></RequireEntitlement>} />
+            <Route path="/team" element={<RequireEntitlement code={ENTITLEMENTS.TEAM_AUDIT}><TeamPage /></RequireEntitlement>} />
+            <Route path="/settings/audit-offload" element={<RequireEntitlement code={ENTITLEMENTS.AUDIT_OFFLOAD}><AuditOffloadSettings /></RequireEntitlement>} />
             <Route path="/settings/providers" element={<AIProviders />} />
             <Route path="/settings/ollama" element={<Ollama />} />
-            <Route path="/settings/shell" element={<ShellExecution />} />
-            <Route path="/settings/kubeconfig" element={<KubeconfigManager />} />
-            <Route path="/kubernetes" element={<KubernetesPage />} />
-          <Route path="/proxmox/remotes" element={<ProxmoxRemotesPage />} />
-          <Route path="/proxmox/vms" element={<ProxmoxVMsPage />} />
-          <Route path="/proxmox/containers" element={<ProxmoxContainersPage />} />
-          <Route path="/proxmox/storage" element={<ProxmoxStoragePage />} />
-          <Route path="/proxmox/network" element={<ProxmoxNetworkPage />} />
-          <Route path="/proxmox/firewall" element={<ProxmoxFirewallPage />} />
-          <Route path="/remote-desktop" element={<RemoteDesktopPage />} />
-          <Route path="/proxmox/acl" element={<ProxmoxACLPage />} />
-          <Route path="/proxmox/backup" element={<ProxmoxBackupPage />} />
-          <Route path="/proxmox/ceph" element={<ProxmoxCephPage />} />
-          <Route path="/proxmox/pbs" element={<ProxmoxPBSPage />} />
-          <Route path="/proxmox/sdn" element={<ProxmoxSDNPage />} />
-          <Route path="/proxmox/ha" element={<ProxmoxHAPage />} />
-          <Route path="/proxmox/tasks" element={<ProxmoxTasksPage />} />
-          <Route path="/proxmox/certificates" element={<ProxmoxCertificatesPage />} />
-          <Route path="/proxmox/subscriptions" element={<ProxmoxSubscriptionPage />} />
-          <Route path="/proxmox/notes" element={<ProxmoxNotesPage />} />
-          <Route path="/proxmox/search" element={<ProxmoxSearchPage />} />
-          <Route path="/proxmox/admin" element={<ProxmoxAdminPage />} />
-          <Route path="/proxmox/nodes" element={<ProxmoxNodeDetailPage />} />
-          <Route path="/proxmox/console/:clusterId/:node/:vmid/:kind" element={<ProxmoxConsolePage />} />
-          <Route path="/proxmox/shell/:clusterId/:node" element={<ProxmoxShellPage />} />
+            <Route path="/settings/shell" element={<RequireEntitlement code={ENTITLEMENTS.KUBERNETES}><ShellExecution /></RequireEntitlement>} />
+            <Route path="/settings/kubeconfig" element={<RequireEntitlement code={ENTITLEMENTS.KUBERNETES}><KubeconfigManager /></RequireEntitlement>} />
+            <Route path="/kubernetes" element={<RequireEntitlement code={ENTITLEMENTS.KUBERNETES}><KubernetesPage /></RequireEntitlement>} />
+          <Route path="/proxmox/remotes" element={<RequireEntitlement code={ENTITLEMENTS.PROXMOX}><ProxmoxRemotesPage /></RequireEntitlement>} />
+          <Route path="/proxmox/vms" element={<RequireEntitlement code={ENTITLEMENTS.PROXMOX}><ProxmoxVMsPage /></RequireEntitlement>} />
+          <Route path="/proxmox/containers" element={<RequireEntitlement code={ENTITLEMENTS.PROXMOX}><ProxmoxContainersPage /></RequireEntitlement>} />
+          <Route path="/proxmox/storage" element={<RequireEntitlement code={ENTITLEMENTS.PROXMOX}><ProxmoxStoragePage /></RequireEntitlement>} />
+          <Route path="/proxmox/network" element={<RequireEntitlement code={ENTITLEMENTS.PROXMOX}><ProxmoxNetworkPage /></RequireEntitlement>} />
+          <Route path="/proxmox/firewall" element={<RequireEntitlement code={ENTITLEMENTS.PROXMOX}><ProxmoxFirewallPage /></RequireEntitlement>} />
+          <Route path="/remote-desktop" element={<RequireEntitlement code={ENTITLEMENTS.REMOTE_DESKTOP}><RemoteDesktopPage /></RequireEntitlement>} />
+          <Route path="/proxmox/acl" element={<RequireEntitlement code={ENTITLEMENTS.PROXMOX}><ProxmoxACLPage /></RequireEntitlement>} />
+          <Route path="/proxmox/backup" element={<RequireEntitlement code={ENTITLEMENTS.PROXMOX}><ProxmoxBackupPage /></RequireEntitlement>} />
+          <Route path="/proxmox/ceph" element={<RequireEntitlement code={ENTITLEMENTS.PROXMOX}><ProxmoxCephPage /></RequireEntitlement>} />
+          <Route path="/proxmox/pbs" element={<RequireEntitlement code={ENTITLEMENTS.PROXMOX}><ProxmoxPBSPage /></RequireEntitlement>} />
+          <Route path="/proxmox/sdn" element={<RequireEntitlement code={ENTITLEMENTS.PROXMOX}><ProxmoxSDNPage /></RequireEntitlement>} />
+          <Route path="/proxmox/ha" element={<RequireEntitlement code={ENTITLEMENTS.PROXMOX}><ProxmoxHAPage /></RequireEntitlement>} />
+          <Route path="/proxmox/tasks" element={<RequireEntitlement code={ENTITLEMENTS.PROXMOX}><ProxmoxTasksPage /></RequireEntitlement>} />
+          <Route path="/proxmox/certificates" element={<RequireEntitlement code={ENTITLEMENTS.PROXMOX}><ProxmoxCertificatesPage /></RequireEntitlement>} />
+          <Route path="/proxmox/subscriptions" element={<RequireEntitlement code={ENTITLEMENTS.PROXMOX}><ProxmoxSubscriptionPage /></RequireEntitlement>} />
+          <Route path="/proxmox/notes" element={<RequireEntitlement code={ENTITLEMENTS.PROXMOX}><ProxmoxNotesPage /></RequireEntitlement>} />
+          <Route path="/proxmox/search" element={<RequireEntitlement code={ENTITLEMENTS.PROXMOX}><ProxmoxSearchPage /></RequireEntitlement>} />
+          <Route path="/proxmox/admin" element={<RequireEntitlement code={ENTITLEMENTS.PROXMOX}><ProxmoxAdminPage /></RequireEntitlement>} />
+          <Route path="/proxmox/nodes" element={<RequireEntitlement code={ENTITLEMENTS.PROXMOX}><ProxmoxNodeDetailPage /></RequireEntitlement>} />
+          <Route path="/proxmox/console/:clusterId/:node/:vmid/:kind" element={<RequireEntitlement code={ENTITLEMENTS.PROXMOX}><ProxmoxConsolePage /></RequireEntitlement>} />
+          <Route path="/proxmox/shell/:clusterId/:node" element={<RequireEntitlement code={ENTITLEMENTS.PROXMOX}><ProxmoxShellPage /></RequireEntitlement>} />
           <Route path="/settings/updater" element={<Updater />} />
+          <Route path="/settings/license" element={<License />} />
           <Route path="/settings/proxmox" element={<ProxmoxSettings />} />
-            <Route path="/settings/integrations" element={<Integrations />} />
-            <Route path="/settings/mcp" element={<MCPServers />} />
+            <Route path="/settings/integrations" element={<RequireEntitlement code={ENTITLEMENTS.INTEGRATIONS}><Integrations /></RequireEntitlement>} />
+            <Route path="/settings/mcp" element={<RequireEntitlement code={ENTITLEMENTS.AGENTIC}><MCPServers /></RequireEntitlement>} />
             <Route path="/settings/security" element={<Security />} />
 
             {/* Database Management Routes */}
-            <Route path="/database/connections" element={<ConnectionManager />} />
-            <Route path="/database/editor" element={<SQLEditor />} />
-            <Route path="/database/query-builder" element={<QueryBuilder />} />
-            <Route path="/database/schema" element={<SchemaExplorer />} />
-            <Route path="/database/browser" element={<TableBrowserPage />} />
-            <Route path="/database/history" element={<QueryHistoryPage />} />
-            <Route path="/database/import-export" element={<ImportExport />} />
-            <Route path="/database/er-diagram" element={<ERDiagram />} />
+            <Route path="/database/connections" element={<RequireEntitlement code={ENTITLEMENTS.DB_GUI}><ConnectionManager /></RequireEntitlement>} />
+            <Route path="/database/editor" element={<RequireEntitlement code={ENTITLEMENTS.DB_GUI}><SQLEditor /></RequireEntitlement>} />
+            <Route path="/database/query-builder" element={<RequireEntitlement code={ENTITLEMENTS.DB_GUI}><QueryBuilder /></RequireEntitlement>} />
+            <Route path="/database/schema" element={<RequireEntitlement code={ENTITLEMENTS.DB_GUI}><SchemaExplorer /></RequireEntitlement>} />
+            <Route path="/database/browser" element={<RequireEntitlement code={ENTITLEMENTS.DB_GUI}><TableBrowserPage /></RequireEntitlement>} />
+            <Route path="/database/history" element={<RequireEntitlement code={ENTITLEMENTS.DB_GUI}><QueryHistoryPage /></RequireEntitlement>} />
+            <Route path="/database/import-export" element={<RequireEntitlement code={ENTITLEMENTS.DB_GUI}><ImportExport /></RequireEntitlement>} />
+            <Route path="/database/er-diagram" element={<RequireEntitlement code={ENTITLEMENTS.DB_GUI}><ERDiagram /></RequireEntitlement>} />
           </Routes>
           </RouteErrorBoundary>
         </main>

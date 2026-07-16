@@ -14,6 +14,7 @@ use crate::state::AppState;
 
 #[tauri::command]
 pub async fn list_mcp_servers(state: State<'_, AppState>) -> Result<Vec<McpServer>, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Agentic)?;
     let db = state.db.lock().map_err(|e| e.to_string())?;
     let mut servers = list_servers(&db)?;
     // Never expose encrypted auth values to the frontend
@@ -28,6 +29,7 @@ pub async fn create_mcp_server(
     request: CreateMcpServerRequest,
     state: State<'_, AppState>,
 ) -> Result<McpServer, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Agentic)?;
     let mut server = {
         let db = state.db.lock().map_err(|e| e.to_string())?;
         create_server(&db, &request)?
@@ -42,6 +44,7 @@ pub async fn update_mcp_server(
     request: UpdateMcpServerRequest,
     state: State<'_, AppState>,
 ) -> Result<McpServer, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Agentic)?;
     let mut server = {
         let db = state.db.lock().map_err(|e| e.to_string())?;
         update_server(&db, &id, &request)?
@@ -56,6 +59,7 @@ pub async fn delete_mcp_server(
     state: State<'_, AppState>,
     app_handle: tauri::AppHandle,
 ) -> Result<(), String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Agentic)?;
     {
         let db = state.db.lock().map_err(|e| e.to_string())?;
 
@@ -98,6 +102,7 @@ pub async fn toggle_mcp_server(
     enabled: bool,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Agentic)?;
     let db = state.db.lock().map_err(|e| e.to_string())?;
     toggle_server(&db, &id, enabled)?;
     Ok(())
@@ -109,6 +114,7 @@ pub async fn discover_mcp_server(
     app_handle: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<McpServerStatus, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Agentic)?;
     let server = {
         let db = state.db.lock().map_err(|e| e.to_string())?;
         get_server(&db, &id)?.ok_or_else(|| format!("Server {id} not found"))?
@@ -159,6 +165,7 @@ pub async fn get_mcp_server_status(
     id: String,
     state: State<'_, AppState>,
 ) -> Result<McpServerStatus, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Agentic)?;
     let (server, tool_count, resource_count) = {
         let db = state.db.lock().map_err(|e| e.to_string())?;
         let srv = get_server(&db, &id)?.ok_or_else(|| format!("Server {id} not found"))?;
@@ -183,6 +190,7 @@ pub async fn initiate_mcp_oauth(
     state: State<'_, AppState>,
     app_handle: tauri::AppHandle,
 ) -> Result<(), String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Agentic)?;
     let server = {
         let db = state.db.lock().map_err(|e| e.to_string())?;
         get_server(&db, &id)?.ok_or_else(|| format!("Server {id} not found"))?

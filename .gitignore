@@ -2,6 +2,8 @@ node_modules/
 dist/
 src-tauri/target/
 .env
+*.env
+!*.env.example
 *.local
 .secrets
 secrets.yml
@@ -31,3 +33,6 @@ docs/images/user-guide/
 *.log
 plans/
 *.backup
+
+# Off-host archives (may contain unseal keys / secret material — never commit)
+.local-archive/

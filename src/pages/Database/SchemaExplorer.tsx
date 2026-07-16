@@ -1,6 +1,6 @@
 // Schema Explorer Page with Tree View
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { Button, Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui';
 import { RefreshCw, Table, Eye } from 'lucide-react';
 import { SchemaTree, type TreeNode } from '@/components/Database/SchemaTree';
@@ -20,13 +20,7 @@ export function SchemaExplorer() {
     table: string;
   } | null>(null);
 
-  useEffect(() => {
-    if (activeConnectionId) {
-      loadDatabases();
-    }
-  }, [activeConnectionId]);
-
-  async function loadDatabases() {
+  const loadDatabases = useCallback(async () => {
     if (!activeConnectionId) {
       toast.error('No active connection');
       return;
@@ -46,7 +40,13 @@ export function SchemaExplorer() {
     } finally {
       setLoading(false);
     }
-  }
+  }, [activeConnectionId]);
+
+  useEffect(() => {
+    if (activeConnectionId) {
+      loadDatabases();
+    }
+  }, [activeConnectionId, loadDatabases]);
 
   const handleNodeExpand = async (nodeId: string): Promise<TreeNode[]> => {
     if (!activeConnectionId) return [];

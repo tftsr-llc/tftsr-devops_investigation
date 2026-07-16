@@ -22,6 +22,7 @@
 | [Kubernetes Management](wiki/Kubernetes-Management) | Lens-style cluster management and terminals |
 | [Database Management](wiki/Database-Management) | Connections, query history, bookmarks, import/export |
 | [MCP Servers](wiki/MCP-Servers) | Discovery, tools, resources, and connection state |
+| [Licensing](wiki/Licensing) | Online/offline license activation, grace period, entitlements |
 | [Troubleshooting](wiki/Troubleshooting) | Known issues and fixes |
 
 ## Key Features
