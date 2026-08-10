@@ -1,21 +1,25 @@
 name: Build CI Docker Images
 
-# Rebuilds the pre-baked builder images and pushes them to the local Gitea
-# container registry (172.0.0.29:3000).
+# Rebuilds the pre-baked builder images and pushes them to the in-cluster
+# Harbor registry (harbor.tftsr.com/tftsr) — matches every other service in
+# tftsr-infra (postfix, dovecot, frappe-hub, ldap-sync, ...). The old
+# 172.0.0.29:3000 destination (Gitea's own registry on the legacy Docker
+# host) is dead; Gitea itself now runs in k3s at gogs.tftsr.com.
 #
 # WHEN TO RUN:
 #   - Automatically: whenever a Dockerfile under .docker/ changes on master.
 #   - Manually: via workflow_dispatch (e.g. first-time setup, forced rebuild).
 #
-# ONE-TIME SERVER PREREQUISITE (run once on 172.0.0.29 before first use):
-#   echo '{"insecure-registries":["172.0.0.29:3000"]}' \
-#     | sudo tee /etc/docker/daemon.json
-#   sudo systemctl restart docker
+# Auth: robot$tftsr+gitea-ci-push (Harbor project "tftsr", Push+Pull),
+# credentials in Vault tftsr/harbor (ROBOT_CI_PUSH_NAME / ROBOT_CI_PUSH),
+# surfaced here as the Gitea Actions secrets HARBOR_CI_ROBOT_NAME /
+# HARBOR_CI_ROBOT_SECRET. Harbor is real *.tftsr.com TLS behind ingress-nginx,
+# so no insecure-registries daemon config is needed.
 #
 # Images produced:
-#   172.0.0.29:3000/sarman/tftsr-linux-amd64:rust1.89-node22
-#   172.0.0.29:3000/sarman/tftsr-windows-cross:rust1.89-node22
-#   172.0.0.29:3000/sarman/tftsr-linux-arm64:rust1.89-node22
+#   harbor.tftsr.com/tftsr/tftsr-linux-amd64:rust1.89-node22
+#   harbor.tftsr.com/tftsr/tftsr-windows-cross:rust1.89-node22
+#   harbor.tftsr.com/tftsr/tftsr-linux-arm64:rust1.89-node22
 
 on:
   push:
@@ -30,8 +34,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  REGISTRY: 172.0.0.29:3000
-  REGISTRY_USER: sarman
+  REGISTRY: harbor.tftsr.com/tftsr
 
 jobs:
   linux-amd64:
@@ -40,24 +43,24 @@ jobs:
       image: alpine:latest
     steps:
       - name: Checkout
+        env:
+          GITEA_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -eux
           apk add --no-cache git docker-cli
           git init
-          git remote add origin http://172.0.0.29:3000/sarman/tftsr-devops_investigation.git
+          git remote add origin "https://x-access-token:${GITEA_TOKEN}@gogs.tftsr.com/sarman/tftsr-devops_investigation.git"
           git fetch --depth=1 origin "$GITHUB_SHA"
           git checkout FETCH_HEAD
       - name: Build linux-amd64 builder
-        env:
-          RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
         run: |
-          echo "$RELEASE_TOKEN" | docker login $REGISTRY -u $REGISTRY_USER --password-stdin
           docker build \
-            -t $REGISTRY/$REGISTRY_USER/tftsr-linux-amd64:rust1.89-node22 \
+            -t $REGISTRY/tftsr-linux-amd64:rust1.89-node22 \
             -f .docker/Dockerfile.linux-amd64 .
       - name: Validate linux-amd64 image
         run: |
           docker run --rm \
-            $REGISTRY/$REGISTRY_USER/tftsr-linux-amd64:rust1.89-node22 \
+            $REGISTRY/tftsr-linux-amd64:rust1.89-node22 \
             sh -c "
               set -e
               make --version > /dev/null && echo '✓ make available'
@@ -67,11 +70,12 @@ jobs:
             "
       - name: Push linux-amd64 builder
         env:
-          RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          HARBOR_ROBOT_NAME: ${{ secrets.HARBOR_CI_ROBOT_NAME }}
+          HARBOR_ROBOT_SECRET: ${{ secrets.HARBOR_CI_ROBOT_SECRET }}
         run: |
-          echo "$RELEASE_TOKEN" | docker login $REGISTRY -u $REGISTRY_USER --password-stdin
-          docker push $REGISTRY/$REGISTRY_USER/tftsr-linux-amd64:rust1.89-node22
-          echo "✓ Pushed $REGISTRY/$REGISTRY_USER/tftsr-linux-amd64:rust1.89-node22"
+          echo "$HARBOR_ROBOT_SECRET" | docker login harbor.tftsr.com -u "$HARBOR_ROBOT_NAME" --password-stdin
+          docker push $REGISTRY/tftsr-linux-amd64:rust1.89-node22
+          echo "✓ Pushed $REGISTRY/tftsr-linux-amd64:rust1.89-node22"
 
   windows-cross:
     runs-on: linux-amd64
@@ -79,22 +83,26 @@ jobs:
       image: alpine:latest
     steps:
       - name: Checkout
+        env:
+          GITEA_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -eux
           apk add --no-cache git docker-cli
           git init
-          git remote add origin http://172.0.0.29:3000/sarman/tftsr-devops_investigation.git
+          git remote add origin "https://x-access-token:${GITEA_TOKEN}@gogs.tftsr.com/sarman/tftsr-devops_investigation.git"
           git fetch --depth=1 origin "$GITHUB_SHA"
           git checkout FETCH_HEAD
       - name: Build and push windows-cross builder
         env:
-          RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          HARBOR_ROBOT_NAME: ${{ secrets.HARBOR_CI_ROBOT_NAME }}
+          HARBOR_ROBOT_SECRET: ${{ secrets.HARBOR_CI_ROBOT_SECRET }}
         run: |
-          echo "$RELEASE_TOKEN" | docker login $REGISTRY -u $REGISTRY_USER --password-stdin
+          echo "$HARBOR_ROBOT_SECRET" | docker login harbor.tftsr.com -u "$HARBOR_ROBOT_NAME" --password-stdin
           docker build \
-            -t $REGISTRY/$REGISTRY_USER/tftsr-windows-cross:rust1.89-node22 \
+            -t $REGISTRY/tftsr-windows-cross:rust1.89-node22 \
             -f .docker/Dockerfile.windows-cross .
-          docker push $REGISTRY/$REGISTRY_USER/tftsr-windows-cross:rust1.89-node22
-          echo "✓ Pushed $REGISTRY/$REGISTRY_USER/tftsr-windows-cross:rust1.89-node22"
+          docker push $REGISTRY/tftsr-windows-cross:rust1.89-node22
+          echo "✓ Pushed $REGISTRY/tftsr-windows-cross:rust1.89-node22"
 
   linux-arm64:
     runs-on: linux-amd64
@@ -102,19 +110,23 @@ jobs:
       image: alpine:latest
     steps:
       - name: Checkout
+        env:
+          GITEA_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -eux
           apk add --no-cache git docker-cli
           git init
-          git remote add origin http://172.0.0.29:3000/sarman/tftsr-devops_investigation.git
+          git remote add origin "https://x-access-token:${GITEA_TOKEN}@gogs.tftsr.com/sarman/tftsr-devops_investigation.git"
           git fetch --depth=1 origin "$GITHUB_SHA"
           git checkout FETCH_HEAD
       - name: Build and push linux-arm64 builder
         env:
-          RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          HARBOR_ROBOT_NAME: ${{ secrets.HARBOR_CI_ROBOT_NAME }}
+          HARBOR_ROBOT_SECRET: ${{ secrets.HARBOR_CI_ROBOT_SECRET }}
         run: |
-          echo "$RELEASE_TOKEN" | docker login $REGISTRY -u $REGISTRY_USER --password-stdin
+          echo "$HARBOR_ROBOT_SECRET" | docker login harbor.tftsr.com -u "$HARBOR_ROBOT_NAME" --password-stdin
           docker build \
-            -t $REGISTRY/$REGISTRY_USER/tftsr-linux-arm64:rust1.89-node22 \
+            -t $REGISTRY/tftsr-linux-arm64:rust1.89-node22 \
             -f .docker/Dockerfile.linux-arm64 .
-          docker push $REGISTRY/$REGISTRY_USER/tftsr-linux-arm64:rust1.89-node22
-          echo "✓ Pushed $REGISTRY/$REGISTRY_USER/tftsr-linux-arm64:rust1.89-node22"
+          docker push $REGISTRY/tftsr-linux-arm64:rust1.89-node22
+          echo "✓ Pushed $REGISTRY/tftsr-linux-arm64:rust1.89-node22"
