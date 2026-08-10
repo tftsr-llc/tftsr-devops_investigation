@@ -16,6 +16,7 @@ pub use tools::*;
 pub use agents::{create_agent_registry, detect_domain, load_agent, Agent, AgentRegistry};
 
 use serde::{Deserialize, Serialize};
+use serde_json;
 use std::collections::HashMap;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -42,11 +43,32 @@ pub struct ChatResponse {
 }
 
 /// Represents a tool call made by the AI
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Deserialize, PartialEq)]
 pub struct ToolCall {
     pub id: String,
     pub name: String,
     pub arguments: String, // JSON string
+}
+
+// Custom serialization to match OpenAI's expected format
+impl Serialize for ToolCall {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(Some(3))?;
+        map.serialize_entry("id", &self.id)?;
+        map.serialize_entry("type", "function")?;
+
+        // Nest name and arguments under "function"
+        let function = serde_json::json!({
+            "name": self.name,
+            "arguments": self.arguments
+        });
+        map.serialize_entry("function", &function)?;
+        map.end()
+    }
 }
 
 /// Tool definition that describes available functions to the AI
