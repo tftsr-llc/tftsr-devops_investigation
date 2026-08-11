@@ -30,10 +30,10 @@ jobs:
           set -eu
           apk add --no-cache curl jq git
 
-          API="http://172.0.0.29:3000/api/v1/repos/$GITHUB_REPOSITORY"
+          API="https://gogs.tftsr.com/api/v1/repos/$GITHUB_REPOSITORY"
 
           git init
-          git remote add origin "http://oauth2:${RELEASE_TOKEN}@172.0.0.29:3000/${GITHUB_REPOSITORY}.git"
+          git remote add origin "https://oauth2:${RELEASE_TOKEN}@gogs.tftsr.com/${GITHUB_REPOSITORY}.git"
           git fetch --depth=1 origin "$GITHUB_SHA"
           git checkout FETCH_HEAD
           git config user.name "gitea-actions[bot]"
@@ -85,7 +85,7 @@ jobs:
           set -eu
           git init
           git remote add origin \
-            "http://oauth2:${RELEASE_TOKEN}@172.0.0.29:3000/${GITHUB_REPOSITORY}.git"
+            "https://oauth2:${RELEASE_TOKEN}@gogs.tftsr.com/${GITHUB_REPOSITORY}.git"
           git fetch --unshallow origin || git fetch --depth=2147483647 origin || true
           git fetch --tags origin
           git checkout "$GITHUB_SHA" 2>/dev/null || git checkout FETCH_HEAD
@@ -131,7 +131,7 @@ jobs:
         run: |
           set -eu
           TAG="${RELEASE_TAG}"
-          API="http://172.0.0.29:3000/api/v1/repos/$GITHUB_REPOSITORY"
+          API="https://gogs.tftsr.com/api/v1/repos/$GITHUB_REPOSITORY"
 
           RELEASE_ID=$(curl -s "$API/releases/tags/$TAG" \
             -H "Authorization: token $RELEASE_TOKEN" | jq -r '.id // empty')
@@ -171,7 +171,7 @@ jobs:
         run: |
           set -eu
           TAG="${RELEASE_TAG}"
-          API="http://172.0.0.29:3000/api/v1/repos/$GITHUB_REPOSITORY"
+          API="https://gogs.tftsr.com/api/v1/repos/$GITHUB_REPOSITORY"
           RELEASE_ID=$(curl -sf "$API/releases/tags/$TAG" \
             -H "Authorization: token $RELEASE_TOKEN" | jq -r '.id')
           if [ -z "$RELEASE_ID" ] || [ "$RELEASE_ID" = "null" ]; then
@@ -196,12 +196,14 @@ jobs:
     needs: autotag
     runs-on: linux-amd64
     container:
-      image: 172.0.0.29:3000/sarman/tftsr-linux-amd64:rust1.89-node22
+      image: harbor.tftsr.com/tftsr/tftsr-linux-amd64:rust1.89-node22
     steps:
       - name: Checkout
+        env:
+          GITEA_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           git init
-          git remote add origin http://172.0.0.29:3000/sarman/tftsr-devops_investigation.git
+          git remote add origin "https://x-access-token:${GITEA_TOKEN}@gogs.tftsr.com/sarman/tftsr-devops_investigation.git"
           git fetch --depth=1 origin "$GITHUB_SHA"
           git checkout FETCH_HEAD
       - name: Cache cargo registry
@@ -244,7 +246,7 @@ jobs:
           RELEASE_TAG: ${{ needs.autotag.outputs.release_tag }}
         run: |
           set -eu
-          API="http://172.0.0.29:3000/api/v1/repos/$GITHUB_REPOSITORY"
+          API="https://gogs.tftsr.com/api/v1/repos/$GITHUB_REPOSITORY"
           TAG="${RELEASE_TAG}"
           echo "Uploading artifacts for $TAG..."
           curl -sf -X POST "$API/releases" \
@@ -295,12 +297,14 @@ jobs:
     needs: autotag
     runs-on: linux-amd64
     container:
-      image: 172.0.0.29:3000/sarman/tftsr-windows-cross:rust1.89-node22
+      image: harbor.tftsr.com/tftsr/tftsr-windows-cross:rust1.89-node22
     steps:
       - name: Checkout
+        env:
+          GITEA_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           git init
-          git remote add origin http://172.0.0.29:3000/sarman/tftsr-devops_investigation.git
+          git remote add origin "https://x-access-token:${GITEA_TOKEN}@gogs.tftsr.com/sarman/tftsr-devops_investigation.git"
           git fetch --depth=1 origin "$GITHUB_SHA"
           git checkout FETCH_HEAD
       - name: Cache cargo registry
@@ -348,7 +352,7 @@ jobs:
           RELEASE_TAG: ${{ needs.autotag.outputs.release_tag }}
         run: |
           set -eu
-          API="http://172.0.0.29:3000/api/v1/repos/$GITHUB_REPOSITORY"
+          API="https://gogs.tftsr.com/api/v1/repos/$GITHUB_REPOSITORY"
           TAG="${RELEASE_TAG}"
           echo "Uploading artifacts for $TAG..."
           curl -sf -X POST "$API/releases" \
@@ -400,9 +404,11 @@ jobs:
     timeout-minutes: 120
     steps:
       - name: Checkout
+        env:
+          GITEA_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           git init
-          git remote add origin http://172.0.0.29:3000/sarman/tftsr-devops_investigation.git
+          git remote add origin "https://x-access-token:${GITEA_TOKEN}@gogs.tftsr.com/sarman/tftsr-devops_investigation.git"
           git fetch --depth=1 origin "$GITHUB_SHA"
           git checkout FETCH_HEAD
       - name: Cache cargo registry
@@ -465,7 +471,7 @@ jobs:
           RELEASE_TAG: ${{ needs.autotag.outputs.release_tag }}
         run: |
           set -eu
-          API="http://172.0.0.29:3000/api/v1/repos/$GITHUB_REPOSITORY"
+          API="https://gogs.tftsr.com/api/v1/repos/$GITHUB_REPOSITORY"
           TAG="${RELEASE_TAG}"
           echo "Uploading artifacts for $TAG..."
           curl -sf -X POST "$API/releases" \
@@ -514,12 +520,14 @@ jobs:
     needs: autotag
     runs-on: linux-amd64
     container:
-      image: 172.0.0.29:3000/sarman/tftsr-linux-arm64:rust1.89-node22
+      image: harbor.tftsr.com/tftsr/tftsr-linux-arm64:rust1.89-node22
     steps:
       - name: Checkout
+        env:
+          GITEA_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           git init
-          git remote add origin http://172.0.0.29:3000/sarman/tftsr-devops_investigation.git
+          git remote add origin "https://x-access-token:${GITEA_TOKEN}@gogs.tftsr.com/sarman/tftsr-devops_investigation.git"
           git fetch --depth=1 origin "$GITHUB_SHA"
           git checkout FETCH_HEAD
       - name: Cache cargo registry
@@ -571,7 +579,7 @@ jobs:
           RELEASE_TAG: ${{ needs.autotag.outputs.release_tag }}
         run: |
           set -eu
-          API="http://172.0.0.29:3000/api/v1/repos/$GITHUB_REPOSITORY"
+          API="https://gogs.tftsr.com/api/v1/repos/$GITHUB_REPOSITORY"
           TAG="${RELEASE_TAG}"
           echo "Uploading artifacts for $TAG..."
           curl -sf -X POST "$API/releases" \
