@@ -35,6 +35,10 @@ concurrency:
 
 env:
   REGISTRY: harbor.tftsr.com/tftsr
+  # Job containers don't inherit act-runner's DOCKER_HOST automatically;
+  # without it `docker` defaults to /var/run/docker.sock, which doesn't
+  # exist inside the job container. Found live 2026-08-11.
+  DOCKER_HOST: tcp://localhost:2375
 
 jobs:
   linux-amd64:
