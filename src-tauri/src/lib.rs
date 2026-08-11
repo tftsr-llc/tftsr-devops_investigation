@@ -1,6 +1,13 @@
 // Copyright (c) 2025 Shaun Arman
 // MIT License - see LICENSE file for details
 
+// async-trait's generated Pin<Box<dyn Future>> return type is already
+// #[must_use]; this nightly clippy's double_must_use lint then flags the
+// trait's own #[must_use] (added by the async_trait macro itself, not by
+// us) as redundant. False positive on every #[async_trait] trait in this
+// crate — not a real redundant-must-use bug anywhere in our code.
+#![allow(clippy::double_must_use)]
+
 pub mod ai;
 pub mod audit;
 pub mod audit_offload;
