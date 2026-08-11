@@ -451,6 +451,26 @@ jobs:
       - name: Build
         env:
           MACOSX_DEPLOYMENT_TARGET: "11.0"
+          # Force fully static OpenSSL linking. Cargo.toml already requests
+          # openssl-sys's "vendored" feature (and rusqlite/ssh2's vendored
+          # variants), but with an explicit `--target aarch64-apple-darwin`
+          # cross-build, Cargo resolves features separately for the host
+          # build-script graph vs. the target artifact graph -- the vendored
+          # openssl-src compile was happening for the host graph only, while
+          # the actual shipped binary's openssl-sys unit fell back to
+          # pkg-config and dynamically linked against whatever Homebrew
+          # OpenSSL happened to be on the *building* machine (confirmed via
+          # `cargo:rustc-link-lib=dylib=ssl` in openssl-sys's build output).
+          # That path doesn't exist on any other Mac, so the app crashed on
+          # launch with a dyld "Library not loaded" error everywhere except
+          # the exact machine it was built on. OPENSSL_STATIC=1 is
+          # openssl-sys's own env-var override and forces static linking
+          # regardless of this host/target feature-resolution split.
+          # Verified via `otool -L` producing zero non-system dependencies.
+          # Matches the same pair already used for the Windows/Linux jobs
+          # in this file and in auto-tag.yml.
+          OPENSSL_NO_VENDOR: "0"
+          OPENSSL_STATIC: "1"
         run: |
           npm ci --legacy-peer-deps
           rustup target add aarch64-apple-darwin
@@ -461,6 +481,17 @@ jobs:
             exit 1
           fi
           APP_NAME=$(basename "$APP" .app)
+          # Regression guard: fail the build outright if the binary still
+          # depends on anything outside the OS (Homebrew, MacPorts, etc.) --
+          # this exact class of bug shipped a build that only ran on the
+          # machine that built it.
+          BINARY="$APP/Contents/MacOS/$(defaults read "$APP/Contents/Info" CFBundleExecutable)"
+          BAD_DEPS=$(otool -L "$BINARY" | tail -n +2 | awk '{print $1}' | grep -vE '^(/usr/lib/|/System/Library/)' || true)
+          if [ -n "$BAD_DEPS" ]; then
+            echo "ERROR: built binary has non-system library dependencies -- it will not run on any Mac but this one:"
+            echo "$BAD_DEPS"
+            exit 1
+          fi
           codesign --deep --force --sign - "$APP"
           mkdir -p src-tauri/target/aarch64-apple-darwin/release/bundle/dmg
           DMG=src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/${APP_NAME}.dmg
