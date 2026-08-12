@@ -656,7 +656,7 @@ jobs:
           # depends on anything outside the OS (Homebrew, MacPorts, etc.) --
           # this exact class of bug shipped a build that only ran on the
           # machine that built it.
-          BINARY="$APP/Contents/MacOS/$(defaults read "$APP/Contents/Info" CFBundleExecutable)"
+          BINARY="$APP/Contents/MacOS/$(plutil -extract CFBundleExecutable raw -o - "$APP/Contents/Info.plist")"
           BAD_DEPS=$(otool -L "$BINARY" | tail -n +2 | awk '{print $1}' | grep -vE '^(/usr/lib/|/System/Library/)' || true)
           if [ -n "$BAD_DEPS" ]; then
             echo "ERROR: built binary has non-system library dependencies -- it will not run on any Mac but this one:"
