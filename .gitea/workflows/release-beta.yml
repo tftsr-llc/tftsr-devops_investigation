@@ -451,6 +451,47 @@ jobs:
       - name: Build
         env:
           MACOSX_DEPLOYMENT_TARGET: "11.0"
+          # Force fully static OpenSSL linking. Cargo.toml already requests
+          # openssl-sys's "vendored" feature (and rusqlite/ssh2's vendored
+          # variants), but with an explicit `--target aarch64-apple-darwin`
+          # cross-build, Cargo resolves features separately for the host
+          # build-script graph vs. the target artifact graph -- "vendored"
+          # was only active for the host graph, so the actual shipped
+          # binary's openssl-sys unit fell through to its normal
+          # find_normal::get_openssl() discovery path instead (see
+          # openssl-sys's build/main.rs), which on macOS specifically
+          # checks well-known Homebrew install locations
+          # (opt/openssl@4, @3, @3.0 under /opt/homebrew) and defaulted to
+          # linking whatever Homebrew OpenSSL happened to be on the
+          # *building* machine as a dylib (confirmed via
+          # `cargo:rustc-link-lib=dylib=ssl` in openssl-sys's build
+          # output). That exact path doesn't exist on any other Mac, so
+          # the app crashed on launch with a dyld "Library not loaded"
+          # error everywhere except the machine it was built on.
+          #
+          # OPENSSL_STATIC=1 doesn't re-trigger the vendored/compile-from-
+          # source path -- it changes determine_mode()'s decision on that
+          # *same* discovery path from dylib to static, so it still links
+          # against the building machine's Homebrew OpenSSL, just as a
+          # static .a archive instead of a runtime dylib. That's
+          # sufficient to eliminate the runtime dependency (confirmed via
+          # `otool -L` producing zero non-system dependencies), but it
+          # does mean the build machine must have Homebrew's openssl
+          # package's *static* libraries available -- if that ever
+          # changes, this will fail loudly at link time rather than
+          # silently shipping a broken binary again.
+          #
+          # OPENSSL_NO_VENDOR=0 is a real, recognized openssl-sys env var
+          # (see the OPENSSL_NO_VENDOR check in find_openssl() in
+          # build/main.rs) but is a no-op on this specific path, since
+          # that check only runs inside the `vendored` feature's cfg
+          # block, which isn't compiled in for this build unit at all.
+          # Kept for consistency with the same pair already used for the
+          # Windows/Linux jobs in this file and in auto-tag.yml, and in
+          # case a future Cargo/tooling change makes "vendored" active
+          # here too -- at that point this would start mattering again.
+          OPENSSL_NO_VENDOR: "0"
+          OPENSSL_STATIC: "1"
         run: |
           npm ci --legacy-peer-deps
           rustup target add aarch64-apple-darwin
@@ -461,6 +502,17 @@ jobs:
             exit 1
           fi
           APP_NAME=$(basename "$APP" .app)
+          # Regression guard: fail the build outright if the binary still
+          # depends on anything outside the OS (Homebrew, MacPorts, etc.) --
+          # this exact class of bug shipped a build that only ran on the
+          # machine that built it.
+          BINARY="$APP/Contents/MacOS/$(defaults read "$APP/Contents/Info" CFBundleExecutable)"
+          BAD_DEPS=$(otool -L "$BINARY" | tail -n +2 | awk '{print $1}' | grep -vE '^(/usr/lib/|/System/Library/)' || true)
+          if [ -n "$BAD_DEPS" ]; then
+            echo "ERROR: built binary has non-system library dependencies -- it will not run on any Mac but this one:"
+            echo "$BAD_DEPS"
+            exit 1
+          fi
           codesign --deep --force --sign - "$APP"
           mkdir -p src-tauri/target/aarch64-apple-darwin/release/bundle/dmg
           DMG=src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/${APP_NAME}.dmg

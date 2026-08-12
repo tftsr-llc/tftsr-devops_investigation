@@ -631,6 +631,17 @@ jobs:
       - name: Build
         env:
           MACOSX_DEPLOYMENT_TARGET: "11.0"
+          # Force fully static OpenSSL linking -- see release-beta.yml's
+          # build-macos-arm64 job for the full explanation. Without this,
+          # an explicit `--target aarch64-apple-darwin` cross-build resolves
+          # openssl-sys's "vendored" feature for the host build-script graph
+          # only; the actual shipped binary falls back to dynamically
+          # linking against whatever Homebrew OpenSSL is on the *building*
+          # machine, which doesn't exist on any other Mac. Matches the same
+          # pair already used for the Windows/Linux jobs in this file and in
+          # release-beta.yml.
+          OPENSSL_NO_VENDOR: "0"
+          OPENSSL_STATIC: "1"
         run: |
           npm ci --legacy-peer-deps
           rustup target add aarch64-apple-darwin
@@ -641,6 +652,17 @@ jobs:
             exit 1
           fi
           APP_NAME=$(basename "$APP" .app)
+          # Regression guard: fail the build outright if the binary still
+          # depends on anything outside the OS (Homebrew, MacPorts, etc.) --
+          # this exact class of bug shipped a build that only ran on the
+          # machine that built it.
+          BINARY="$APP/Contents/MacOS/$(defaults read "$APP/Contents/Info" CFBundleExecutable)"
+          BAD_DEPS=$(otool -L "$BINARY" | tail -n +2 | awk '{print $1}' | grep -vE '^(/usr/lib/|/System/Library/)' || true)
+          if [ -n "$BAD_DEPS" ]; then
+            echo "ERROR: built binary has non-system library dependencies -- it will not run on any Mac but this one:"
+            echo "$BAD_DEPS"
+            exit 1
+          fi
           codesign --deep --force --sign - "$APP"
           mkdir -p src-tauri/target/aarch64-apple-darwin/release/bundle/dmg
           DMG=src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/${APP_NAME}.dmg
