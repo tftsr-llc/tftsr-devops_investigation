@@ -10,6 +10,7 @@ import {
 
 export function Updater() {
   const [checking, setChecking] = useState(false);
+  const [downloading, setDownloading] = useState(false);
   const [result, setResult] = useState<UpdateCheckResult | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -27,10 +28,13 @@ export function Updater() {
   };
 
   const handleDownloadUpdate = async () => {
+    setDownloading(true);
     try {
       await installAppUpdatesCmd();
     } catch (err) {
       setError('Failed to download update: ' + String(err));
+    } finally {
+      setDownloading(false);
     }
   };
 
@@ -98,9 +102,13 @@ export function Updater() {
                     </div>
                   </div>
                 </div>
-                <Button onClick={handleDownloadUpdate}>
-                  <ExternalLink className="mr-2 h-4 w-4" />
-                  Download Update
+                <Button onClick={handleDownloadUpdate} disabled={downloading}>
+                  {downloading ? (
+                    <Loader className="mr-2 h-4 w-4 animate-spin" />
+                  ) : (
+                    <ExternalLink className="mr-2 h-4 w-4" />
+                  )}
+                  {downloading ? 'Downloading...' : 'Download Update'}
                 </Button>
               </div>
               {result.releaseNotes && (

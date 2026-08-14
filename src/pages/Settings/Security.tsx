@@ -135,7 +135,12 @@ export default function Security() {
   const togglePiiPattern = (id: string) => {
     const nextValue = !pii_enabled_patterns[id];
     setPiiPattern(id, nextValue);
-    updateSettingsCmd({ pii_enabled_patterns: { [id]: nextValue } }).catch((err) => {
+    // Send the full merged map, not just the changed key — keeps
+    // persistence correct independent of whether the backend merges or
+    // replaces the pii_enabled_patterns field.
+    updateSettingsCmd({
+      pii_enabled_patterns: { ...pii_enabled_patterns, [id]: nextValue },
+    }).catch((err) => {
       setPiiPattern(id, !nextValue);
       toast.error(`Failed to update PII pattern: ${String(err)}`);
     });

@@ -1545,12 +1545,13 @@ export const listCustomResourcesCmd = (clusterId: string, group: string, version
 // ─── PTY Terminal Commands ────────────────────────────────────────────────────
 
 export interface PtySessionInfo {
-  session_id: string;
+  id: string;
   cluster_id: string;
   namespace: string;
-  pod_name: string;
-  container_name: string | null;
-  session_type: "exec" | "attach";
+  pod: string;
+  container: string | null;
+  session_type: "exec" | "attach" | "shell";
+  created_at: string;
 }
 
 export const startPtyExecSessionCmd = (

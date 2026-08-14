@@ -143,6 +143,7 @@ export function ShellTab({ data }: ShellTabProps) {
       }
       term.dispose();
       fitAddon.dispose();
+      webLinksAddon.dispose();
     };
     // Kubeconfig switching is handled explicitly by handleKubeconfigChange
     // below (restarting the session on the same terminal instance), not by
@@ -167,9 +168,15 @@ export function ShellTab({ data }: ShellTabProps) {
     const term = xtermRef.current;
     if (!term) return;
 
+    // Null out after invoking — if startSession throws before these get
+    // reassigned, the unmount cleanup would otherwise call these same
+    // already-consumed unlisten handles a second time.
     unlistenOutputRef.current?.();
+    unlistenOutputRef.current = null;
     unlistenClosedRef.current?.();
+    unlistenClosedRef.current = null;
     unlistenErrorRef.current?.();
+    unlistenErrorRef.current = null;
     if (sessionIdRef.current) {
       terminatePtySessionCmd(sessionIdRef.current).catch(console.error);
       sessionIdRef.current = null;

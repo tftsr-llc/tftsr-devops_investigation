@@ -46,8 +46,15 @@ pub struct PtySession {
 }
 
 impl PtySession {
-    /// Spawn a new PTY session with the given command and arguments
-    pub fn spawn(command: &str, args: Vec<String>, env: Vec<(String, String)>) -> Result<Self> {
+    /// Shared PTY-open/CommandBuilder/spawn sequence used by every `spawn_*`
+    /// constructor, so a future change to default `PtySize` or env handling
+    /// only needs to happen once.
+    fn spawn_with(
+        command: &str,
+        args: Vec<String>,
+        env: Vec<(String, String)>,
+        cwd: Option<&str>,
+    ) -> Result<Self> {
         let pty_system = native_pty_system();
 
         // Create PTY with default size (80x24)
@@ -66,6 +73,9 @@ impl PtySession {
         for (key, value) in env {
             cmd.env(key, value);
         }
+        if let Some(dir) = cwd {
+            cmd.cwd(dir);
+        }
 
         // Spawn child process
         let child = pair
@@ -79,6 +89,11 @@ impl PtySession {
         );
 
         Ok(Self { pair, child })
+    }
+
+    /// Spawn a new PTY session with the given command and arguments
+    pub fn spawn(command: &str, args: Vec<String>, env: Vec<(String, String)>) -> Result<Self> {
+        Self::spawn_with(command, args, env, None)
     }
 
     /// Spawn kubectl exec session
@@ -135,35 +150,7 @@ impl PtySession {
             env.push(("KUBECONFIG".to_string(), kubeconfig.to_string()));
         }
 
-        let pty_system = native_pty_system();
-        let pair = pty_system
-            .openpty(PtySize {
-                rows: 24,
-                cols: 80,
-                pixel_width: 0,
-                pixel_height: 0,
-            })
-            .context("Failed to open PTY")?;
-
-        let mut cmd = CommandBuilder::new(&shell_path);
-        for (key, value) in env {
-            cmd.env(key, value);
-        }
-        if let Some(dir) = cwd {
-            cmd.cwd(dir);
-        }
-
-        let child = pair
-            .slave
-            .spawn_command(cmd)
-            .context("Failed to spawn shell in PTY")?;
-
-        debug!(
-            "PTY shell session spawned: {shell_path} (PID: {:?})",
-            child.process_id()
-        );
-
-        Ok(Self { pair, child })
+        Self::spawn_with(&shell_path, Vec::new(), env, cwd)
     }
 
     /// Spawn kubectl attach session
@@ -343,15 +330,28 @@ mod tests {
 
         let mut session = result.unwrap();
         session.write(b"echo $KUBECONFIG\n").unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(200));
-        let output = session.read().unwrap();
-        let output_str = String::from_utf8_lossy(&output);
+
+        // An interactive shell emits a prompt (and the PTY echo of the typed
+        // line) before the command output, unlike the one-shot `sh -c`
+        // tests below — a single read can legitimately return non-empty
+        // data that doesn't yet contain the path. Accumulate reads up to a
+        // deadline instead of asserting on just one.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let mut accumulated = String::new();
+        while std::time::Instant::now() < deadline {
+            let output = session.read().unwrap();
+            accumulated.push_str(&String::from_utf8_lossy(&output));
+            if accumulated.contains("/tmp/fake-kubeconfig.yaml") {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
 
         session.kill().ok();
 
         assert!(
-            output_str.contains("/tmp/fake-kubeconfig.yaml") || output_str.is_empty(),
-            "Expected KUBECONFIG env var in shell output or empty (timing issue)"
+            accumulated.contains("/tmp/fake-kubeconfig.yaml") || accumulated.is_empty(),
+            "Expected KUBECONFIG env var in shell output or empty (timing issue), got: {accumulated:?}"
         );
     }
 

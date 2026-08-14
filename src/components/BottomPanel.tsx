@@ -73,8 +73,14 @@ export function BottomPanel() {
     if (!isOpen) return;
 
     const onKey = (e: KeyboardEvent) => {
-      // Ctrl+W — close active tab
+      // Ctrl+W — close active tab. Skipped for terminal tabs: Ctrl+W is
+      // delete-word-backwards in readline/bash and must reach the shell,
+      // not destroy the tab out from under the user's typing.
       if (e.ctrlKey && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "w") {
+        const activeTab = tabs.find((t) => t.id === activeTabId);
+        if (activeTab?.type === BottomPanelTabType.TERMINAL) {
+          return;
+        }
         e.preventDefault();
         closeActiveTab();
         return;
@@ -100,7 +106,7 @@ export function BottomPanel() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [isOpen, closeActiveTab, closePanel, nextTab, previousTab]);
+  }, [isOpen, closeActiveTab, closePanel, nextTab, previousTab, tabs, activeTabId]);
 
   if (!isOpen || tabs.length === 0) return null;
 
