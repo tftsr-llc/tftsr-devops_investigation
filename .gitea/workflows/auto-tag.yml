@@ -876,6 +876,18 @@ jobs:
           chmod +x /usr/local/bin/mc
       - name: Configure mc alias
         run: mc alias set kohaku https://ai-hub-files.tftsr.com "$MINIO_ACCESS_KEY" "$MINIO_SECRET_KEY"
+      - name: Ensure python3 is available
+        run: |
+          set -eu
+          # .docker/Dockerfile.linux-amd64 is a Rust+Node builder image and has
+          # never needed python3 before now — don't assume it's there just
+          # because curl/jq/git are. Self-heal instead of hard-failing so this
+          # job survives even if the pre-baked image lags behind this workflow.
+          command -v python3 >/dev/null 2>&1 || {
+            echo "python3 not found in image — installing..."
+            apt-get update -qq && apt-get install -y -qq --no-install-recommends python3
+          }
+          python3 --version
       - name: Mirror release assets to MinIO and regenerate the stable manifest
         run: |
           set -eu
@@ -920,7 +932,7 @@ jobs:
 
           # Verify every asset was downloaded, not just "at least one" — a partial
           # mirror must not get published as if it were complete.
-          DOWNLOADED_COUNT=$(ls -1 /tmp/release-assets/ 2>/dev/null | wc -l)
+          DOWNLOADED_COUNT=$(find /tmp/release-assets -maxdepth 1 -type f -printf '.' | wc -c)
           if [ "$DOWNLOADED_COUNT" -ne "$ASSET_COUNT" ]; then
             echo "ERROR: expected $ASSET_COUNT assets, downloaded $DOWNLOADED_COUNT — nothing to publish."
             exit 1
