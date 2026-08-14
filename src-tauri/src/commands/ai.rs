@@ -287,7 +287,8 @@ pub async fn chat_message(
     let full_message = {
         // Step 1: redact the typed user message text.
         let base = {
-            let spans = crate::pii::PiiDetector::from_enabled(&pii_enabled_patterns).detect(&message);
+            let spans =
+                crate::pii::PiiDetector::from_enabled(&pii_enabled_patterns).detect(&message);
             if spans.is_empty() {
                 message.clone()
             } else {
@@ -333,7 +334,8 @@ pub async fn chat_message(
         let mut msg = base;
         for (file_name, file_path) in &files {
             let content = std::fs::read_to_string(file_path).unwrap_or_default();
-            let spans = crate::pii::PiiDetector::from_enabled(&pii_enabled_patterns).detect(&content);
+            let spans =
+                crate::pii::PiiDetector::from_enabled(&pii_enabled_patterns).detect(&content);
             let redacted = if spans.is_empty() {
                 content
             } else {
@@ -1395,7 +1397,9 @@ fn resolve_database_connection_reference(
         .collect();
 
     Err(if names.is_empty() {
-        format!("No saved database connection named '{reference}'. No connections are currently saved.")
+        format!(
+            "No saved database connection named '{reference}'. No connections are currently saved."
+        )
     } else {
         format!(
             "No saved database connection named '{reference}'. Available: {}.",
@@ -1434,8 +1438,7 @@ async fn execute_database_tool_call(
     // whatever the model happened to send.
     let config =
         crate::commands::database::load_connection_config(&connection_id, app_state).await?;
-    let classification =
-        crate::db_drivers::classifier::classify_query(config.database_type, query);
+    let classification = crate::db_drivers::classifier::classify_query(config.database_type, query);
 
     tracing::info!(
         connection = %connection_reference,

@@ -502,8 +502,8 @@ pub async fn start_pty_shell_session(
             Some((encrypted, name)) => {
                 let content = crate::integrations::auth::decrypt_token(&encrypted)
                     .map_err(|e| format!("Failed to decrypt kubeconfig: {e}"))?;
-                let temp_path = std::env::temp_dir()
-                    .join(format!("kubeconfig-{}.yaml", uuid::Uuid::now_v7()));
+                let temp_path =
+                    std::env::temp_dir().join(format!("kubeconfig-{}.yaml", uuid::Uuid::now_v7()));
                 std::fs::write(&temp_path, content)
                     .map_err(|e| format!("Failed to write kubeconfig: {e}"))?;
                 Some((KubeconfigGuard::new(temp_path), name))

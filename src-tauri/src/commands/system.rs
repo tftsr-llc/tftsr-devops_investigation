@@ -612,6 +612,20 @@ fn matches_current_platform(asset_name: &str) -> bool {
     os_matches && arch_matches
 }
 
+/// Reduces an untrusted release-asset filename (from the public update
+/// manifest, which has no signature/integrity check today) to a bare
+/// basename safe to join onto a filesystem path — rejects empty values,
+/// `.`/`..`, and strips any directory components (so `../../.bashrc` or an
+/// absolute path in a malformed/tampered manifest entry can't escape the
+/// downloads directory).
+fn sanitize_asset_filename(name: &str) -> &str {
+    std::path::Path::new(name)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| !n.is_empty() && *n != "." && *n != "..")
+        .unwrap_or("trcaa-installer")
+}
+
 #[tauri::command]
 pub async fn check_app_updates(
     app: tauri::AppHandle,
@@ -667,12 +681,20 @@ pub async fn check_app_updates(
 pub async fn install_app_updates(app: tauri::AppHandle) -> Result<(), String> {
     let channel = update_channel();
 
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
+    // A short timeout for the manifest (a few KB of JSON) would wrongly cut
+    // off a multi-tens-of-MB installer download on an average link if the
+    // same client/timeout were reused for both — `.timeout()` bounds the
+    // *entire* request including body read, not just connection setup.
+    let manifest_client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("Failed to create HTTP client: {e}"))?;
+    let download_client = reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(15))
         .build()
         .map_err(|e| format!("Failed to create HTTP client: {e}"))?;
 
-    let manifest: serde_json::Value = client
+    let manifest: serde_json::Value = manifest_client
         .get(manifest_url(channel))
         .header("Accept", "application/json")
         .send()
@@ -685,19 +707,15 @@ pub async fn install_app_updates(app: tauri::AppHandle) -> Result<(), String> {
     let assets = manifest["assets"].as_array().cloned().unwrap_or_default();
     let asset = assets
         .iter()
-        .find(|a| {
-            a["name"]
-                .as_str()
-                .is_some_and(matches_current_platform)
-        })
+        .find(|a| a["name"].as_str().is_some_and(matches_current_platform))
         .ok_or_else(|| "No installer found for this platform in the latest release".to_string())?;
 
     let download_url = asset["browser_download_url"]
         .as_str()
         .ok_or_else(|| "Release asset is missing a download URL".to_string())?;
-    let file_name = asset["name"].as_str().unwrap_or("trcaa-installer");
+    let file_name = sanitize_asset_filename(asset["name"].as_str().unwrap_or(""));
 
-    let bytes = client
+    let bytes = download_client
         .get(download_url)
         .send()
         .await
@@ -829,6 +847,31 @@ mod updater_tests {
             "{name} should not match {}",
             std::env::consts::ARCH
         );
+    }
+
+    #[test]
+    fn test_sanitize_asset_filename_passes_through_plain_names() {
+        assert_eq!(
+            sanitize_asset_filename("trcaa-4.0.0-setup.exe"),
+            "trcaa-4.0.0-setup.exe"
+        );
+    }
+
+    #[test]
+    fn test_sanitize_asset_filename_strips_traversal_to_basename() {
+        assert_eq!(sanitize_asset_filename("../../.bashrc"), ".bashrc");
+    }
+
+    #[test]
+    fn test_sanitize_asset_filename_strips_absolute_path_to_basename() {
+        assert_eq!(sanitize_asset_filename("/etc/cron.d/x"), "x");
+    }
+
+    #[test]
+    fn test_sanitize_asset_filename_rejects_empty_and_dot_segments() {
+        assert_eq!(sanitize_asset_filename(""), "trcaa-installer");
+        assert_eq!(sanitize_asset_filename("."), "trcaa-installer");
+        assert_eq!(sanitize_asset_filename(".."), "trcaa-installer");
     }
 
     #[test]
