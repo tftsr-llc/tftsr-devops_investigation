@@ -14,6 +14,29 @@ use portable_pty::{native_pty_system, CommandBuilder, PtySize};
 use std::io::{Read, Write};
 use tracing::{debug, warn};
 
+/// Resolves the interactive shell binary for a generic terminal session.
+/// Unix: `$SHELL`, falling back to `/bin/bash`. Windows: `powershell.exe`
+/// if it's on PATH, falling back to `cmd.exe`.
+fn resolve_shell_path() -> String {
+    #[cfg(target_os = "windows")]
+    {
+        let on_path = std::process::Command::new("where")
+            .arg("powershell.exe")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        if on_path {
+            "powershell.exe".to_string()
+        } else {
+            "cmd.exe".to_string()
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".to_string())
+    }
+}
+
 /// PTY session handle with I/O streams
 pub struct PtySession {
     /// PTY pair (master + child)
@@ -96,6 +119,51 @@ impl PtySession {
         }
 
         Self::spawn(kubectl_path, args, env)
+    }
+
+    /// Spawn a generic interactive shell (not scoped to any pod), with
+    /// KUBECONFIG pre-exported so kubectl commands typed in it "just work"
+    /// against the given kubeconfig without the user having to export it
+    /// themselves. Resolves the shell binary per-platform: `$SHELL` (falling
+    /// back to `/bin/bash`) on Unix, `powershell.exe` (falling back to
+    /// `cmd.exe`) on Windows.
+    pub fn spawn_shell(kubeconfig_path: Option<&str>, cwd: Option<&str>) -> Result<Self> {
+        let shell_path = resolve_shell_path();
+
+        let mut env = Vec::new();
+        if let Some(kubeconfig) = kubeconfig_path {
+            env.push(("KUBECONFIG".to_string(), kubeconfig.to_string()));
+        }
+
+        let pty_system = native_pty_system();
+        let pair = pty_system
+            .openpty(PtySize {
+                rows: 24,
+                cols: 80,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .context("Failed to open PTY")?;
+
+        let mut cmd = CommandBuilder::new(&shell_path);
+        for (key, value) in env {
+            cmd.env(key, value);
+        }
+        if let Some(dir) = cwd {
+            cmd.cwd(dir);
+        }
+
+        let child = pair
+            .slave
+            .spawn_command(cmd)
+            .context("Failed to spawn shell in PTY")?;
+
+        debug!(
+            "PTY shell session spawned: {shell_path} (PID: {:?})",
+            child.process_id()
+        );
+
+        Ok(Self { pair, child })
     }
 
     /// Spawn kubectl attach session
@@ -266,6 +334,37 @@ mod tests {
             output_str.contains("test input") || output_str.is_empty(),
             "Expected output to contain 'test input' or be empty (timing issue)"
         );
+    }
+
+    #[test]
+    fn test_spawn_shell_exports_kubeconfig() {
+        let result = PtySession::spawn_shell(Some("/tmp/fake-kubeconfig.yaml"), None);
+        assert!(result.is_ok(), "Failed to spawn shell PTY session");
+
+        let mut session = result.unwrap();
+        session.write(b"echo $KUBECONFIG\n").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let output = session.read().unwrap();
+        let output_str = String::from_utf8_lossy(&output);
+
+        session.kill().ok();
+
+        assert!(
+            output_str.contains("/tmp/fake-kubeconfig.yaml") || output_str.is_empty(),
+            "Expected KUBECONFIG env var in shell output or empty (timing issue)"
+        );
+    }
+
+    #[test]
+    fn test_spawn_shell_without_kubeconfig() {
+        let result = PtySession::spawn_shell(None, None);
+        assert!(
+            result.is_ok(),
+            "Failed to spawn shell PTY session without kubeconfig"
+        );
+        let mut session = result.unwrap();
+        assert!(session.is_alive(), "Shell session should be alive");
+        session.kill().ok();
     }
 
     #[test]

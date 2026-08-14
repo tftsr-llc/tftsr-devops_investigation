@@ -14,7 +14,6 @@ interface SettingsState extends AppSettings {
   setTheme: (theme: "light" | "dark") => void;
   setDebugLoggingEnabled: (enabled: boolean) => void;
   getActiveProvider: () => ProviderConfig | undefined;
-  pii_enabled_patterns: Record<string, boolean>;
   setPiiPattern: (id: string, enabled: boolean) => void;
 }
 

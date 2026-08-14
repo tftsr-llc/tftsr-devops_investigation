@@ -277,11 +277,17 @@ pub async fn chat_message(
     // The backend is the sole authority for redaction; the frontend sends original content.
     let mut was_pii_redacted = false;
     let mut redacted_pii_types: Vec<String> = Vec::new();
+    let pii_enabled_patterns = state
+        .settings
+        .lock()
+        .map_err(|e| e.to_string())?
+        .pii_enabled_patterns
+        .clone();
 
     let full_message = {
         // Step 1: redact the typed user message text.
         let base = {
-            let spans = crate::pii::PiiDetector::new().detect(&message);
+            let spans = crate::pii::PiiDetector::from_enabled(&pii_enabled_patterns).detect(&message);
             if spans.is_empty() {
                 message.clone()
             } else {
@@ -327,7 +333,7 @@ pub async fn chat_message(
         let mut msg = base;
         for (file_name, file_path) in &files {
             let content = std::fs::read_to_string(file_path).unwrap_or_default();
-            let spans = crate::pii::PiiDetector::new().detect(&content);
+            let spans = crate::pii::PiiDetector::from_enabled(&pii_enabled_patterns).detect(&content);
             let redacted = if spans.is_empty() {
                 content
             } else {
@@ -376,8 +382,11 @@ pub async fn chat_message(
     const MAX_TOOL_ITERATIONS: usize = 20;
 
     // Get available tools — static + MCP
+    let kubeconfig_summaries = crate::ai::tools::list_kubeconfig_summaries(&state);
+    let db_connection_summaries = crate::ai::tools::list_database_connection_summaries(&state);
     let tools = if provider_config.supports_tool_calling.unwrap_or(false) {
-        let mut all_tools = crate::ai::tools::get_available_tools();
+        let mut all_tools =
+            crate::ai::tools::get_available_tools(&kubeconfig_summaries, &db_connection_summaries);
         let mcp_tools = crate::ai::tools::get_enabled_mcp_tools(&state).await;
         all_tools.extend(mcp_tools);
         if all_tools.is_empty() {
@@ -430,6 +439,33 @@ pub async fn chat_message(
              - Reserve 1 round for your final summary/answer\n\
              - If you exceed the budget, you'll be cut off mid-investigation\n\
              Current round count is not visible to you, so plan conservatively."
+        ));
+    }
+
+    if tools.is_some() && !kubeconfig_summaries.is_empty() {
+        let kubeconfig_list = kubeconfig_summaries
+            .iter()
+            .map(|k| format!("- {} (context: {})", k.name, k.context))
+            .collect::<Vec<_>>()
+            .join("\n");
+        system_parts.push(format!(
+            "AVAILABLE KUBECONFIGS:\n{kubeconfig_list}\n\n\
+             Use the kubeconfig_id parameter of execute_shell_command with one of these names \
+             when the user names a specific cluster; omit it to use the default/active \
+             kubeconfig otherwise."
+        ));
+    }
+
+    if tools.is_some() && !db_connection_summaries.is_empty() {
+        let db_connection_list = db_connection_summaries
+            .iter()
+            .map(|c| format!("- {} ({})", c.name, c.db_type))
+            .collect::<Vec<_>>()
+            .join("\n");
+        system_parts.push(format!(
+            "AVAILABLE DATABASE CONNECTIONS:\n{db_connection_list}\n\n\
+             Use the connection_name parameter of execute_database_query with one of these \
+             names when the user asks about a specific database or connection."
         ));
     }
 
@@ -1198,6 +1234,9 @@ async fn execute_tool_call(
             .await
         }
         "execute_shell_command" => execute_shell_tool_call(tool_call, app_handle, app_state).await,
+        "execute_database_query" => {
+            execute_database_tool_call(tool_call, app_handle, app_state).await
+        }
         name if name.starts_with("mcp_") => execute_mcp_tool_call(tool_call, app_state).await,
         _ => {
             let error = format!("Unknown tool: {}", tool_call.name);
@@ -1222,7 +1261,10 @@ async fn execute_shell_tool_call(
         .ok_or_else(|| "Missing command parameter".to_string())?;
 
     let working_directory = args.get("working_directory").and_then(|v| v.as_str());
-    let kubeconfig_id = args.get("kubeconfig_id").and_then(|v| v.as_str());
+    let kubeconfig_id = match args.get("kubeconfig_id").and_then(|v| v.as_str()) {
+        Some(reference) => Some(resolve_kubeconfig_reference(app_state, reference)?),
+        None => None,
+    };
 
     // PII detection
     {
@@ -1259,7 +1301,7 @@ async fn execute_shell_tool_call(
         command,
         app_handle,
         app_state.inner(),
-        kubeconfig_id,
+        kubeconfig_id.as_deref(),
         working_directory,
     )
     .await?;
@@ -1269,6 +1311,312 @@ async fn execute_shell_tool_call(
         "Exit Code: {}\n\nStdout:\n{}\n\nStderr:\n{}",
         result.exit_code, result.stdout, result.stderr
     ))
+}
+
+/// Resolves the AI-supplied kubeconfig reference (a saved kubeconfig's name,
+/// per the execute_shell_command tool schema) to its DB id. Falls back to
+/// treating the value as a raw id directly, for backward compatibility with
+/// any caller that already passes one. Returns an error the model can see
+/// and self-correct from on the next tool round if neither matches.
+fn resolve_kubeconfig_reference(
+    app_state: &State<'_, AppState>,
+    reference: &str,
+) -> Result<String, String> {
+    let db = app_state.db.lock().map_err(|e| e.to_string())?;
+
+    if let Ok(id) = db.query_row(
+        "SELECT id FROM kubeconfig_files WHERE name = ?1",
+        [reference],
+        |row| row.get::<_, String>(0),
+    ) {
+        return Ok(id);
+    }
+
+    if let Ok(id) = db.query_row(
+        "SELECT id FROM kubeconfig_files WHERE id = ?1",
+        [reference],
+        |row| row.get::<_, String>(0),
+    ) {
+        return Ok(id);
+    }
+
+    let mut stmt = db
+        .prepare("SELECT name FROM kubeconfig_files ORDER BY name")
+        .map_err(|e| e.to_string())?;
+    let names: Vec<String> = stmt
+        .query_map([], |row| row.get::<_, String>(0))
+        .map_err(|e| e.to_string())?
+        .filter_map(Result::ok)
+        .collect();
+
+    Err(if names.is_empty() {
+        format!("No saved kubeconfig named '{reference}'. No kubeconfigs are currently saved.")
+    } else {
+        format!(
+            "No saved kubeconfig named '{reference}'. Available: {}.",
+            names.join(", ")
+        )
+    })
+}
+
+/// Resolves the AI-supplied database connection reference (a saved
+/// connection's name, per the `execute_database_query` tool schema) to its
+/// DB id. Same name-then-raw-id fallback shape as
+/// `resolve_kubeconfig_reference`.
+fn resolve_database_connection_reference(
+    app_state: &State<'_, AppState>,
+    reference: &str,
+) -> Result<String, String> {
+    let db = app_state.db.lock().map_err(|e| e.to_string())?;
+
+    if let Ok(id) = db.query_row(
+        "SELECT id FROM database_connections WHERE name = ?1",
+        [reference],
+        |row| row.get::<_, String>(0),
+    ) {
+        return Ok(id);
+    }
+
+    if let Ok(id) = db.query_row(
+        "SELECT id FROM database_connections WHERE id = ?1",
+        [reference],
+        |row| row.get::<_, String>(0),
+    ) {
+        return Ok(id);
+    }
+
+    let mut stmt = db
+        .prepare("SELECT name FROM database_connections ORDER BY name")
+        .map_err(|e| e.to_string())?;
+    let names: Vec<String> = stmt
+        .query_map([], |row| row.get::<_, String>(0))
+        .map_err(|e| e.to_string())?
+        .filter_map(Result::ok)
+        .collect();
+
+    Err(if names.is_empty() {
+        format!("No saved database connection named '{reference}'. No connections are currently saved.")
+    } else {
+        format!(
+            "No saved database connection named '{reference}'. Available: {}.",
+            names.join(", ")
+        )
+    })
+}
+
+/// Maximum rows fed back to the AI per query — keeps large result sets from
+/// blowing out the context window; the GUI query editor has no such limit
+/// since a human scrolls a paginated table instead.
+const MAX_DB_ROWS_FOR_AI: usize = 200;
+
+async fn execute_database_tool_call(
+    tool_call: &crate::ai::ToolCall,
+    app_handle: &tauri::AppHandle,
+    app_state: &State<'_, AppState>,
+) -> Result<String, String> {
+    crate::licensing::guard::require(app_state, crate::licensing::guard::Entitlement::DbGui)?;
+
+    let args: serde_json::Value = serde_json::from_str(&tool_call.arguments)
+        .map_err(|e| format!("Failed to parse tool arguments: {e}"))?;
+
+    let connection_reference = args
+        .get("connection_name")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "Missing connection_name parameter".to_string())?;
+    let query = args
+        .get("query")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "Missing query parameter".to_string())?;
+
+    let connection_id = resolve_database_connection_reference(app_state, connection_reference)?;
+
+    // Classify using the connection's actual resolved database type, not
+    // whatever the model happened to send.
+    let config =
+        crate::commands::database::load_connection_config(&connection_id, app_state).await?;
+    let classification =
+        crate::db_drivers::classifier::classify_query(config.database_type, query);
+
+    tracing::info!(
+        connection = %connection_reference,
+        tier = ?classification.tier,
+        reasoning = %classification.reasoning,
+        "Database query classified"
+    );
+
+    match classification.tier {
+        crate::db_drivers::classifier::QueryTier::Tier3 => {
+            tracing::warn!(
+                query = %query,
+                reasoning = %classification.reasoning,
+                "Database query denied (Tier 3)"
+            );
+            return Err(format!(
+                "Query denied: {query} (Tier 3: {})",
+                classification.reasoning
+            ));
+        }
+        crate::db_drivers::classifier::QueryTier::Tier2 => {
+            // Reuse the shell subsystem's generic approval-channel mechanism
+            // (ShellApprovalModal.tsx only ever renders generic "Command:"
+            // text) rather than building a parallel approval UI.
+            let shell_classification = crate::shell::ClassificationResult {
+                tier: crate::shell::CommandTier::Tier2,
+                components: Vec::new(),
+                reasoning: classification.reasoning.clone(),
+                risk_factors: Vec::new(),
+            };
+            let approved = crate::shell::executor::request_approval(
+                query,
+                &shell_classification,
+                app_handle,
+                app_state,
+            )
+            .await?;
+            if !approved {
+                tracing::warn!(query = %query, "Database query denied by user");
+                return Err(format!("Query denied by user: {query}"));
+            }
+        }
+        crate::db_drivers::classifier::QueryTier::Tier1 => {
+            tracing::info!(query = %query, "Auto-executing Tier 1 database query");
+        }
+    }
+
+    // PII detection + mandatory audit log before execution (mirrors
+    // execute_shell_tool_call's pattern).
+    {
+        let detector = crate::pii::detector::PiiDetector::new();
+        let spans = detector.detect(query);
+        if !spans.is_empty() {
+            tracing::warn!(
+                tool = %tool_call.name,
+                pii_spans = spans.len(),
+                "PII detected in database query"
+            );
+        }
+    }
+    {
+        let db = app_state.db.lock().map_err(|e| e.to_string())?;
+        let details = serde_json::json!({
+            "tool": tool_call.name,
+            "connection": connection_reference,
+            "query": query,
+        });
+        crate::audit::log::write_audit_event(
+            &db,
+            "database_tool_call",
+            "database_query",
+            query,
+            &details.to_string(),
+        )
+        .map_err(|e| format!("Audit log failed: {e}"))?;
+    }
+
+    // Execute via the existing GUI query path — reuses connection pooling,
+    // pagination, and query-history recording rather than re-implementing them.
+    let result = crate::commands::database::execute_database_query(
+        connection_id,
+        query.to_string(),
+        0,
+        MAX_DB_ROWS_FOR_AI,
+        app_state.clone(),
+    )
+    .await?;
+
+    let formatted = format_query_result_for_ai(&result.query_result);
+
+    // Redact PII in the results before they re-enter the chat context —
+    // query results carry sensitive data more often than shell output does.
+    let pii_enabled_patterns = app_state
+        .settings
+        .lock()
+        .map_err(|e| e.to_string())?
+        .pii_enabled_patterns
+        .clone();
+    let result_detector = crate::pii::detector::PiiDetector::from_enabled(&pii_enabled_patterns);
+    let result_spans = result_detector.detect(&formatted);
+    let redacted = if result_spans.is_empty() {
+        formatted
+    } else {
+        let redacted = crate::pii::apply_redactions(&formatted, &result_spans);
+        let hash = crate::pii::hash_content(&redacted);
+        let db = app_state.db.lock().map_err(|e| e.to_string())?;
+        let details = serde_json::json!({
+            "connection": connection_reference,
+            "redacted_span_count": result_spans.len(),
+        });
+        crate::audit::log::write_audit_event(
+            &db,
+            "database_tool_call_result_redaction",
+            "database_query_result",
+            &hash,
+            &details.to_string(),
+        )
+        .map_err(|e| format!("Audit log failed: {e}"))?;
+        redacted
+    };
+
+    Ok(format!(
+        "Rows returned: {} (showing up to {MAX_DB_ROWS_FOR_AI})\n\n{redacted}",
+        result.row_count
+    ))
+}
+
+fn format_query_result_for_ai(result: &crate::db_drivers::types::QueryResult) -> String {
+    if result.columns.is_empty() {
+        return format!(
+            "Query executed successfully. Rows affected: {}",
+            result.row_count
+        );
+    }
+
+    let header = result
+        .columns
+        .iter()
+        .map(|c| c.name.as_str())
+        .collect::<Vec<_>>()
+        .join(" | ");
+    let separator = result
+        .columns
+        .iter()
+        .map(|_| "---")
+        .collect::<Vec<_>>()
+        .join(" | ");
+
+    let mut lines = vec![header, separator];
+    for row in &result.rows {
+        let formatted_row = row
+            .iter()
+            .map(format_data_value_for_ai)
+            .collect::<Vec<_>>()
+            .join(" | ");
+        lines.push(formatted_row);
+    }
+
+    lines.join("\n")
+}
+
+fn format_data_value_for_ai(value: &crate::db_drivers::types::DataValue) -> String {
+    use crate::db_drivers::types::DataValue;
+    match value {
+        DataValue::Null => "NULL".to_string(),
+        DataValue::Boolean(b) => b.to_string(),
+        DataValue::Integer(i) => i.to_string(),
+        DataValue::Float(f) => f.to_string(),
+        DataValue::String(s) => s.clone(),
+        DataValue::Bytes(b) => format!("<{} bytes>", b.len()),
+        DataValue::Date(d) => d.clone(),
+        DataValue::DateTime(dt) => dt.clone(),
+        DataValue::Json(j) => j.to_string(),
+        DataValue::Array(arr) => format!(
+            "[{}]",
+            arr.iter()
+                .map(format_data_value_for_ai)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }
 }
 
 async fn execute_mcp_tool_call(

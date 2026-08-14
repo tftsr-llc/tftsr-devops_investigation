@@ -132,6 +132,15 @@ export default function Security() {
     });
   };
 
+  const togglePiiPattern = (id: string) => {
+    const nextValue = !pii_enabled_patterns[id];
+    setPiiPattern(id, nextValue);
+    updateSettingsCmd({ pii_enabled_patterns: { [id]: nextValue } }).catch((err) => {
+      setPiiPattern(id, !nextValue);
+      toast.error(`Failed to update PII pattern: ${String(err)}`);
+    });
+  };
+
   const formatAuditDetails = (details: string) => {
     try {
       return JSON.stringify(JSON.parse(details), null, 2);
@@ -205,7 +214,7 @@ export default function Security() {
                 type="button"
                 role="switch"
                 aria-checked={pii_enabled_patterns[pattern.id]}
-                onClick={() => setPiiPattern(pattern.id, !pii_enabled_patterns[pattern.id])}
+                onClick={() => togglePiiPattern(pattern.id)}
                 className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${
                   pii_enabled_patterns[pattern.id] ? "bg-blue-500" : "bg-muted"
                 }`}

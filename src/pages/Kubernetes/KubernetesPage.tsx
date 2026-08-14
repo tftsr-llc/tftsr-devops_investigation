@@ -14,8 +14,10 @@ import {
   Box,
   Bell,
   Puzzle,
+  SquareTerminal,
 } from "lucide-react";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
+import { useBottomPanelStore, BottomPanelTabType } from "@/stores/bottomPanelStore";
 import { useKubernetesStore } from "@/stores/kubernetesStore";
 import {
   Select,
@@ -438,6 +440,15 @@ export function KubernetesPage() {
   });
   const [isLoadingResources, setIsLoadingResources] = useState(false);
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
+  const openBottomPanelTab = useBottomPanelStore((s) => s.openTab);
+  const handleNewTerminal = useCallback(() => {
+    openBottomPanelTab({
+      type: BottomPanelTabType.TERMINAL,
+      key: crypto.randomUUID(),
+      title: "Terminal",
+      data: {},
+    });
+  }, [openBottomPanelTab]);
   const [isPortForwardFormOpen, setIsPortForwardFormOpen] = useState(false);
   const [isNotificationsOpen, setIsNotificationsOpen] = useState(false);
   const [connectionError, setConnectionError] = useState<string | null>(null);
@@ -1213,7 +1224,14 @@ export function KubernetesPage() {
           })}
 
           {/* Add resource shortcut at bottom of sidebar */}
-          <div className="mt-auto border-t p-3">
+          <div className="mt-auto border-t p-3 space-y-1">
+            <button
+              onClick={handleNewTerminal}
+              className="flex items-center gap-2 w-full px-3 py-2 text-xs text-muted-foreground hover:text-foreground hover:bg-accent rounded-md transition-colors"
+            >
+              <SquareTerminal className="w-3.5 h-3.5" />
+              <span>New Terminal</span>
+            </button>
             <button
               onClick={() => setIsCommandPaletteOpen(true)}
               className="flex items-center gap-2 w-full px-3 py-2 text-xs text-muted-foreground hover:text-foreground hover:bg-accent rounded-md transition-colors"

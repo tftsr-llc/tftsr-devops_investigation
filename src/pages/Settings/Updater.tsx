@@ -30,7 +30,7 @@ export function Updater() {
     try {
       await installAppUpdatesCmd();
     } catch (err) {
-      setError('Failed to open releases page: ' + String(err));
+      setError('Failed to download update: ' + String(err));
     }
   };
 
@@ -94,7 +94,7 @@ export function Updater() {
                       Update Available — v{result.latestVersion}
                     </div>
                     <div className="text-sm text-green-700 dark:text-green-300">
-                      Click below to open the releases page and download
+                      Click below to download the installer
                     </div>
                   </div>
                 </div>

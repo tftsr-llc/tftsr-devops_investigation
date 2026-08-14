@@ -4,6 +4,26 @@
 use crate::pii::patterns::get_patterns;
 use crate::pii::{PiiSpan, PiiType};
 use regex::Regex;
+use std::collections::HashMap;
+
+/// Maps a frontend Security-settings toggle id to the `PiiType` variant(s) it
+/// controls. Some backend types have no dedicated frontend toggle and are
+/// folded into a related id: MacAddress rides with "hostname" (both are
+/// network identifiers); BearerToken and UrlWithCreds ride with "api_key"
+/// (both are credential-shaped secrets).
+fn pii_types_for_id(id: &str) -> &'static [PiiType] {
+    match id {
+        "email" => &[PiiType::Email],
+        "ip_address" => &[PiiType::Ipv4, PiiType::Ipv6],
+        "phone" => &[PiiType::PhoneNumber],
+        "ssn" => &[PiiType::Ssn],
+        "credit_card" => &[PiiType::CreditCard],
+        "hostname" => &[PiiType::Hostname, PiiType::MacAddress],
+        "password" => &[PiiType::Password],
+        "api_key" => &[PiiType::ApiKey, PiiType::BearerToken, PiiType::UrlWithCreds],
+        _ => &[],
+    }
+}
 
 pub struct PiiDetector {
     patterns: Vec<(PiiType, Regex)>,
@@ -13,6 +33,35 @@ impl PiiDetector {
     pub fn new() -> Self {
         PiiDetector {
             patterns: get_patterns(),
+        }
+    }
+
+    /// Builds a detector scanning only the `PiiType`s enabled per the given
+    /// settings map (keyed by frontend toggle id). An id absent from the map
+    /// is treated as enabled, so a pattern type added in a future release
+    /// isn't silently disabled by settings persisted before it existed.
+    pub fn from_enabled(enabled: &HashMap<String, bool>) -> Self {
+        let enabled_types: std::collections::HashSet<PiiType> = [
+            "email",
+            "ip_address",
+            "phone",
+            "ssn",
+            "credit_card",
+            "hostname",
+            "password",
+            "api_key",
+        ]
+        .into_iter()
+        .filter(|id| *enabled.get(*id).unwrap_or(&true))
+        .flat_map(pii_types_for_id)
+        .cloned()
+        .collect();
+
+        PiiDetector {
+            patterns: get_patterns()
+                .into_iter()
+                .filter(|(pii_type, _)| enabled_types.contains(pii_type))
+                .collect(),
         }
     }
 
@@ -62,6 +111,70 @@ impl Default for PiiDetector {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_from_enabled_disables_selected_type() {
+        let mut enabled = HashMap::new();
+        for id in [
+            "email",
+            "ip_address",
+            "phone",
+            "ssn",
+            "credit_card",
+            "hostname",
+            "password",
+            "api_key",
+        ] {
+            enabled.insert(id.to_string(), true);
+        }
+        enabled.insert("ip_address".to_string(), false);
+
+        let detector = PiiDetector::from_enabled(&enabled);
+        let spans = detector.detect("Connect to 192.168.1.100 or email admin@example.com");
+
+        assert!(
+            !spans.iter().any(|s| s.pii_type == "IPv4"),
+            "IPv4 should be disabled"
+        );
+        assert!(
+            spans.iter().any(|s| s.pii_type == "Email"),
+            "Email should still be detected"
+        );
+    }
+
+    #[test]
+    fn test_from_enabled_absent_id_defaults_to_enabled() {
+        // Empty map: no id explicitly disabled, so everything is still detected.
+        let enabled = HashMap::new();
+        let detector = PiiDetector::from_enabled(&enabled);
+        let spans = detector.detect("IP: 10.0.0.1");
+        assert!(spans.iter().any(|s| s.pii_type == "IPv4"));
+    }
+
+    #[test]
+    fn test_from_enabled_groups_mac_address_with_hostname_toggle() {
+        let mut enabled = HashMap::new();
+        enabled.insert("hostname".to_string(), false);
+        let detector = PiiDetector::from_enabled(&enabled);
+        let spans = detector.detect("MAC: aa:bb:cc:dd:ee:ff");
+        assert!(
+            !spans.iter().any(|s| s.pii_type == "MAC"),
+            "MAC should be disabled when the hostname toggle is off"
+        );
+    }
+
+    #[test]
+    fn test_from_enabled_groups_bearer_token_with_api_key_toggle() {
+        let mut enabled = HashMap::new();
+        enabled.insert("api_key".to_string(), false);
+        let detector = PiiDetector::from_enabled(&enabled);
+        let spans =
+            detector.detect("Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.test");
+        assert!(
+            !spans.iter().any(|s| s.pii_type == "Bearer"),
+            "Bearer token should be disabled when the api_key toggle is off"
+        );
+    }
 
     #[test]
     fn test_detect_ipv4() {

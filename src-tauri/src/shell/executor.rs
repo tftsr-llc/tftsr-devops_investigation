@@ -92,7 +92,12 @@ pub async fn execute_with_approval(
     Ok(output)
 }
 
-async fn request_approval(
+/// Requests interactive approval for a Tier 2 action via the same
+/// approval-channel mechanism used for shell commands — reused by the
+/// database tool-call dispatcher (`commands/ai.rs`) for Tier 2 SQL/query
+/// approval, since `ShellApprovalModal.tsx` only ever displays generic
+/// "Command:" text and doesn't assume shell-specific semantics.
+pub(crate) async fn request_approval(
     command: &str,
     classification: &crate::shell::classifier::ClassificationResult,
     app_handle: &tauri::AppHandle,

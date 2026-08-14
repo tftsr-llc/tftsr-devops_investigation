@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef } from "react";
-import { ChevronDown } from "lucide-react";
+import { ChevronDown, Plus } from "lucide-react";
 import {
   useBottomPanelStore,
   BottomPanelTabType,
@@ -32,6 +32,16 @@ export function BottomPanel() {
   const closeTab = useBottomPanelStore((s) => s.closeTab);
   const nextTab = useBottomPanelStore((s) => s.nextTab);
   const previousTab = useBottomPanelStore((s) => s.previousTab);
+  const openTab = useBottomPanelStore((s) => s.openTab);
+
+  const handleNewTerminal = useCallback(() => {
+    openTab({
+      type: BottomPanelTabType.TERMINAL,
+      key: crypto.randomUUID(),
+      title: "Terminal",
+      data: {},
+    });
+  }, [openTab]);
 
   const dragStateRef = useRef<{ startY: number; startHeight: number } | null>(null);
 
@@ -119,6 +129,15 @@ export function BottomPanel() {
       {/* Tab strip */}
       <div className="flex items-stretch border-b border-border bg-card flex-shrink-0">
         <BottomPanelManager className="flex-1" />
+        <button
+          type="button"
+          aria-label="New terminal"
+          title="New terminal"
+          onClick={handleNewTerminal}
+          className="px-2 text-muted-foreground hover:text-foreground hover:bg-accent transition-colors"
+        >
+          <Plus className="w-4 h-4" />
+        </button>
         <button
           type="button"
           aria-label="Hide bottom panel"

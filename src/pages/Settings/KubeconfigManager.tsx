@@ -278,7 +278,7 @@ export default function KubeconfigManager() {
           <ul className="list-disc list-inside space-y-1 ml-2">
             <li>Upload your cluster's kubeconfig file (usually ~/.kube/config)</li>
             <li>Multiple clusters can be configured and switched between</li>
-            <li>The active configuration is used for kubectl commands</li>
+            <li>The active configuration is the default for kubectl commands — AI chat can also target any saved cluster by name (e.g. "check pods on PLAT2")</li>
             <li>All kubeconfig files are encrypted using AES-256-GCM</li>
             <li>Use the <strong>Test</strong> button to diagnose connection issues</li>
           </ul>

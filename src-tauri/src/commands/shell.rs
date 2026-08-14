@@ -460,6 +460,75 @@ pub async fn start_pty_attach_session(
     Ok(session_id)
 }
 
+/// Start a generic interactive shell session (not scoped to any pod), with
+/// KUBECONFIG pre-exported if a kubeconfig is resolved. When `kubeconfig_id`
+/// is given, that specific saved kubeconfig is used (an error is returned if
+/// it doesn't exist, rather than silently falling back — the caller asked
+/// for a specific cluster). When omitted, falls back to the active
+/// kubeconfig, matching the AI tool-call resolution pattern.
+#[tauri::command]
+pub async fn start_pty_shell_session(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    kubeconfig_id: Option<String>,
+    cwd: Option<String>,
+) -> Result<String, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
+
+    // Resolve the kubeconfig to export, if any — the guard ensures the temp
+    // file is removed if anything between here and `disarm()` fails.
+    let resolved: Option<(KubeconfigGuard, String)> = {
+        let db = state.db.lock().map_err(|e| e.to_string())?;
+
+        let row: Option<(String, String)> = match &kubeconfig_id {
+            Some(id) => Some(
+                db.query_row(
+                    "SELECT encrypted_content, name FROM kubeconfig_files WHERE id = ?1",
+                    params![id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .map_err(|_| format!("No saved kubeconfig with id '{id}'"))?,
+            ),
+            None => db
+                .query_row(
+                    "SELECT encrypted_content, name FROM kubeconfig_files WHERE is_active = 1 LIMIT 1",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .ok(),
+        };
+
+        match row {
+            Some((encrypted, name)) => {
+                let content = crate::integrations::auth::decrypt_token(&encrypted)
+                    .map_err(|e| format!("Failed to decrypt kubeconfig: {e}"))?;
+                let temp_path = std::env::temp_dir()
+                    .join(format!("kubeconfig-{}.yaml", uuid::Uuid::now_v7()));
+                std::fs::write(&temp_path, content)
+                    .map_err(|e| format!("Failed to write kubeconfig: {e}"))?;
+                Some((KubeconfigGuard::new(temp_path), name))
+            }
+            None => None,
+        }
+    };
+
+    let kubeconfig_path = resolved.as_ref().map(|(g, _)| g.path_str());
+    let kubeconfig_label = resolved.as_ref().map(|(_, name)| name.clone());
+
+    let session_id = state
+        .pty_sessions
+        .start_shell_session(app, kubeconfig_path, kubeconfig_label, cwd)
+        .await
+        .map_err(|e| format!("Failed to start shell session: {e}"))?;
+
+    // Session started — disarm the guard so the file outlives this function.
+    if let Some((g, _)) = resolved {
+        g.disarm();
+    }
+
+    Ok(session_id)
+}
+
 /// Send stdin data to a PTY session
 #[tauri::command]
 pub async fn send_pty_stdin(
@@ -522,6 +591,7 @@ pub async fn list_pty_sessions(state: State<'_, AppState>) -> Result<Vec<PtySess
             session_type: match s.session_type {
                 crate::shell::SessionType::Exec => "exec".to_string(),
                 crate::shell::SessionType::Attach => "attach".to_string(),
+                crate::shell::SessionType::Shell => "shell".to_string(),
             },
             created_at: s.created_at.to_rfc3339(),
         })

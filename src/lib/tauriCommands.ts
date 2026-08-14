@@ -257,6 +257,7 @@ export interface AppSettings {
   default_model: string;
   ollama_url: string;
   debug_logging_enabled: boolean;
+  pii_enabled_patterns: Record<string, boolean>;
 }
 
 // ─── TriageMessage (for UI store, not a DB type) ──────────────────────────────
@@ -646,6 +647,7 @@ export interface UpdateCheckResult {
   updateAvailable: boolean;
   currentVersion: string;
   latestVersion: string;
+  channel: "stable" | "beta";
   releaseUrl: string;
   releaseNotes: string;
 }
@@ -1576,6 +1578,12 @@ export const startPtyAttachSessionCmd = (
     namespace,
     pod: podName,
     container: containerName,
+  });
+
+export const startPtyShellSessionCmd = (kubeconfigId?: string, cwd?: string) =>
+  invoke<string>("start_pty_shell_session", {
+    kubeconfigId: kubeconfigId ?? null,
+    cwd: cwd ?? null,
   });
 
 export const sendPtyStdinCmd = (sessionId: string, data: string) =>
