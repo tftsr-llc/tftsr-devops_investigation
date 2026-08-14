@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef } from "react";
-import { ChevronDown } from "lucide-react";
+import { ChevronDown, Plus } from "lucide-react";
 import {
   useBottomPanelStore,
   BottomPanelTabType,
@@ -32,6 +32,16 @@ export function BottomPanel() {
   const closeTab = useBottomPanelStore((s) => s.closeTab);
   const nextTab = useBottomPanelStore((s) => s.nextTab);
   const previousTab = useBottomPanelStore((s) => s.previousTab);
+  const openTab = useBottomPanelStore((s) => s.openTab);
+
+  const handleNewTerminal = useCallback(() => {
+    openTab({
+      type: BottomPanelTabType.TERMINAL,
+      key: crypto.randomUUID(),
+      title: "Terminal",
+      data: {},
+    });
+  }, [openTab]);
 
   const dragStateRef = useRef<{ startY: number; startHeight: number } | null>(null);
 
@@ -63,8 +73,14 @@ export function BottomPanel() {
     if (!isOpen) return;
 
     const onKey = (e: KeyboardEvent) => {
-      // Ctrl+W — close active tab
+      // Ctrl+W — close active tab. Skipped for terminal tabs: Ctrl+W is
+      // delete-word-backwards in readline/bash and must reach the shell,
+      // not destroy the tab out from under the user's typing.
       if (e.ctrlKey && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "w") {
+        const activeTab = tabs.find((t) => t.id === activeTabId);
+        if (activeTab?.type === BottomPanelTabType.TERMINAL) {
+          return;
+        }
         e.preventDefault();
         closeActiveTab();
         return;
@@ -90,7 +106,7 @@ export function BottomPanel() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [isOpen, closeActiveTab, closePanel, nextTab, previousTab]);
+  }, [isOpen, closeActiveTab, closePanel, nextTab, previousTab, tabs, activeTabId]);
 
   if (!isOpen || tabs.length === 0) return null;
 
@@ -119,6 +135,15 @@ export function BottomPanel() {
       {/* Tab strip */}
       <div className="flex items-stretch border-b border-border bg-card flex-shrink-0">
         <BottomPanelManager className="flex-1" />
+        <button
+          type="button"
+          aria-label="New terminal"
+          title="New terminal"
+          onClick={handleNewTerminal}
+          className="px-2 text-muted-foreground hover:text-foreground hover:bg-accent transition-colors"
+        >
+          <Plus className="w-4 h-4" />
+        </button>
         <button
           type="button"
           aria-label="Hide bottom panel"

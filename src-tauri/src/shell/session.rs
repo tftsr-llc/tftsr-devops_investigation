@@ -40,6 +40,7 @@ pub struct SessionInfo {
 pub enum SessionType {
     Exec,
     Attach,
+    Shell,
 }
 
 #[derive(Debug)]
@@ -129,6 +130,44 @@ impl SessionManager {
             session_id.clone(),
             params,
             SessionType::Attach,
+            pty_session,
+        )
+        .await?;
+
+        Ok(session_id)
+    }
+
+    /// Start a new generic interactive shell session (not scoped to a pod),
+    /// with KUBECONFIG pre-exported if a kubeconfig path is given. Reuses
+    /// `SessionParams`/`SessionInfo` as-is with sentinel `namespace`/`pod`
+    /// values rather than making those fields `Option<String>`, which would
+    /// ripple into `list_pty_sessions`'s serialized shape for exec/attach.
+    pub async fn start_shell_session(
+        &self,
+        app_handle: AppHandle,
+        kubeconfig_path: Option<String>,
+        kubeconfig_label: Option<String>,
+        cwd: Option<String>,
+    ) -> Result<String> {
+        let session_id = Uuid::now_v7().to_string();
+
+        let pty_session = PtySession::spawn_shell(kubeconfig_path.as_deref(), cwd.as_deref())
+            .context("Failed to spawn shell session")?;
+
+        let params = SessionParams {
+            cluster_id: kubeconfig_label.unwrap_or_else(|| "default".to_string()),
+            namespace: "-".to_string(),
+            pod: "shell".to_string(),
+            container: None,
+            kubectl_path: String::new(),
+            kubeconfig_path,
+        };
+
+        self.register_session(
+            app_handle,
+            session_id.clone(),
+            params,
+            SessionType::Shell,
             pty_session,
         )
         .await?;
@@ -371,7 +410,9 @@ mod tests {
     fn test_session_type_equality() {
         assert_eq!(SessionType::Exec, SessionType::Exec);
         assert_eq!(SessionType::Attach, SessionType::Attach);
+        assert_eq!(SessionType::Shell, SessionType::Shell);
         assert_ne!(SessionType::Exec, SessionType::Attach);
+        assert_ne!(SessionType::Exec, SessionType::Shell);
     }
 
     #[test]

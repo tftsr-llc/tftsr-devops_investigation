@@ -473,6 +473,7 @@ pub fn run() {
             // PTY Sessions
             commands::shell::start_pty_exec_session,
             commands::shell::start_pty_attach_session,
+            commands::shell::start_pty_shell_session,
             commands::shell::send_pty_stdin,
             commands::shell::resize_pty_session,
             commands::shell::terminate_pty_session,

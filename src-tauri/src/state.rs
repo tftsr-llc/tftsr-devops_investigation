@@ -52,6 +52,26 @@ pub struct ProviderConfig {
     pub supports_tool_calling: Option<bool>,
 }
 
+/// Default PII pattern-enable state: every frontend toggle id starts enabled.
+/// See `pii::detector::pii_types_for_id` for how each id maps to one or more
+/// `PiiType` variants (some backend types have no dedicated frontend toggle
+/// and are folded into a related id — e.g. MacAddress rides with hostname).
+fn default_pii_patterns() -> HashMap<String, bool> {
+    [
+        "email",
+        "ip_address",
+        "phone",
+        "ssn",
+        "credit_card",
+        "hostname",
+        "password",
+        "api_key",
+    ]
+    .into_iter()
+    .map(|id| (id.to_string(), true))
+    .collect()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSettings {
     pub theme: String,
@@ -62,6 +82,8 @@ pub struct AppSettings {
     pub ollama_url: String,
     #[serde(default)]
     pub debug_logging_enabled: bool,
+    #[serde(default = "default_pii_patterns")]
+    pub pii_enabled_patterns: HashMap<String, bool>,
 }
 
 impl Default for AppSettings {
@@ -74,6 +96,7 @@ impl Default for AppSettings {
             default_model: "llama3.2:3b".to_string(),
             ollama_url: "http://localhost:11434".to_string(),
             debug_logging_enabled: false,
+            pii_enabled_patterns: default_pii_patterns(),
         }
     }
 }

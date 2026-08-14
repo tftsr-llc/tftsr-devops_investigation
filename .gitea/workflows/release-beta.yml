@@ -677,3 +677,87 @@ jobs:
               exit 1
             fi
           done
+
+  # Publishes the same assets the build-* jobs just uploaded to the Gitea
+  # release into the public, unauthenticated trcaa-releases MinIO bucket
+  # (tftsr-infra: docs/runbooks/trcaa-releases-bucket-setup.md,
+  # ansible/roles/svc_trcaa_website) — beta channel counterpart of
+  # auto-tag.yml's publish-downloads job. Runs after all four platform
+  # builds so a single pass sees every platform's asset for one complete
+  # manifest.
+  #
+  # NOT YET LIVE-VERIFIED: no Gitea Actions run has exercised this job yet
+  # (added statically, no way to dry-run against the real runner from this
+  # session). Confirm on the first real beta tag push: MINIO_TRCAA_RELEASES_*
+  # secrets must exist (see the runbook), and `mc` must actually be
+  # installable in this container image.
+  publish-downloads:
+    needs: [autotag, build-linux-amd64, build-windows-amd64, build-macos-arm64, build-linux-arm64]
+    runs-on: linux-amd64
+    container:
+      image: harbor.tftsr.com/tftsr/tftsr-linux-amd64:rust1.89-node22
+    env:
+      RELEASE_TAG: ${{ needs.autotag.outputs.release_tag }}
+      RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+      MINIO_ACCESS_KEY: ${{ secrets.MINIO_TRCAA_RELEASES_ACCESS_KEY }}
+      MINIO_SECRET_KEY: ${{ secrets.MINIO_TRCAA_RELEASES_SECRET_KEY }}
+    steps:
+      - name: Install mc (MinIO client)
+        run: |
+          curl -sSL https://dl.min.io/client/mc/release/linux-amd64/mc -o /usr/local/bin/mc
+          chmod +x /usr/local/bin/mc
+      - name: Configure mc alias
+        run: mc alias set kohaku https://ai-hub-files.tftsr.com "$MINIO_ACCESS_KEY" "$MINIO_SECRET_KEY"
+      - name: Mirror release assets to MinIO and regenerate the beta manifest
+        run: |
+          set -eu
+          API="https://gogs.tftsr.com/api/v1/repos/$GITHUB_REPOSITORY"
+          TAG="${RELEASE_TAG}"
+          if [ -z "$TAG" ]; then
+            echo "ERROR: release_tag from autotag job is empty."
+            exit 1
+          fi
+          VERSION="${TAG#v}"
+
+          RELEASE_ID=$(curl -sf "$API/releases/tags/$TAG" \
+            -H "Authorization: token $RELEASE_TOKEN" | jq -r '.id')
+          if [ -z "$RELEASE_ID" ] || [ "$RELEASE_ID" = "null" ]; then
+            echo "ERROR: Failed to get release ID for $TAG"
+            exit 1
+          fi
+          RELEASE_JSON=$(curl -sf "$API/releases/$RELEASE_ID" -H "Authorization: token $RELEASE_TOKEN")
+
+          mkdir -p /tmp/release-assets
+          echo "$RELEASE_JSON" | jq -r '.assets[] | "\(.id) \(.name)"' | while read -r id name; do
+            echo "Downloading $name from the Gitea release..."
+            curl -sfL -H "Authorization: token $RELEASE_TOKEN" \
+              "$API/releases/$RELEASE_ID/assets/$id" -o "/tmp/release-assets/$name"
+          done
+
+          if [ -z "$(ls -A /tmp/release-assets 2>/dev/null)" ]; then
+            echo "ERROR: No release assets were downloaded — nothing to publish."
+            exit 1
+          fi
+
+          echo "Uploading assets to kohaku/trcaa-releases/beta/$VERSION/..."
+          mc cp /tmp/release-assets/* "kohaku/trcaa-releases/beta/$VERSION/"
+
+          # Manifest shape deliberately matches what trcaa-website's releases.ts
+          # already parses (tag_name + assets[].name/.browser_download_url) —
+          # only the URL host changes, from Gitea to this public bucket.
+          echo "$RELEASE_JSON" | jq \
+            --arg base "https://trcaa.tftsr.com/downloads/beta/$VERSION" \
+            '{tag_name, body, assets: [.assets[] | {name, browser_download_url: ($base + "/" + .name)}]}' \
+            > /tmp/latest.json
+          mc cp /tmp/latest.json kohaku/trcaa-releases/beta/latest.json
+          echo "Published $TAG to the beta channel."
+      - name: Prune old beta versions (keep last 3)
+        run: |
+          set -eu
+          mc ls "kohaku/trcaa-releases/beta/" \
+            | awk '{print $NF}' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+-beta\.[0-9]+/$' | sed 's#/$##' \
+            | sort -rV | tail -n +4 | while read -r old; do
+              [ -n "$old" ] || continue
+              echo "Pruning old beta release: $old"
+              mc rm --recursive --force "kohaku/trcaa-releases/beta/$old/"
+            done

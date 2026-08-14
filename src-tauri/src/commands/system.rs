@@ -69,6 +69,17 @@ fn apply_partial_settings(
     // `update_channel` is intentionally not read here: the channel concept
     // was removed, but old clients/persisted payloads may still send the key
     // — it is silently ignored rather than erroring.
+    if let Some(patterns) = partial_settings
+        .get("pii_enabled_patterns")
+        .and_then(|v| v.as_object())
+    {
+        for (id, value) in patterns {
+            if let Some(enabled) = value.as_bool() {
+                settings.pii_enabled_patterns.insert(id.clone(), enabled);
+            }
+        }
+    }
+
     if let Some(enabled) = partial_settings
         .get("debug_logging_enabled")
         .and_then(|v| v.as_bool())
@@ -552,19 +563,67 @@ fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
     }
 }
 
-/// Pick the highest-versioned non-draft release from a Gitea releases API
-/// response. Prereleases are included — installs may come from a beta
-/// prerelease, so the channel concept (and its filtering) has been removed;
-/// callers always get the newest thing that was actually published.
-fn pick_latest_release(releases: &[serde_json::Value]) -> Option<&serde_json::Value> {
-    releases
-        .iter()
-        .filter(|r| !r["draft"].as_bool().unwrap_or(false))
-        .max_by(|a, b| {
-            let a_tag = a["tag_name"].as_str().unwrap_or("");
-            let b_tag = b["tag_name"].as_str().unwrap_or("");
-            compare_versions(a_tag, b_tag)
-        })
+/// Update channel this build was compiled for. Gitea Actions sets
+/// `TRCAA_CHANNEL=beta` before `cargo tauri build` on the beta release
+/// pipeline; every other build (including local dev builds) defaults to
+/// "stable". Baked in at compile time via `option_env!` rather than read at
+/// runtime, since a given installed binary only ever belongs to one channel.
+fn update_channel() -> &'static str {
+    match option_env!("TRCAA_CHANNEL") {
+        Some("beta") => "beta",
+        _ => "stable",
+    }
+}
+
+/// Public, unauthenticated manifest URL for a channel. Served by the
+/// `trcaa.tftsr.com` Ingress, which routes `/downloads` to an in-cluster
+/// MinIO bucket — see `docs/wiki/CICD-Pipeline.md` for the publish pipeline.
+fn manifest_url(channel: &str) -> String {
+    format!("https://trcaa.tftsr.com/downloads/{channel}/latest.json")
+}
+
+/// Best-effort match of a release asset's filename against the running
+/// platform/architecture. Exact asset-naming conventions are pinned down
+/// once real published assets exist; until then this covers the common
+/// suffixes (`.exe`/`.msi`, `.dmg`, `.deb`/`.rpm`/`.AppImage`) and arch
+/// hints (`arm64`/`aarch64` vs `amd64`/`x64`/`x86_64`).
+fn matches_current_platform(asset_name: &str) -> bool {
+    let name = asset_name.to_lowercase();
+
+    let os_matches = match std::env::consts::OS {
+        "windows" => name.ends_with(".exe") || name.ends_with(".msi"),
+        "macos" => name.ends_with(".dmg"),
+        "linux" => name.ends_with(".deb") || name.ends_with(".rpm") || name.ends_with(".appimage"),
+        _ => false,
+    };
+
+    // A filename with no arch hint at all is treated as matching any arch —
+    // a universal/single-variant build for that OS. Only exclude when the
+    // name explicitly hints at the *other* architecture.
+    let has_arm_hint = name.contains("arm64") || name.contains("aarch64");
+    let has_x86_hint = name.contains("amd64") || name.contains("x64") || name.contains("x86_64");
+
+    let arch_matches = match std::env::consts::ARCH {
+        "aarch64" => has_arm_hint || !has_x86_hint,
+        "x86_64" => has_x86_hint || !has_arm_hint,
+        _ => true,
+    };
+
+    os_matches && arch_matches
+}
+
+/// Reduces an untrusted release-asset filename (from the public update
+/// manifest, which has no signature/integrity check today) to a bare
+/// basename safe to join onto a filesystem path — rejects empty values,
+/// `.`/`..`, and strips any directory components (so `../../.bashrc` or an
+/// absolute path in a malformed/tampered manifest entry can't escape the
+/// downloads directory).
+fn sanitize_asset_filename(name: &str) -> &str {
+    std::path::Path::new(name)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| !n.is_empty() && *n != "." && *n != "..")
+        .unwrap_or("trcaa-installer")
 }
 
 #[tauri::command]
@@ -573,6 +632,7 @@ pub async fn check_app_updates(
     _state: tauri::State<'_, AppState>,
 ) -> Result<serde_json::Value, String> {
     let current_version = app.package_info().version.to_string();
+    let channel = update_channel();
 
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(10))
@@ -580,9 +640,7 @@ pub async fn check_app_updates(
         .map_err(|e| format!("Failed to create HTTP client: {e}"))?;
 
     let response = client
-        .get(
-            "https://gogs.tftsr.com/api/v1/repos/sarman/tftsr-devops_investigation/releases?limit=20",
-        )
+        .get(manifest_url(channel))
         .header("Accept", "application/json")
         .send()
         .await
@@ -595,45 +653,88 @@ pub async fn check_app_updates(
         ));
     }
 
-    let releases: Vec<serde_json::Value> = response
+    let manifest: serde_json::Value = response
         .json()
         .await
-        .map_err(|e| format!("Failed to parse update response: {e}"))?;
+        .map_err(|e| format!("Failed to parse update manifest: {e}"))?;
 
-    let release = pick_latest_release(&releases).ok_or_else(|| "No releases found".to_string())?;
-
-    let latest_tag = release["tag_name"]
+    let latest_tag = manifest["tag_name"]
         .as_str()
         .unwrap_or("")
         .trim_start_matches('v')
         .to_string();
 
     let update_available = compare_versions(&latest_tag, &current_version).is_gt();
-
-    let release_url = release["html_url"]
-        .as_str()
-        .unwrap_or("https://gogs.tftsr.com/sarman/tftsr-devops_investigation/releases")
-        .to_string();
-
-    let body = release["body"].as_str().unwrap_or("").to_string();
+    let release_notes = manifest["body"].as_str().unwrap_or("").to_string();
 
     Ok(serde_json::json!({
         "updateAvailable": update_available,
         "currentVersion": current_version,
         "latestVersion": latest_tag,
-        "releaseUrl": release_url,
-        "releaseNotes": body
+        "channel": channel,
+        "releaseUrl": format!("https://trcaa.tftsr.com/downloads/{channel}/"),
+        "releaseNotes": release_notes
     }))
 }
 
 #[tauri::command]
 pub async fn install_app_updates(app: tauri::AppHandle) -> Result<(), String> {
+    let channel = update_channel();
+
+    // A short timeout for the manifest (a few KB of JSON) would wrongly cut
+    // off a multi-tens-of-MB installer download on an average link if the
+    // same client/timeout were reused for both — `.timeout()` bounds the
+    // *entire* request including body read, not just connection setup.
+    let manifest_client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("Failed to create HTTP client: {e}"))?;
+    let download_client = reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("Failed to create HTTP client: {e}"))?;
+
+    let manifest: serde_json::Value = manifest_client
+        .get(manifest_url(channel))
+        .header("Accept", "application/json")
+        .send()
+        .await
+        .map_err(|e| format!("Failed to fetch update manifest: {e}"))?
+        .json()
+        .await
+        .map_err(|e| format!("Failed to parse update manifest: {e}"))?;
+
+    let assets = manifest["assets"].as_array().cloned().unwrap_or_default();
+    let asset = assets
+        .iter()
+        .find(|a| a["name"].as_str().is_some_and(matches_current_platform))
+        .ok_or_else(|| "No installer found for this platform in the latest release".to_string())?;
+
+    let download_url = asset["browser_download_url"]
+        .as_str()
+        .ok_or_else(|| "Release asset is missing a download URL".to_string())?;
+    let file_name = sanitize_asset_filename(asset["name"].as_str().unwrap_or(""));
+
+    let bytes = download_client
+        .get(download_url)
+        .send()
+        .await
+        .map_err(|e| format!("Failed to download installer: {e}"))?
+        .bytes()
+        .await
+        .map_err(|e| format!("Failed to read installer download: {e}"))?;
+
+    let download_dir = dirs::download_dir().unwrap_or_else(std::env::temp_dir);
+    let dest_path = download_dir.join(file_name);
+    std::fs::write(&dest_path, &bytes)
+        .map_err(|e| format!("Failed to save installer to {}: {e}", dest_path.display()))?;
+
+    // Reveal the downloaded installer for the user to run — automatically
+    // launching an installer/replacing the running executable is
+    // platform-specific and out of scope here.
     app.opener()
-        .open_url(
-            "https://gogs.tftsr.com/sarman/tftsr-devops_investigation/releases",
-            None::<&str>,
-        )
-        .map_err(|e| format!("Failed to open browser: {e}"))
+        .reveal_item_in_dir(&dest_path)
+        .map_err(|e| format!("Failed to reveal downloaded installer: {e}"))
 }
 
 #[cfg(test)]
@@ -675,31 +776,102 @@ mod updater_tests {
     }
 
     #[test]
-    fn test_pick_latest_release_skips_drafts_includes_prereleases() {
-        let releases = vec![
-            serde_json::json!({"tag_name": "v3.0.0", "prerelease": false, "draft": false}),
-            serde_json::json!({"tag_name": "v3.2.0", "prerelease": false, "draft": true}),
-            serde_json::json!({"tag_name": "v3.1.0-beta.9", "prerelease": true, "draft": false}),
-        ];
-        let picked = pick_latest_release(&releases).unwrap();
-        assert_eq!(picked["tag_name"].as_str().unwrap(), "v3.1.0-beta.9");
+    fn test_update_channel_defaults_to_stable() {
+        // No TRCAA_CHANNEL is set for cargo test, so this always exercises
+        // the default branch — matching every non-beta-CI build.
+        assert_eq!(update_channel(), "stable");
     }
 
     #[test]
-    fn test_pick_latest_release_prefers_stable_over_older_prerelease_tag() {
-        let releases = vec![
-            serde_json::json!({"tag_name": "v3.1.0-beta.2", "prerelease": true, "draft": false}),
-            serde_json::json!({"tag_name": "v3.1.0", "prerelease": false, "draft": false}),
-        ];
-        let picked = pick_latest_release(&releases).unwrap();
-        assert_eq!(picked["tag_name"].as_str().unwrap(), "v3.1.0");
+    fn test_manifest_url_is_scoped_by_channel() {
+        assert_eq!(
+            manifest_url("stable"),
+            "https://trcaa.tftsr.com/downloads/stable/latest.json"
+        );
+        assert_eq!(
+            manifest_url("beta"),
+            "https://trcaa.tftsr.com/downloads/beta/latest.json"
+        );
     }
 
     #[test]
-    fn test_pick_latest_release_empty_or_all_drafts() {
-        assert!(pick_latest_release(&[]).is_none());
-        let releases = vec![serde_json::json!({"tag_name": "v1.0.0", "draft": true})];
-        assert!(pick_latest_release(&releases).is_none());
+    fn test_matches_current_platform_rejects_other_os_extensions() {
+        // Whatever OS this test runs on, a file extension belonging to a
+        // *different* OS should never match.
+        let other_os_names: &[&str] = match std::env::consts::OS {
+            "windows" => &["app.dmg", "app.deb", "app.rpm", "app.AppImage"],
+            "macos" => &["app-setup.exe", "app.msi", "app.deb", "app.rpm"],
+            _ => &["app-setup.exe", "app.msi", "app.dmg"],
+        };
+        for name in other_os_names {
+            assert!(
+                !matches_current_platform(name),
+                "{name} should not match OS {}",
+                std::env::consts::OS
+            );
+        }
+    }
+
+    #[test]
+    fn test_matches_current_platform_accepts_matching_extension() {
+        let matching_name = match std::env::consts::OS {
+            "windows" => "trcaa-4.0.0-setup.exe",
+            "macos" => "trcaa-4.0.0.dmg",
+            _ => "trcaa-4.0.0-amd64.deb",
+        };
+        assert!(matches_current_platform(matching_name));
+    }
+
+    #[test]
+    fn test_matches_current_platform_rejects_opposite_arch_hint() {
+        // Only relevant on architectures this suite actually runs on. Uses
+        // the *current* OS's own extension so this isolates the arch check
+        // specifically — a mismatched extension would already fail on the
+        // OS check alone and wouldn't exercise arch logic at all.
+        let opposite_arch_token = match std::env::consts::ARCH {
+            "aarch64" => Some("amd64"),
+            "x86_64" => Some("arm64"),
+            _ => None,
+        };
+        let Some(token) = opposite_arch_token else {
+            return;
+        };
+
+        let name = match std::env::consts::OS {
+            "windows" => format!("trcaa-4.0.0-{token}-setup.exe"),
+            "macos" => format!("trcaa-4.0.0-{token}.dmg"),
+            _ => format!("trcaa-4.0.0-{token}.deb"),
+        };
+        assert!(
+            !matches_current_platform(&name),
+            "{name} should not match {}",
+            std::env::consts::ARCH
+        );
+    }
+
+    #[test]
+    fn test_sanitize_asset_filename_passes_through_plain_names() {
+        assert_eq!(
+            sanitize_asset_filename("trcaa-4.0.0-setup.exe"),
+            "trcaa-4.0.0-setup.exe"
+        );
+    }
+
+    #[test]
+    fn test_sanitize_asset_filename_strips_traversal_to_basename() {
+        assert_eq!(sanitize_asset_filename("../../.bashrc"), ".bashrc");
+    }
+
+    #[test]
+    fn test_sanitize_asset_filename_strips_absolute_path_to_basename() {
+        assert_eq!(sanitize_asset_filename("/etc/cron.d/x"), "x");
+    }
+
+    #[test]
+    fn test_sanitize_asset_filename_rejects_empty_and_dot_segments() {
+        assert_eq!(sanitize_asset_filename(""), "trcaa-installer");
+        assert_eq!(sanitize_asset_filename("."), "trcaa-installer");
+        assert_eq!(sanitize_asset_filename(".."), "trcaa-installer");
     }
 
     #[test]
@@ -712,6 +884,23 @@ mod updater_tests {
         let update = apply_partial_settings(&mut settings, &partial);
         assert_eq!(update, Some(true));
         assert!(settings.debug_logging_enabled);
+    }
+
+    #[test]
+    fn test_apply_partial_settings_merges_pii_patterns_without_replacing_map() {
+        let mut settings = AppSettings::default();
+        assert!(settings.pii_enabled_patterns["ip_address"]);
+        assert!(settings.pii_enabled_patterns["email"]);
+
+        let partial = serde_json::json!({
+            "pii_enabled_patterns": { "ip_address": false }
+        });
+        apply_partial_settings(&mut settings, &partial);
+
+        assert!(!settings.pii_enabled_patterns["ip_address"]);
+        // Untouched ids keep their previous value — a partial payload merges
+        // rather than replacing the whole map.
+        assert!(settings.pii_enabled_patterns["email"]);
     }
 
     #[test]

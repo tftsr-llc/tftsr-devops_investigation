@@ -35,6 +35,7 @@ import {
   loadAiProvidersCmd,
   testProviderConnectionCmd,
   shutdownPortForwardsCmd,
+  updateSettingsCmd,
 } from "@/lib/tauriCommands";
 
 import Dashboard from "@/pages/Dashboard";
@@ -185,11 +186,26 @@ export default function App() {
     setTheme,
     setProviders,
     getActiveProvider,
+    pii_enabled_patterns,
   } = useSettingsStore();
   const cleanupDone = useRef(false);
 
   useEffect(() => {
     getAppVersionCmd().then(setAppVersion).catch(() => {});
+  }, []);
+
+  // Push the persisted PII-pattern settings into the backend on launch.
+  // AppState.settings starts fresh from AppSettings::default() on every
+  // process start (it isn't loaded from anywhere), so without this a
+  // restarted app silently resets PII filtering to "all enabled" regardless
+  // of what the user previously configured in Security settings.
+  useEffect(() => {
+    updateSettingsCmd({ pii_enabled_patterns }).catch((err) => {
+      console.error("Failed to sync PII settings to backend:", err);
+    });
+    // Intentionally run once on mount — this is a one-time boot sync, not a
+    // live subscription to store changes (Security.tsx pushes those itself).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Cleanup port forwards on app unmount
