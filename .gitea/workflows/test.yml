@@ -125,10 +125,26 @@ jobs:
           # TODO: Revert to upstream crates.io version once PR merges
           git clone --depth=1 --branch=fix/rdp6-bitmap-stride-mismatch https://github.com/armconsol/IronRDP.git /tmp/ironrdp-patch
           echo "IronRDP patch cloned from armconsol/IronRDP fix branch"
-      - run: cargo test --manifest-path src-tauri/Cargo.toml -- --test-threads=1
+      - name: Run rust tests
+        env:
+          # CI's DinD runner container caps memory at 2GiB shared across every
+          # job container on that pod (tftsr-infra ansible/roles/
+          # svc_gitea_runner/defaults/main.yml, svc_gitea_runner_dind_resources).
+          # -j1 forces rustc to codegen one crate at a time instead of running
+          # NUM_CPUS parallel codegen units, trading build wall-clock time for
+          # a much lower peak RSS -- the actual lever against the OOM kill that
+          # was silently terminating this step (see profile.test in
+          # src-tauri/Cargo.toml for the other half of this fix, and CI runs
+          # 5554/5564/5568/5571 for the failure signature: log always stops
+          # dead at "Compiling reqwest v0.12.28", job "fails" ~15min later
+          # with zero further output).
+          CARGO_BUILD_JOBS: "1"
+        run: cargo test --manifest-path src-tauri/Cargo.toml -j1 -- --test-threads=1
 
       - name: Run shell module tests
-        run: 'cargo test --manifest-path src-tauri/Cargo.toml "shell::" -- --test-threads=1'
+        env:
+          CARGO_BUILD_JOBS: "1"
+        run: 'cargo test --manifest-path src-tauri/Cargo.toml -j1 "shell::" -- --test-threads=1'
 
   frontend-typecheck:
     runs-on: ubuntu-latest

@@ -159,5 +159,25 @@ keyring = { version = "3.0", features = ["sync-secret-service"] }
 opt-level = "s"
 strip = true
 
+# CI's Docker-in-Docker runner container has a hard 2GiB memory limit shared
+# across every job container running on that pod (see tftsr-infra
+# ansible/roles/svc_gitea_runner/defaults/main.yml, svc_gitea_runner_dind_resources).
+# The default `dev`/`test` profile carries full debug info, and this crate's
+# dependency tree is enormous (tauri, webkit2gtk, sqlx w/ postgres+mysql,
+# mongodb, redis, ironrdp, keyring, ...) -- `cargo test` builds and links
+# SEVEN separate test binaries (unit tests + shell::tests + 5 files under
+# tests/kube/ + tests/rdp_live.rs + tests/openssl_vendored_test.rs), each one
+# statically linking that whole graph with full debug symbols. That is enough
+# peak memory during rustc's codegen+link passes to exceed the 2GiB DinD
+# limit, which kills the container with no captured error output -- exactly
+# the silent-death-mid-compile pattern seen in CI runs 5554/5564/5568/5571
+# (log always stops dead at "Compiling reqwest v0.12.28", job "fails" ~15min
+# later with zero further output: an OOM kill, not a real test failure).
+# line-tables-only keeps enough debuginfo for backtraces/panics to still be
+# useful while cutting the debug section size (and therefore linker peak
+# RSS) dramatically versus full debuginfo.
+[profile.test]
+debug = "line-tables-only"
+
 
 
