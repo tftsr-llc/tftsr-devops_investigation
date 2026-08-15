@@ -130,21 +130,32 @@ jobs:
           # CI's DinD runner container caps memory at 2GiB shared across every
           # job container on that pod (tftsr-infra ansible/roles/
           # svc_gitea_runner/defaults/main.yml, svc_gitea_runner_dind_resources).
-          # -j1 forces rustc to codegen one crate at a time instead of running
-          # NUM_CPUS parallel codegen units, trading build wall-clock time for
-          # a much lower peak RSS -- the actual lever against the OOM kill that
-          # was silently terminating this step (see profile.test in
-          # src-tauri/Cargo.toml for the other half of this fix, and CI runs
-          # 5554/5564/5568/5571 for the failure signature: log always stops
-          # dead at "Compiling reqwest v0.12.28", job "fails" ~15min later
-          # with zero further output).
+          # This step's signature in CI runs 5554/5564/5568/5571 -- log always
+          # stops dead at "Compiling reqwest v0.12.28", job "fails" ~15min
+          # later with zero further output -- is consistent with an OOM kill
+          # (not yet independently confirmed; no local toolchain/Docker was
+          # available to reproduce directly. See PR #225.)
+          #
+          # CARGO_BUILD_JOBS caps how many crates rustc codegens in parallel;
+          # CODEGEN_UNITS caps parallelism WITHIN a single crate's codegen,
+          # which matters more for this project's few but very large crates
+          # (tauri, webkit2gtk, sqlx, ...) than cross-crate parallelism does.
+          # CARGO_INCREMENTAL=0 disables incremental compilation's on-disk
+          # cache, which adds memory/disk overhead with zero benefit in a
+          # fresh CI container that never gets to reuse it.
           CARGO_BUILD_JOBS: "1"
-        run: cargo test --manifest-path src-tauri/Cargo.toml -j1 -- --test-threads=1
+          CARGO_PROFILE_TEST_CODEGEN_UNITS: "1"
+          CARGO_PROFILE_DEV_CODEGEN_UNITS: "1"
+          CARGO_INCREMENTAL: "0"
+        run: cargo test --manifest-path src-tauri/Cargo.toml -- --test-threads=1
 
       - name: Run shell module tests
         env:
           CARGO_BUILD_JOBS: "1"
-        run: 'cargo test --manifest-path src-tauri/Cargo.toml -j1 "shell::" -- --test-threads=1'
+          CARGO_PROFILE_TEST_CODEGEN_UNITS: "1"
+          CARGO_PROFILE_DEV_CODEGEN_UNITS: "1"
+          CARGO_INCREMENTAL: "0"
+        run: 'cargo test --manifest-path src-tauri/Cargo.toml "shell::" -- --test-threads=1'
 
   frontend-typecheck:
     runs-on: ubuntu-latest
