@@ -653,8 +653,24 @@ jobs:
           CARGO_BUILD_JOBS: "1"
           CARGO_INCREMENTAL: "0"
         run: |
+          # Background memory sampler: an OOM kill of the outer DinD
+          # container takes the whole runner down with it, so a post-build
+          # diagnostic step never fires in the failure case this is meant to
+          # prove (per pr-review.yml feedback on PR #226), and buffering
+          # samples to a file and only printing them at the end has the same
+          # flaw -- the final print never runs either. Printing each sample
+          # directly to stdout means it streams live into the captured job
+          # log as it happens, so the last sample before a kill is preserved
+          # even if the process/container dies immediately after.
+          ( while :; do
+              printf '[mem-sample %s] ' "$(date -u +%H:%M:%S)"
+              cat /sys/fs/cgroup/memory.current 2>/dev/null || echo "not readable in this cgroup mode"
+              sleep 15
+            done ) &
+          SAMPLER_PID=$!
           npm ci --legacy-peer-deps
           CI=true npx tauri build --target aarch64-unknown-linux-gnu --bundles deb,rpm
+          kill "$SAMPLER_PID" 2>/dev/null || true
       - name: Report memory usage after build
         if: always()
         run: |
@@ -667,6 +683,10 @@ jobs:
           echo "svc_gitea_runner_dind_resources) identified as the suspected"
           echo "constraint -- a large/max reading here does not by itself"
           echo "refute that diagnosis."
+      # Upload artifacts has no `if:` of its own and is intentionally still
+      # skipped whenever Build fails (act_runner's default step gating) --
+      # if: always() on the diagnostic step above does not change that; no
+      # partial/missing release assets get uploaded on a failed Build.
       - name: Upload artifacts
         env:
           RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
