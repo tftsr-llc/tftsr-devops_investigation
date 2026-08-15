@@ -94,6 +94,7 @@ jobs:
 
   rust-tests:
     runs-on: linux-amd64
+    timeout-minutes: 90
     container:
       image: harbor.tftsr.com/tftsr/tftsr-linux-amd64:rust1.89-node22
     steps:
@@ -125,9 +126,39 @@ jobs:
           # TODO: Revert to upstream crates.io version once PR merges
           git clone --depth=1 --branch=fix/rdp6-bitmap-stride-mismatch https://github.com/armconsol/IronRDP.git /tmp/ironrdp-patch
           echo "IronRDP patch cloned from armconsol/IronRDP fix branch"
-      - run: cargo test --manifest-path src-tauri/Cargo.toml -- --test-threads=1
+      - name: Run rust tests
+        env:
+          # CI's DinD runner container caps memory at 2GiB shared across every
+          # job container on that pod (tftsr-infra ansible/roles/
+          # svc_gitea_runner/defaults/main.yml, svc_gitea_runner_dind_resources).
+          # This step's signature in CI runs 5554/5564/5568/5571 -- log always
+          # stops dead at "Compiling reqwest v0.12.28", job "fails" ~15min
+          # later with zero further output -- is consistent with an OOM kill
+          # (not yet independently confirmed; no local toolchain/Docker was
+          # available to reproduce directly. See PR #225.)
+          #
+          # Changing one variable at a time so a pass/fail is actually
+          # attributable: CARGO_BUILD_JOBS=1 caps cross-crate parallelism,
+          # and CARGO_INCREMENTAL=0 drops incremental's on-disk cache
+          # overhead (no benefit in a fresh CI container that never reuses
+          # it). Deliberately NOT setting *_CODEGEN_UNITS=1 here: with
+          # CARGO_BUILD_JOBS already serializing crate-level compilation,
+          # forcing a single codegen unit per crate would hold one very
+          # large LLVM module in memory per rustc invocation instead of many
+          # smaller ones processed sequentially -- plausibly RAISING peak
+          # RSS on exactly the large crates (tauri, webkit2gtk, sqlx, ...)
+          # this is meant to help, per pr-review.yml's feedback on this PR.
+          # timeout-minutes: 90 on this job (see above) makes a slow-but-
+          # eventually-successful build distinguishable in the next run's
+          # logs from another silent OOM kill.
+          CARGO_BUILD_JOBS: "1"
+          CARGO_INCREMENTAL: "0"
+        run: cargo test --manifest-path src-tauri/Cargo.toml -- --test-threads=1
 
       - name: Run shell module tests
+        env:
+          CARGO_BUILD_JOBS: "1"
+          CARGO_INCREMENTAL: "0"
         run: 'cargo test --manifest-path src-tauri/Cargo.toml "shell::" -- --test-threads=1'
 
   frontend-typecheck:

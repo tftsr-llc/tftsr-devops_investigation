@@ -159,5 +159,36 @@ keyring = { version = "3.0", features = ["sync-secret-service"] }
 opt-level = "s"
 strip = true
 
+# CI's Docker-in-Docker runner container has a hard 2GiB memory limit shared
+# across every job container running on that pod (see tftsr-infra
+# ansible/roles/svc_gitea_runner/defaults/main.yml, svc_gitea_runner_dind_resources).
+# `cargo test` builds and links SEVEN separate test binaries (unit tests +
+# shell::tests + 5 files under tests/kube/ + tests/rdp_live.rs +
+# tests/openssl_vendored_test.rs) against this crate's very large dependency
+# tree (tauri, webkit2gtk, sqlx w/ postgres+mysql, mongodb, redis, ironrdp,
+# keyring, ...), each one statically linking the whole graph.
+#
+# CI runs 5554/5564/5568/5571 all showed the rust-tests step's log stopping
+# dead mid-compile ("Compiling reqwest v0.12.28") and the step failing 15-17
+# minutes later with zero further output -- a signature CONSISTENT WITH an
+# OOM kill (no clean error is ever logged when a container is killed), but
+# not yet independently confirmed as one (no local Rust toolchain/Docker was
+# available to reproduce it directly). Tracking: PR #225.
+#
+# [profile.test] only covers this crate's OWN test-target code, not the
+# dependency tree where the actual bulk of debuginfo (and therefore peak
+# linker RSS) lives -- dependencies build under the `dev` profile regardless
+# of [profile.test]. Constraining dependency debuginfo via
+# [profile.dev.package."*"] is the half that could plausibly move the needle;
+# [profile.test] alone would not.
+[profile.test]
+debug = "line-tables-only"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 
 
