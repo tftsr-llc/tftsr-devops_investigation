@@ -708,6 +708,18 @@ jobs:
           chmod +x /usr/local/bin/mc
       - name: Configure mc alias
         run: mc alias set kohaku https://ai-hub-files.tftsr.com "$MINIO_ACCESS_KEY" "$MINIO_SECRET_KEY"
+      - name: Ensure python3 is available
+        run: |
+          set -eu
+          # .docker/Dockerfile.linux-amd64 is a Rust+Node builder image and has
+          # never needed python3 before now — don't assume it's there just
+          # because curl/jq/git are. Self-heal instead of hard-failing so this
+          # job survives even if the pre-baked image lags behind this workflow.
+          command -v python3 >/dev/null 2>&1 || {
+            echo "python3 not found in image — installing..."
+            apt-get update -qq && apt-get install -y -qq --no-install-recommends python3
+          }
+          python3 --version
       - name: Mirror release assets to MinIO and regenerate the beta manifest
         run: |
           set -eu
@@ -725,7 +737,23 @@ jobs:
             echo "ERROR: Failed to get release ID for $TAG"
             exit 1
           fi
-          RELEASE_JSON=$(curl -sf "$API/releases/$RELEASE_ID" -H "Authorization: token $RELEASE_TOKEN")
+
+          # Fetch release JSON and re-emit it through Python's JSON encoder so any
+          # raw control characters (U+0000-U+001F) in the body are properly escaped
+          # before jq ever sees the payload — jq's parser rejects them outright
+          # ("Invalid string: control characters ... must be escaped"), so a strict
+          # parse-then-redump (not a manual replace(), which can't reliably target
+          # bytes that shell quoting has already mangled) is what actually fixes it.
+          RELEASE_JSON=$(curl -sf "$API/releases/$RELEASE_ID" -H "Authorization: token $RELEASE_TOKEN" \
+            | python3 -c 'import sys, json; print(json.dumps(json.loads(sys.stdin.read(), strict=False)))')
+
+          # Verify we got valid JSON with assets
+          ASSET_COUNT=$(echo "$RELEASE_JSON" | jq -r '.assets | length // 0')
+          if [ "$ASSET_COUNT" -eq 0 ]; then
+            echo "ERROR: Release $TAG has no assets to publish."
+            exit 1
+          fi
+          echo "Found $ASSET_COUNT asset(s) to publish"
 
           mkdir -p /tmp/release-assets
           echo "$RELEASE_JSON" | jq -r '.assets[] | "\(.id) \(.name)"' | while read -r id name; do
@@ -734,10 +762,14 @@ jobs:
               "$API/releases/$RELEASE_ID/assets/$id" -o "/tmp/release-assets/$name"
           done
 
-          if [ -z "$(ls -A /tmp/release-assets 2>/dev/null)" ]; then
-            echo "ERROR: No release assets were downloaded — nothing to publish."
+          # Verify every asset was downloaded, not just "at least one" — a partial
+          # mirror must not get published as if it were complete.
+          DOWNLOADED_COUNT=$(find /tmp/release-assets -maxdepth 1 -type f -printf '.' | wc -c)
+          if [ "$DOWNLOADED_COUNT" -ne "$ASSET_COUNT" ]; then
+            echo "ERROR: expected $ASSET_COUNT assets, downloaded $DOWNLOADED_COUNT — nothing to publish."
             exit 1
           fi
+          echo "Successfully downloaded $DOWNLOADED_COUNT asset(s)"
 
           echo "Uploading assets to kohaku/trcaa-releases/beta/$VERSION/..."
           mc cp /tmp/release-assets/* "kohaku/trcaa-releases/beta/$VERSION/"
