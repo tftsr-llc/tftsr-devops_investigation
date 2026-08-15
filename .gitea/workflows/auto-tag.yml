@@ -733,6 +733,7 @@ jobs:
   build-linux-arm64:
     needs: autotag
     runs-on: linux-amd64
+    timeout-minutes: 90
     container:
       image: harbor.tftsr.com/tftsr/tftsr-linux-arm64:rust1.89-node22
     env:
@@ -774,6 +775,12 @@ jobs:
           # TODO: Revert to upstream crates.io version once PR merges
           git clone --depth=1 --branch=fix/rdp6-bitmap-stride-mismatch https://github.com/armconsol/IronRDP.git /tmp/ironrdp-patch
           echo "IronRDP patch cloned from armconsol/IronRDP fix branch"
+      - name: Report memory limits before build
+        run: |
+          echo "--- cgroup memory limit (bytes) ---"
+          cat /sys/fs/cgroup/memory.max 2>/dev/null || cat /sys/fs/cgroup/memory/memory.limit_in_bytes 2>/dev/null || echo "not readable in this cgroup mode"
+          echo "--- free -m ---"
+          free -m || true
       - name: Build
         env:
           CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
@@ -794,8 +801,17 @@ jobs:
           # identical signature on a beta push: log stops dead mid-compile,
           # Build step "fails" ~26 minutes later with zero further output.
           # aarch64 cross-compilation is more memory-hungry than a native
-          # x86_64 build; CARGO_BUILD_JOBS=1 serializes compilation to lower
-          # peak RSS, the same mitigation that fixed rust-tests' OOM in #225.
+          # x86_64 build. This diagnosis is inferred from absence of output,
+          # not yet confirmed with real cgroup data (see "Report memory
+          # limits before build" step above, added per pr-review.yml
+          # feedback on PR #226) -- if this run still fails silently, the
+          # next lever is CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
+          # (CARGO_BUILD_JOBS alone only caps crate-level parallelism, not
+          # rustc's internal codegen or the final aarch64-linux-gnu-gcc link).
+          # CARGO_INCREMENTAL=0 is close to a no-op here since Tauri release
+          # builds already default incremental=false -- kept only as a guard
+          # against a future profile.release.incremental=true, not counted
+          # as part of the memory reduction.
           CARGO_BUILD_JOBS: "1"
           CARGO_INCREMENTAL: "0"
         run: |
