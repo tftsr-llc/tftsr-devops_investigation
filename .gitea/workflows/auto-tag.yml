@@ -733,7 +733,7 @@ jobs:
   build-linux-arm64:
     needs: autotag
     runs-on: linux-amd64
-    timeout-minutes: 90
+    timeout-minutes: 180
     container:
       image: harbor.tftsr.com/tftsr/tftsr-linux-arm64:rust1.89-node22
     env:
@@ -817,6 +817,18 @@ jobs:
         run: |
           npm ci --legacy-peer-deps
           CI=true npx tauri build --target aarch64-unknown-linux-gnu --bundles deb,rpm
+      - name: Report memory usage after build
+        if: always()
+        run: |
+          echo "--- cgroup peak memory usage (bytes) ---"
+          cat /sys/fs/cgroup/memory.peak 2>/dev/null || echo "not readable in this cgroup mode"
+          echo "--- cgroup memory events (oom_kill counter) ---"
+          cat /sys/fs/cgroup/memory.events 2>/dev/null || echo "not readable in this cgroup mode"
+          echo "NOTE: this is the job container's own cgroup, which may not"
+          echo "reflect the outer DinD container's 2GiB cap (tftsr-infra"
+          echo "svc_gitea_runner_dind_resources) identified as the suspected"
+          echo "constraint -- a large/max reading here does not by itself"
+          echo "refute that diagnosis."
       - name: Upload artifacts
         env:
           RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
