@@ -622,6 +622,21 @@ jobs:
           OPENSSL_NO_VENDOR: "0"
           OPENSSL_STATIC: "1"
           APPIMAGE_EXTRACT_AND_RUN: "1"
+          # CI's DinD runner container caps memory at 2GiB shared across every
+          # job container on that pod (tftsr-infra ansible/roles/
+          # svc_gitea_runner/defaults/main.yml, svc_gitea_runner_dind_resources
+          # -- see PR #225 for the full writeup of this constraint, first
+          # found via rust-tests' OOM signature). This job showed the exact
+          # same signature: log stops dead at "Compiling rusqlite v0.31.0",
+          # Build step "fails" ~26 minutes later with zero further output.
+          # aarch64 cross-compilation is more memory-hungry than a native
+          # x86_64 build (cross-toolchain + emulated linking), which is
+          # consistent with build-linux-amd64 succeeding unmodified on the
+          # same runner pool while this job fails. CARGO_BUILD_JOBS=1
+          # serializes cross-crate compilation to lower peak RSS, the same
+          # mitigation that fixed rust-tests' OOM in PR #225.
+          CARGO_BUILD_JOBS: "1"
+          CARGO_INCREMENTAL: "0"
         run: |
           npm ci --legacy-peer-deps
           CI=true npx tauri build --target aarch64-unknown-linux-gnu --bundles deb,rpm
