@@ -94,6 +94,7 @@ jobs:
 
   rust-tests:
     runs-on: linux-amd64
+    timeout-minutes: 90
     container:
       image: harbor.tftsr.com/tftsr/tftsr-linux-amd64:rust1.89-node22
     steps:
@@ -136,24 +137,27 @@ jobs:
           # (not yet independently confirmed; no local toolchain/Docker was
           # available to reproduce directly. See PR #225.)
           #
-          # CARGO_BUILD_JOBS caps how many crates rustc codegens in parallel;
-          # CODEGEN_UNITS caps parallelism WITHIN a single crate's codegen,
-          # which matters more for this project's few but very large crates
-          # (tauri, webkit2gtk, sqlx, ...) than cross-crate parallelism does.
-          # CARGO_INCREMENTAL=0 disables incremental compilation's on-disk
-          # cache, which adds memory/disk overhead with zero benefit in a
-          # fresh CI container that never gets to reuse it.
+          # Changing one variable at a time so a pass/fail is actually
+          # attributable: CARGO_BUILD_JOBS=1 caps cross-crate parallelism,
+          # and CARGO_INCREMENTAL=0 drops incremental's on-disk cache
+          # overhead (no benefit in a fresh CI container that never reuses
+          # it). Deliberately NOT setting *_CODEGEN_UNITS=1 here: with
+          # CARGO_BUILD_JOBS already serializing crate-level compilation,
+          # forcing a single codegen unit per crate would hold one very
+          # large LLVM module in memory per rustc invocation instead of many
+          # smaller ones processed sequentially -- plausibly RAISING peak
+          # RSS on exactly the large crates (tauri, webkit2gtk, sqlx, ...)
+          # this is meant to help, per pr-review.yml's feedback on this PR.
+          # timeout-minutes: 90 on this job (see above) makes a slow-but-
+          # eventually-successful build distinguishable in the next run's
+          # logs from another silent OOM kill.
           CARGO_BUILD_JOBS: "1"
-          CARGO_PROFILE_TEST_CODEGEN_UNITS: "1"
-          CARGO_PROFILE_DEV_CODEGEN_UNITS: "1"
           CARGO_INCREMENTAL: "0"
         run: cargo test --manifest-path src-tauri/Cargo.toml -- --test-threads=1
 
       - name: Run shell module tests
         env:
           CARGO_BUILD_JOBS: "1"
-          CARGO_PROFILE_TEST_CODEGEN_UNITS: "1"
-          CARGO_PROFILE_DEV_CODEGEN_UNITS: "1"
           CARGO_INCREMENTAL: "0"
         run: 'cargo test --manifest-path src-tauri/Cargo.toml "shell::" -- --test-threads=1'
 
