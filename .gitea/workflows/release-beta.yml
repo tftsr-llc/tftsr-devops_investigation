@@ -662,25 +662,35 @@ jobs:
           # directly to stdout means it streams live into the captured job
           # log as it happens, so the last sample before a kill is preserved
           # even if the process/container dies immediately after.
+          #
+          # `set -m` MUST run before the sampler is backgrounded, not after
+          # -- job control has to be on at the moment `( ... ) &` launches
+          # for the subshell to become its own process-group leader;
+          # enabling it afterwards (a bug caught by pr-review.yml round 4)
+          # leaves `-$SAMPLER_PID` pointing at a nonexistent group, so
+          # `kill -- -$SAMPLER_PID` silently no-ops via `|| true` and the
+          # sampler survives untouched. `set +m` immediately after
+          # capturing SAMPLER_PID turns job control back off (its default
+          # state in a non-interactive script) without affecting the group
+          # already assigned to the sampler. set -e also means npm/cargo
+          # failing exits before a plain `kill` at the end of the step
+          # ever runs, leaving the sampler (and its sleep/cat children)
+          # orphaned holding the step's stdout pipe open -- so the EXIT
+          # trap below runs on every path (success, failure, signal) and
+          # tries the process-group kill first, falling back to a plain
+          # PID kill so the subshell dies even if group-kill semantics are
+          # unavailable in this container. Verified locally: a script with
+          # this exact pattern, guarded command failing via `false`, left
+          # no orphaned sampler process behind after the script exited.
+          set -m
           ( while :; do
               printf '[mem-sample %s] ' "$(date -u +%H:%M:%S)"
               cat /sys/fs/cgroup/memory.current 2>/dev/null || echo "not readable in this cgroup mode"
               sleep 15
             done ) &
           SAMPLER_PID=$!
-          # set -e means npm/cargo failing exits before the plain `kill`
-          # below ever runs, leaving the sampler (and its sleep/cat
-          # children) orphaned holding the step's stdout pipe open --
-          # turning a fast genuine build failure into a stall up to the
-          # 180-minute timeout, undermining the whole point of this
-          # diagnostic (per pr-review.yml WARNING on PR #226, round 3). An
-          # EXIT trap runs on every path (success, failure, or signal), and
-          # `kill -- -$SAMPLER_PID` targets the sampler's whole process
-          # group (set -m below makes the backgrounded subshell its own
-          # group) so the sleep/cat descendants are killed too, not just
-          # the outer subshell.
-          set -m
-          trap 'kill -- -$SAMPLER_PID 2>/dev/null || true' EXIT
+          set +m
+          trap 'kill -- -"$SAMPLER_PID" 2>/dev/null || kill "$SAMPLER_PID" 2>/dev/null || true' EXIT
           npm ci --legacy-peer-deps
           CI=true npx tauri build --target aarch64-unknown-linux-gnu --bundles deb,rpm
       - name: Report memory usage after build
