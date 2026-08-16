@@ -997,14 +997,15 @@ jobs:
           RELEASE_JSON=$(curl -sf "$API/releases/tags/$TAG" -H "Authorization: token $RELEASE_TOKEN" \
             | python3 -c 'import sys, json; print(json.dumps(json.loads(sys.stdin.read(), strict=False)))')
 
-          RELEASE_ID=$(echo "$RELEASE_JSON" | jq -r '.id')
+          # See release-beta.yml publish-downloads for why printf, not echo (dash's echo re-interprets \\n escapes and undoes json.dumps() sanitization above).
+          RELEASE_ID=$(printf '%s\n' "$RELEASE_JSON" | jq -r '.id')
           if [ -z "$RELEASE_ID" ] || [ "$RELEASE_ID" = "null" ]; then
             echo "ERROR: Failed to get release ID for $TAG"
             exit 1
           fi
 
           # Verify we got valid JSON with assets
-          ASSET_COUNT=$(echo "$RELEASE_JSON" | jq -r '.assets | length // 0')
+          ASSET_COUNT=$(printf '%s\n' "$RELEASE_JSON" | jq -r '.assets | length // 0')
           if [ "$ASSET_COUNT" -eq 0 ]; then
             echo "ERROR: Release $TAG has no assets to publish."
             exit 1
@@ -1012,7 +1013,7 @@ jobs:
           echo "Found $ASSET_COUNT asset(s) to publish"
 
           mkdir -p /tmp/release-assets
-          echo "$RELEASE_JSON" | jq -r '.assets[] | "\(.id) \(.name)"' | while read -r id name; do
+          printf '%s\n' "$RELEASE_JSON" | jq -r '.assets[] | "\(.id) \(.name)"' | while read -r id name; do
             echo "Downloading $name from the Gitea release..."
             curl -sfL -H "Authorization: token $RELEASE_TOKEN" \
               "$API/releases/$RELEASE_ID/assets/$id" -o "/tmp/release-assets/$name"
@@ -1033,7 +1034,7 @@ jobs:
           # Manifest shape deliberately matches what trcaa-website's releases.ts
           # already parses (tag_name + assets[].name/.browser_download_url) —
           # only the URL host changes, from Gitea to this public bucket.
-          echo "$RELEASE_JSON" | jq \
+          printf '%s\n' "$RELEASE_JSON" | jq \
             --arg base "https://trcaa.tftsr.com/downloads/stable/$VERSION" \
             '{tag_name, body, assets: [.assets[] | {name, browser_download_url: ($base + "/" + .name)}]}' \
             > /tmp/latest.json
