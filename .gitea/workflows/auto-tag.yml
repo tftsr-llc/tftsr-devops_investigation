@@ -997,25 +997,7 @@ jobs:
           RELEASE_JSON=$(curl -sf "$API/releases/tags/$TAG" -H "Authorization: token $RELEASE_TOKEN" \
             | python3 -c 'import sys, json; print(json.dumps(json.loads(sys.stdin.read(), strict=False)))')
 
-          # Root cause of the 'jq: parse error: Invalid string: control
-          # characters ... must be escaped at line 13, column 1' failures
-          # that kept recurring even after the above sanitization (PR
-          # #222/#223/#224): this job's steps run via `sh -e script.sh`,
-          # and the rust:1.89-slim base image's /bin/sh is dash, whose
-          # `echo` builtin -- unlike bash's -- interprets backslash escape
-          # sequences (\n, \t, ...) by default (XSI-conformant echo).
-          # json.dumps() above deliberately escapes newlines in the release
-          # body as literal two-character `\n` sequences so jq's parser
-          # sees valid single-line JSON; `echo "$RELEASE_JSON" | jq` then
-          # silently re-interpreted those `\n` sequences back into real
-          # newline bytes before jq ever saw them, undoing the fix and
-          # reproducing the exact same corruption jq was complaining
-          # about. `printf '%s\n'` never interprets its argument as a
-          # format string itself, so it passes RELEASE_JSON through
-          # byte-for-byte. Reproduced locally with dash (not the
-          # interactive login shell, which is bash) against this exact
-          # release payload: `echo` breaks it at the identical
-          # line/column the CI log reported; `printf '%s\n'` does not.
+          # See release-beta.yml publish-downloads for why printf, not echo (dash's echo re-interprets \\n escapes and undoes json.dumps() sanitization above).
           RELEASE_ID=$(printf '%s\n' "$RELEASE_JSON" | jq -r '.id')
           if [ -z "$RELEASE_ID" ] || [ "$RELEASE_ID" = "null" ]; then
             echo "ERROR: Failed to get release ID for $TAG"
