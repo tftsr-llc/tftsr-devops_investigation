@@ -830,9 +830,21 @@ jobs:
               sleep 15
             done ) &
           SAMPLER_PID=$!
+          # set -e means npm/cargo failing exits before the plain `kill`
+          # below ever runs, leaving the sampler (and its sleep/cat
+          # children) orphaned holding the step's stdout pipe open --
+          # turning a fast genuine build failure into a stall up to the
+          # 180-minute timeout, undermining the whole point of this
+          # diagnostic (per pr-review.yml WARNING on PR #226, round 3). An
+          # EXIT trap runs on every path (success, failure, or signal), and
+          # `kill -- -$SAMPLER_PID` targets the sampler's whole process
+          # group (set -m below makes the backgrounded subshell its own
+          # group) so the sleep/cat descendants are killed too, not just
+          # the outer subshell.
+          set -m
+          trap 'kill -- -$SAMPLER_PID 2>/dev/null || true' EXIT
           npm ci --legacy-peer-deps
           CI=true npx tauri build --target aarch64-unknown-linux-gnu --bundles deb,rpm
-          kill "$SAMPLER_PID" 2>/dev/null || true
       - name: Report memory usage after build
         if: always()
         run: |
