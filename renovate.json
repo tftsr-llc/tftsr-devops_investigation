@@ -1,3 +1,54 @@
 {
-  "$schema": "https://docs.renovatebot.com/renovate-schema.json"
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended"
+  ],
+  "timezone": "America/Chicago",
+  "schedule": ["before 6am on monday"],
+  "prConcurrentLimit": 5,
+  "prHourlyLimit": 2,
+  "branchConcurrentLimit": 10,
+  "baseBranches": ["beta"],
+  "labels": ["dependencies"],
+  "packageRules": [
+    {
+      "description": "Group all Rust/Cargo deps into one weekly PR",
+      "matchManagers": ["cargo"],
+      "groupName": "cargo dependencies"
+    },
+    {
+      "description": "Group all npm/JS deps into one weekly PR",
+      "matchManagers": ["npm"],
+      "groupName": "npm dependencies"
+    },
+    {
+      "description": "Group all Dockerfile base image bumps into one weekly PR",
+      "matchManagers": ["dockerfile", "docker-compose"],
+      "groupName": "docker images"
+    },
+    {
+      "description": "Group all Gitea Actions version bumps into one weekly PR",
+      "matchManagers": ["github-actions"],
+      "groupName": "gitea actions"
+    },
+    {
+      "description": "IronRDP fork digest pins move often (upstream patch branch) - group separately so they don't get lost in the general cargo group",
+      "matchPackageNames": ["/^ironrdp/"],
+      "groupName": "ironrdp fork digest",
+      "schedule": ["before 6am on monday"]
+    },
+    {
+      "description": "Security/vulnerability fixes bypass the weekly schedule and PR limits - these should land immediately",
+      "matchPackagePatterns": ["*"],
+      "vulnerabilityAlerts": {
+        "schedule": ["at any time"],
+        "prConcurrentLimit": 0,
+        "labels": ["dependencies", "security"]
+      }
+    }
+  ],
+  "vulnerabilityAlerts": {
+    "schedule": ["at any time"],
+    "labels": ["dependencies", "security"]
+  }
 }
