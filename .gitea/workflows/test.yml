@@ -252,7 +252,7 @@ jobs:
   validate-ci-images:
     runs-on: ubuntu-latest
     container:
-      image: alpine:3.21
+      image: alpine:3.24
     steps:
       - name: Install git
         run: apk add --no-cache git
