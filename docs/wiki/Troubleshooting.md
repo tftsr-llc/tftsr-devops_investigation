@@ -26,16 +26,18 @@ Default level is normal (`info`). Debug logging should be enabled only while act
 
 **Check:**
 1. Verify the workflow file exists in `.gitea/workflows/` on the pushed branch
-2. Check the Actions tab at `http://172.0.0.29:3000/sarman/tftsr-devops_investigation/actions`
-3. Confirm the act_runner is online: `docker logs gitea_act_runner_amd64 --since 5m`
+2. Check the Actions tab at `https://gogs.tftsr.com/sarman/tftsr-devops_investigation/actions`
+3. Confirm the in-cluster act_runner is online: `kubectl -n gitea get pods -l app.kubernetes.io/name=gitea-runner` (act_runner + DinD now run as a k8s Deployment via `svc_gitea_runner` in `tftsr-infra`, not a standalone Docker container — the old `docker logs gitea_act_runner_amd64` on `172.0.0.29` no longer applies)
 
 ---
 
-### Job Container Can't Reach Gitea (`172.0.0.29:3000` blocked)
+### Job Container Can't Reach Gitea
 
-**Cause:** act_runner creates an isolated Docker network per job (when `container:` is specified). Traffic from the job container to `172.0.0.29:3000` is blocked by the host firewall.
+**Cause (legacy, pre-k3s):** act_runner used to create an isolated Docker network per job (when `container:` is specified), and traffic from the job container to Gitea's old address (`172.0.0.29:3000`, now decommissioned) was blocked by the host firewall.
 
-**Fix:** Ensure `container.network: host` is set in the act_runner config AND that `CONFIG_FILE=/data/config.yaml` is in the container's environment:
+**Current (k3s):** Gitea, the act_runner, and its DinD sidecar all run as pods in the same `gitea` namespace (`svc_gitea_runner` in `tftsr-infra`), reaching Gitea via the in-cluster service `gitea.gitea.svc:3000` — no host-network workaround is needed. `addon_network_policies` explicitly allows `gitea-runner -> gitea` and `gitea-runner -> internet` egress. If a job still can't reach Gitea, check those NetworkPolicies first, not the legacy host-firewall fix below.
+
+**Legacy fix (Docker-host era, kept for historical reference only):** Ensure `container.network: host` is set in the act_runner config AND that `CONFIG_FILE=/data/config.yaml` is in the container's environment:
 
 ```yaml
 # /docker_mounts/gitea/runner/amd64/config.yaml
@@ -56,13 +58,13 @@ runner:
   capacity: 1
 ```
 
-Restart runner: `docker restart gitea_act_runner_amd64`
+Restart runner (legacy Docker host only): `docker restart gitea_act_runner_amd64`. On the current k3s setup, restart via `kubectl -n gitea rollout restart deployment/gitea-runner` instead.
 
 ---
 
-### `Unable to locate package git` in Rust Job
+### `Unable to locate package git` in Rust Job (legacy)
 
-**Cause:** `rust:1.88-slim` has an empty apt package cache.
+**Cause:** `rust:1.88-slim` has an empty apt package cache. Current CI uses the pre-baked `harbor.tftsr.com/tftsr/tftsr-linux-amd64:rust1.89-node22` image instead, which already includes git — this note is kept for historical reference.
 
 **Fix:** Always run `apt-get update` before `apt-get install`:
 ```yaml
@@ -70,7 +72,7 @@ Restart runner: `docker restart gitea_act_runner_amd64`
   run: |
     apt-get update -qq && apt-get install -y -qq git
     git init
-    git remote add origin http://172.0.0.29:3000/sarman/tftsr-devops_investigation.git
+    git remote add origin https://gogs.tftsr.com/sarman/tftsr-devops_investigation.git
     git fetch --depth=1 origin $GITHUB_SHA
     git checkout FETCH_HEAD
 ```
@@ -409,22 +411,24 @@ certificate's own domain (first SAN, falling back to its subject) instead of ign
 ### API Token Authentication
 
 ```bash
-curl -H "Authorization: token <token_value>" http://172.0.0.29:3000/api/v1/user
+curl -H "Authorization: token ***" https://gogs.tftsr.com/api/v1/user
 ```
 
 Create tokens in Gitea Settings > Applications > Access Tokens, or via admin CLI:
 ```bash
-docker exec -u git gitea_app gitea admin user generate-access-token \
+kubectl -n gitea exec -it deploy/gitea -- gitea admin user generate-access-token \
   --username sarman --token-name mytoken --raw --scopes 'read:user,write:repository'
 ```
 
 ### PostgreSQL Access
 
+Gitea's database lives on the shared `pg-core` CloudNativePG cluster (not a dedicated container):
+
 ```bash
-docker exec gogs_postgres_db psql -U gogs -d gogsdb -c "SELECT id, lower_name, is_private FROM repository;"
+kubectl -n pg-core exec -it pg-core-1 -- psql -U gogs -d gogsdb -c "SELECT id, lower_name, is_private FROM repository;"
 ```
 
-Database is named `gogsdb`. The PostgreSQL instance uses SCRAM-SHA-256 auth (MD5 also configured for the `gogs` user for compatibility with older clients).
+Database is named `gogsdb`, owned by role `gogs`, reachable in-cluster via the `pg-core-rw.pg-core.svc` service. The PostgreSQL instance uses SCRAM-SHA-256 auth (MD5 also configured for the `gogs` user for compatibility with older clients).
 
 ---
 

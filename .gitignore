@@ -36,3 +36,4 @@ plans/
 
 # Off-host archives (may contain unseal keys / secret material — never commit)
 .local-archive/
+.cargo-container-home/

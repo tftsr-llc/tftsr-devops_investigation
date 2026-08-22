@@ -1222,7 +1222,7 @@ graph LR
 ```mermaid
 graph TB
     subgraph "Source Control"
-        GOGS[Gogs / Gitea\ngogs.trcaa.com\nSarman Repository]
+        GOGS[Gogs / Gitea\ngogs.tftsr.com\nSarman Repository]
     end
 
     subgraph "CI/CD Triggers"
@@ -1248,7 +1248,7 @@ graph TB
 
     subgraph "Artifact Storage"
         RELEASE[Gitea Release\nv0.x.x tags\nAll platform assets]
-        REGISTRY[Gitea Container Registry\n172.0.0.29:3000\nCI Docker images]
+        REGISTRY[Harbor Container Registry\nharbor.tftsr.com/tftsr\nCI Docker images]
     end
 
     GOGS --> PR_TRIGGER

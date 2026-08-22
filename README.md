@@ -8,7 +8,7 @@ Built with **Tauri 2** (Rust + WebView), **React 18**, **TypeScript**, and **SQL
 
 **Current release line:** v4.0.x
 
-**CI status:** ![CI](http://172.0.0.29:3000/sarman/tftsr-devops_investigation/actions/workflows/test.yml/badge.svg) — all checks green (rustfmt · clippy · 64 Rust tests · tsc · vitest)
+**CI status:** ![CI](https://gogs.tftsr.com/sarman/tftsr-devops_investigation/actions/workflows/test.yml/badge.svg) — all checks green (rustfmt · clippy · cargo test · tsc · vitest — see CI output for current test counts)
 
 ---
 
@@ -275,7 +275,7 @@ npm run test:coverage
 # TypeScript type check
 npx tsc --noEmit
 
-# Rust checks — 64/64 tests passing
+# Rust checks — see CI output for current pass/total counts
 cargo check --manifest-path src-tauri/Cargo.toml
 cargo test --manifest-path src-tauri/Cargo.toml
 
@@ -291,7 +291,7 @@ The project uses **Gitea Actions** (act_runner v0.3.1) connected to the Gitea in
 
 | Workflow | Trigger | Jobs |
 |---|---|---|
-| `.gitea/workflows/test.yml` | Every push / PR | rustfmt · clippy · cargo test (64) · tsc · vitest (13) |
+| `.gitea/workflows/test.yml` | Every push / PR | rustfmt · clippy · cargo test · tsc · vitest (see CI output for current test counts) |
 | `.gitea/workflows/auto-tag.yml` | Push to `master` | Auto-tag, then build linux/amd64 + windows/amd64 + linux/arm64 + macOS and upload assets |
 
 **Runners:**
@@ -332,7 +332,7 @@ All data is stored locally in a SQLCipher-encrypted database at:
 | macOS | `~/Library/Application Support/tftsr/tftsr.db` |
 | Windows | `%APPDATA%\tftsr\tftsr.db` |
 
-Override with the `TRCAA_DATA_DIR` (or legacy `TRCAA_DATA_DIR`) environment variable.
+Override with the `TRCAA_DATA_DIR` (or legacy `TFTSR_DATA_DIR`) environment variable.
 
 ---
 
@@ -340,9 +340,9 @@ Override with the `TRCAA_DATA_DIR` (or legacy `TRCAA_DATA_DIR`) environment vari
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `TRCAA_DATA_DIR` (or legacy `TRCAA_DATA_DIR`) | Platform data dir | Override database location |
-| `TRCAA_DB_KEY` (or legacy `TRCAA_DB_KEY`) | _(none)_ | Database encryption key (required in release builds) |
-| `TRCAA_ENCRYPTION_KEY` (or legacy `TRCAA_ENCRYPTION_KEY`) | _(none)_ | Credential encryption key (required in release builds) |
+| `TRCAA_DATA_DIR` (or legacy `TFTSR_DATA_DIR`) | Platform data dir | Override database location |
+| `TRCAA_DB_KEY` (or legacy `TFTSR_DB_KEY`) | _(none)_ | Database encryption key (required in release builds) |
+| `TRCAA_ENCRYPTION_KEY` (or legacy `TFTSR_ENCRYPTION_KEY`) | _(none)_ | Credential encryption key (required in release builds) |
 | `RUST_LOG` | `info` | Tracing log level (`debug`, `info`, `warn`, `error`) |
 
 ---

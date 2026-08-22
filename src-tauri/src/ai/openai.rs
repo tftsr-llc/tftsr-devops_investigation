@@ -44,6 +44,79 @@ impl Provider for OpenAiProvider {
             self.chat_openai(messages, config, tools).await
         }
     }
+
+    /// Query the OpenAI-compatible `GET /models` discovery endpoint.
+    ///
+    /// Covers OpenAI and any Custom provider configured with the default
+    /// OpenAI-compatible `api_format` (LM Studio, vLLM, LiteLLM, enterprise
+    /// gateways, etc). Custom REST / GenAI formats have no standard discovery
+    /// endpoint, so this errors for those and the caller falls back to the
+    /// curated list / free text.
+    ///
+    /// NOTE: does NOT cover Azure OpenAI. Azure's model-listing endpoint has
+    /// a different shape (`GET {endpoint}/openai/models?api-version=<ver>`
+    /// with an `api-key` header, not `GET {api_url}/models` with a Bearer
+    /// token) and there is currently no config field for the required
+    /// `api-version` query parameter. Calling this against an Azure endpoint
+    /// will fail closed (401/404) and the UI falls back to free-text entry —
+    /// this is a known limitation, not a silent correctness bug, but real
+    /// Azure discovery support needs a follow-up with its own request path.
+    async fn list_models(&self, config: &ProviderConfig) -> anyhow::Result<Vec<String>> {
+        let api_format = config.api_format.as_deref().unwrap_or("openai");
+        if is_generic_genai_format(Some(api_format)) {
+            anyhow::bail!(
+                "Dynamic model discovery is not supported for the '{api_format}' API format"
+            );
+        }
+
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(15))
+            .build()?;
+
+        let api_url = config.api_url.trim_end_matches('/');
+        let url = format!("{api_url}/models");
+
+        let auth_header = config
+            .custom_auth_header
+            .as_deref()
+            .unwrap_or("Authorization");
+        let auth_prefix = config.custom_auth_prefix.as_deref().unwrap_or("Bearer ");
+        let auth_value = format!("{auth_prefix}{api_key}", api_key = config.api_key);
+
+        let resp = client
+            .get(&url)
+            .header(auth_header, auth_value)
+            .header("Content-Type", "application/json")
+            .send()
+            .await?;
+
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = resp
+                .text()
+                .await
+                .unwrap_or_else(|_| "unable to read response body".to_string());
+            anyhow::bail!("Failed to list models ({status}): {text}");
+        }
+
+        let json: serde_json::Value = resp.json().await?;
+        let models: Vec<String> = json["data"]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|m| m["id"].as_str().map(|s| s.to_string()))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        if models.is_empty() {
+            anyhow::bail!("Provider returned no models");
+        }
+
+        let mut sorted = models;
+        sorted.sort();
+        Ok(sorted)
+    }
 }
 
 impl OpenAiProvider {
@@ -542,6 +615,28 @@ impl OpenAiProvider {
 #[cfg(test)]
 mod tests {
     use super::{is_generic_genai_format, OpenAiProvider};
+    use crate::ai::provider::Provider;
+    use crate::state::ProviderConfig;
+
+    fn test_config(api_url: String, api_format: Option<&str>) -> ProviderConfig {
+        ProviderConfig {
+            name: "openai".to_string(),
+            provider_type: "openai".to_string(),
+            api_url,
+            api_key: "test-key".to_string(),
+            model: "gpt-4o".to_string(),
+            max_tokens: None,
+            temperature: None,
+            custom_endpoint_path: None,
+            custom_auth_header: None,
+            custom_auth_prefix: None,
+            api_format: api_format.map(|s| s.to_string()),
+            session_id: None,
+            user_id: None,
+            use_datastore_upload: None,
+            supports_tool_calling: None,
+        }
+    }
 
     #[test]
     fn generic_genai_format_is_recognized() {
@@ -644,5 +739,84 @@ mod tests {
         assert_eq!(calls[0].name, "kubectl_get");
         assert_eq!(calls[1].id, "call_2"); // Original preserved
         assert_eq!(calls[1].name, "kubectl_describe");
+    }
+
+    #[tokio::test]
+    async fn list_models_returns_sorted_ids_on_success() {
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("GET", "/models")
+            .match_header("authorization", "Bearer test-key")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"data":[{"id":"gpt-4o-mini"},{"id":"gpt-4o"},{"id":"gpt-4-turbo"}]}"#)
+            .create_async()
+            .await;
+
+        let config = test_config(server.url(), None);
+        let models = OpenAiProvider.list_models(&config).await.unwrap();
+
+        mock.assert_async().await;
+        assert_eq!(models, vec!["gpt-4-turbo", "gpt-4o", "gpt-4o-mini"]);
+    }
+
+    #[tokio::test]
+    async fn list_models_errors_on_http_failure() {
+        let mut server = mockito::Server::new_async().await;
+        let _mock = server
+            .mock("GET", "/models")
+            .with_status(500)
+            .with_body("server error")
+            .create_async()
+            .await;
+
+        let config = test_config(server.url(), None);
+        let result = OpenAiProvider.list_models(&config).await;
+
+        assert!(result.is_err());
+        assert!(result.unwrap_err().to_string().contains("500"));
+    }
+
+    #[tokio::test]
+    async fn list_models_errors_on_empty_model_list() {
+        let mut server = mockito::Server::new_async().await;
+        let _mock = server
+            .mock("GET", "/models")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"data":[]}"#)
+            .create_async()
+            .await;
+
+        let config = test_config(server.url(), None);
+        let result = OpenAiProvider.list_models(&config).await;
+
+        assert!(result.is_err());
+    }
+
+    #[tokio::test]
+    async fn list_models_rejects_custom_rest_format_without_network_call() {
+        // Custom REST / GenAI formats have no discovery endpoint; must fail
+        // fast with a clear message instead of hitting the network.
+        let config = test_config("http://127.0.0.1:1".to_string(), Some("custom_rest"));
+        let result = OpenAiProvider.list_models(&config).await;
+
+        assert!(result.is_err());
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("not supported for the 'custom_rest'"));
+    }
+
+    #[tokio::test]
+    async fn list_models_rejects_generic_genai_format_without_network_call() {
+        let config = test_config("http://127.0.0.1:1".to_string(), Some("generic-genai"));
+        let result = OpenAiProvider.list_models(&config).await;
+
+        assert!(result.is_err());
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("not supported for the 'generic-genai'"));
     }
 }
