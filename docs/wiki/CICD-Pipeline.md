@@ -52,8 +52,8 @@ is configured in the act_runner environment.
 
 ### Bumping the Rust toolchain version
 
-When upgrading the Rust version used in CI (e.g. 1.89 → 1.90), all of the following must
-be updated in a single PR and the images **must be built before** the PR is merged:
+When upgrading the Rust version used in CI (e.g. `<OLD>` → `<NEW>`), all of the following
+must be updated in a single PR and the images **must be built before** the PR is merged:
 
 1. `.docker/Dockerfile.linux-amd64` — `FROM rust:<VER>-slim`
 2. `.docker/Dockerfile.windows-cross` — `FROM rust:<VER>-slim`
@@ -61,6 +61,9 @@ be updated in a single PR and the images **must be built before** the PR is merg
 4. `.gitea/workflows/build-images.yml` — `docker build -t` and `docker push` tag lines
 5. `.gitea/workflows/release-beta.yml` — `container: image:` lines
 6. `.gitea/workflows/auto-tag.yml` — `container: image:` lines
+7. `.gitea/workflows/test.yml` — `container: image:` lines
+8. This page (`docs/wiki/CICD-Pipeline.md`) — the builder-image table, Test Pipeline, and
+   Release Pipeline sections
 
 **Before merging the PR:**
 - Manually dispatch `build-images.yml` on the `beta` branch via the Gitea Actions UI:
