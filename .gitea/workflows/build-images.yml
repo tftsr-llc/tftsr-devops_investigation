@@ -35,6 +35,20 @@ concurrency:
 
 env:
   REGISTRY: harbor.tftsr.com/tftsr
+  # Job containers don't inherit act-runner's DOCKER_HOST automatically;
+  # without it `docker` defaults to /var/run/docker.sock, which doesn't
+  # exist inside the job container. `localhost` doesn't work either --
+  # job containers are DinD's own children with their own network
+  # namespace, not sharing one with the dind container the way act-runner
+  # does. They reach DinD's daemon via its docker0 bridge gateway instead
+  # (verified live 2026-08-11 on master: `ip addr show docker0` on the
+  # dind container -- 172.17.0.1, Docker's standard default bridge; would
+  # need updating only if dind's bridge config is ever customized). This
+  # fix landed on master (e6ff04f72) but beta never got it, so beta's
+  # build-images.yml runs failed with "no such file or directory" on the
+  # docker socket -- backporting here since #234/#231 both need working
+  # image builds on beta before merge.
+  DOCKER_HOST: tcp://172.17.0.1:2375
 
 jobs:
   linux-amd64:
