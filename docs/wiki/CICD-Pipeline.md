@@ -34,9 +34,9 @@ Node.js, Rust toolchain, cross-compilers) so that CI jobs skip package installat
 
 | Image tag | Used by jobs | Contents |
 |-----------|-------------|----------|
-| `tftsr-linux-amd64:rust1.89-node22` | `rust-fmt-check`, `rust-clippy`, `rust-tests`, `build-linux-amd64` | Rust 1.89 + rustfmt + clippy + Tauri amd64 libs + Node.js 22 |
-| `tftsr-windows-cross:rust1.89-node22` | `build-windows-amd64` | Rust 1.89 + mingw-w64 + NSIS + Node.js 22 |
-| `tftsr-linux-arm64:rust1.89-node22` | `build-linux-arm64` | Rust 1.89 + aarch64 cross-toolchain + arm64 multiarch libs + Node.js 22 |
+| `tftsr-linux-amd64:rust1.98-node22` | `rust-fmt-check`, `rust-clippy`, `rust-tests`, `build-linux-amd64` | Rust 1.98 + rustfmt + clippy + Tauri amd64 libs + Node.js 22 |
+| `tftsr-windows-cross:rust1.98-node22` | `build-windows-amd64` | Rust 1.98 + mingw-w64 + NSIS + Node.js 22 |
+| `tftsr-linux-arm64:rust1.98-node22` | `build-linux-arm64` | Rust 1.98 + aarch64 cross-toolchain + arm64 multiarch libs + Node.js 22 |
 
 Full image paths follow the pattern `${GITEA_REGISTRY}/sarman/<tag>` where `GITEA_REGISTRY`
 is configured in the act_runner environment.
@@ -142,7 +142,7 @@ Pipeline jobs (run in parallel):
 ```
 
 **Docker images used:**
-- `tftsr-linux-amd64:rust1.89-node22` (from internal registry) — Rust steps
+- `tftsr-linux-amd64:rust1.98-node22` (from internal registry) — Rust steps
 - `node:22-alpine` — Frontend steps
 
 ---
@@ -156,15 +156,15 @@ Release jobs are executed in the same workflow and depend on `autotag` completio
 
 ```
 Jobs (run in parallel after autotag):
-  build-linux-amd64   → image: tftsr-linux-amd64:rust1.89-node22
+  build-linux-amd64   → image: tftsr-linux-amd64:rust1.98-node22
                          → cargo tauri build (x86_64-unknown-linux-gnu)
                          → {.deb, .rpm, .AppImage} uploaded to Gitea release
                          → fails fast if no Linux artifacts are produced
-  build-windows-amd64 → image: tftsr-windows-cross:rust1.89-node22
+  build-windows-amd64 → image: tftsr-windows-cross:rust1.98-node22
                          → cargo tauri build (x86_64-pc-windows-gnu) via mingw-w64
                          → {.exe, .msi} uploaded to Gitea release
                          → fails fast if no Windows artifacts are produced
-  build-linux-arm64   → image: tftsr-linux-arm64:rust1.89-node22 (ubuntu:22.04-based)
+  build-linux-arm64   → image: tftsr-linux-arm64:rust1.98-node22 (ubuntu:22.04-based)
                          → cargo tauri build (aarch64-unknown-linux-gnu)
                          → {.deb, .rpm, .AppImage} uploaded to Gitea release
                          → fails fast if no Linux artifacts are produced

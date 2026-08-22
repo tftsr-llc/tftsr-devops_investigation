@@ -17,9 +17,9 @@ name: Build CI Docker Images
 # so no insecure-registries daemon config is needed.
 #
 # Images produced:
-#   harbor.tftsr.com/tftsr/tftsr-linux-amd64:rust1.89-node22
-#   harbor.tftsr.com/tftsr/tftsr-windows-cross:rust1.89-node22
-#   harbor.tftsr.com/tftsr/tftsr-linux-arm64:rust1.89-node22
+#   harbor.tftsr.com/tftsr/tftsr-linux-amd64:rust1.98-node22
+#   harbor.tftsr.com/tftsr/tftsr-windows-cross:rust1.98-node22
+#   harbor.tftsr.com/tftsr/tftsr-linux-arm64:rust1.98-node22
 
 on:
   push:
@@ -55,12 +55,12 @@ jobs:
       - name: Build linux-amd64 builder
         run: |
           docker build \
-            -t $REGISTRY/tftsr-linux-amd64:rust1.89-node22 \
+            -t $REGISTRY/tftsr-linux-amd64:rust1.98-node22 \
             -f .docker/Dockerfile.linux-amd64 .
       - name: Validate linux-amd64 image
         run: |
           docker run --rm \
-            $REGISTRY/tftsr-linux-amd64:rust1.89-node22 \
+            $REGISTRY/tftsr-linux-amd64:rust1.98-node22 \
             sh -c "
               set -e
               make --version > /dev/null && echo '✓ make available'
@@ -74,8 +74,8 @@ jobs:
           HARBOR_ROBOT_SECRET: ${{ secrets.HARBOR_CI_ROBOT_SECRET }}
         run: |
           echo "$HARBOR_ROBOT_SECRET" | docker login harbor.tftsr.com -u "$HARBOR_ROBOT_NAME" --password-stdin
-          docker push $REGISTRY/tftsr-linux-amd64:rust1.89-node22
-          echo "✓ Pushed $REGISTRY/tftsr-linux-amd64:rust1.89-node22"
+          docker push $REGISTRY/tftsr-linux-amd64:rust1.98-node22
+          echo "✓ Pushed $REGISTRY/tftsr-linux-amd64:rust1.98-node22"
 
   windows-cross:
     runs-on: linux-amd64
@@ -99,10 +99,10 @@ jobs:
         run: |
           echo "$HARBOR_ROBOT_SECRET" | docker login harbor.tftsr.com -u "$HARBOR_ROBOT_NAME" --password-stdin
           docker build \
-            -t $REGISTRY/tftsr-windows-cross:rust1.89-node22 \
+            -t $REGISTRY/tftsr-windows-cross:rust1.98-node22 \
             -f .docker/Dockerfile.windows-cross .
-          docker push $REGISTRY/tftsr-windows-cross:rust1.89-node22
-          echo "✓ Pushed $REGISTRY/tftsr-windows-cross:rust1.89-node22"
+          docker push $REGISTRY/tftsr-windows-cross:rust1.98-node22
+          echo "✓ Pushed $REGISTRY/tftsr-windows-cross:rust1.98-node22"
 
   linux-arm64:
     runs-on: linux-amd64
@@ -126,7 +126,7 @@ jobs:
         run: |
           echo "$HARBOR_ROBOT_SECRET" | docker login harbor.tftsr.com -u "$HARBOR_ROBOT_NAME" --password-stdin
           docker build \
-            -t $REGISTRY/tftsr-linux-arm64:rust1.89-node22 \
+            -t $REGISTRY/tftsr-linux-arm64:rust1.98-node22 \
             -f .docker/Dockerfile.linux-arm64 .
-          docker push $REGISTRY/tftsr-linux-arm64:rust1.89-node22
-          echo "✓ Pushed $REGISTRY/tftsr-linux-arm64:rust1.89-node22"
+          docker push $REGISTRY/tftsr-linux-arm64:rust1.98-node22
+          echo "✓ Pushed $REGISTRY/tftsr-linux-arm64:rust1.98-node22"

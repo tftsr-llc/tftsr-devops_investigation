@@ -196,7 +196,7 @@ jobs:
     needs: autotag
     runs-on: linux-amd64
     container:
-      image: harbor.tftsr.com/tftsr/tftsr-linux-amd64:rust1.89-node22
+      image: harbor.tftsr.com/tftsr/tftsr-linux-amd64:rust1.98-node22
     steps:
       - name: Checkout
         env:
@@ -297,7 +297,7 @@ jobs:
     needs: autotag
     runs-on: linux-amd64
     container:
-      image: harbor.tftsr.com/tftsr/tftsr-windows-cross:rust1.89-node22
+      image: harbor.tftsr.com/tftsr/tftsr-windows-cross:rust1.98-node22
     steps:
       - name: Checkout
         env:
@@ -573,7 +573,7 @@ jobs:
     runs-on: linux-amd64
     timeout-minutes: 180
     container:
-      image: harbor.tftsr.com/tftsr/tftsr-linux-arm64:rust1.89-node22
+      image: harbor.tftsr.com/tftsr/tftsr-linux-arm64:rust1.98-node22
     steps:
       - name: Checkout
         env:
@@ -779,7 +779,7 @@ jobs:
     needs: [autotag, build-linux-amd64, build-windows-amd64, build-macos-arm64, build-linux-arm64]
     runs-on: linux-amd64
     container:
-      image: harbor.tftsr.com/tftsr/tftsr-linux-amd64:rust1.89-node22
+      image: harbor.tftsr.com/tftsr/tftsr-linux-amd64:rust1.98-node22
     env:
       RELEASE_TAG: ${{ needs.autotag.outputs.release_tag }}
       RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
