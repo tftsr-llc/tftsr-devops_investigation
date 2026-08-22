@@ -88,4 +88,137 @@ impl Provider for MistralProvider {
             tool_calls: None,
         })
     }
+
+    /// Query Mistral's `GET /v1/models` discovery endpoint.
+    async fn list_models(&self, config: &ProviderConfig) -> anyhow::Result<Vec<String>> {
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(15))
+            .build()?;
+        let base_url = if config.api_url.is_empty() {
+            "https://api.mistral.ai/v1".to_string()
+        } else {
+            config.api_url.trim_end_matches('/').to_string()
+        };
+        let url = format!("{base_url}/models");
+
+        let resp = client
+            .get(&url)
+            .header(
+                "Authorization",
+                format!("Bearer {api_key}", api_key = config.api_key),
+            )
+            .send()
+            .await?;
+
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = resp.text().await?;
+            anyhow::bail!("Failed to list Mistral models ({status}): {text}");
+        }
+
+        let json: serde_json::Value = resp.json().await?;
+        let models: Vec<String> = json["data"]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|m| m["id"].as_str().map(|s| s.to_string()))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        if models.is_empty() {
+            anyhow::bail!("Mistral returned no models");
+        }
+
+        let mut sorted = models;
+        sorted.sort();
+        Ok(sorted)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_config(api_url: String) -> ProviderConfig {
+        ProviderConfig {
+            name: "mistral".to_string(),
+            provider_type: "mistral".to_string(),
+            api_url,
+            api_key: "test-key".to_string(),
+            model: "mistral-large-latest".to_string(),
+            max_tokens: None,
+            temperature: None,
+            custom_endpoint_path: None,
+            custom_auth_header: None,
+            custom_auth_prefix: None,
+            api_format: None,
+            session_id: None,
+            user_id: None,
+            use_datastore_upload: None,
+            supports_tool_calling: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn list_models_returns_sorted_ids_on_success() {
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("GET", "/models")
+            .match_header("authorization", "Bearer test-key")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(
+                r#"{"data":[{"id":"mistral-small-latest"},{"id":"mistral-large-latest"},{"id":"open-mistral-nemo"}]}"#,
+            )
+            .create_async()
+            .await;
+
+        let config = test_config(server.url());
+        let models = MistralProvider.list_models(&config).await.unwrap();
+
+        mock.assert_async().await;
+        assert_eq!(
+            models,
+            vec![
+                "mistral-large-latest",
+                "mistral-small-latest",
+                "open-mistral-nemo"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn list_models_errors_on_http_failure() {
+        let mut server = mockito::Server::new_async().await;
+        let _mock = server
+            .mock("GET", "/models")
+            .with_status(401)
+            .with_body("unauthorized")
+            .create_async()
+            .await;
+
+        let config = test_config(server.url());
+        let result = MistralProvider.list_models(&config).await;
+
+        assert!(result.is_err());
+        assert!(result.unwrap_err().to_string().contains("401"));
+    }
+
+    #[tokio::test]
+    async fn list_models_errors_on_empty_model_list() {
+        let mut server = mockito::Server::new_async().await;
+        let _mock = server
+            .mock("GET", "/models")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"data":[]}"#)
+            .create_async()
+            .await;
+
+        let config = test_config(server.url());
+        let result = MistralProvider.list_models(&config).await;
+
+        assert!(result.is_err());
+    }
 }

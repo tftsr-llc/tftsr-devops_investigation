@@ -79,7 +79,7 @@ cargo tauri build  # Outputs to src-tauri/target/release/bundle/
 
 - **Test pipeline**: `.gitea/workflows/test.yml` — runs on every push/PR targeting `main`
 - **Release pipeline**: `.gitea/workflows/auto-tag.yml` — runs on every push to `master`, auto-tags, produces multi-platform bundles (Linux amd64+arm64, Windows, macOS arm64+Intel), uploads to Gitea Releases at `https://gogs.tftsr.com/sarman/tftsr-devops_investigation/releases`
-- **Docker builder images**: `.gitea/workflows/build-images.yml` — rebuilds `172.0.0.29:3000/tftsr/tftsr-*` images when `.docker/**` changes on `master`
+- **Docker builder images**: `.gitea/workflows/build-images.yml` — rebuilds `harbor.tftsr.com/tftsr/tftsr-*` images when `.docker/**` changes on `master`
 
 ---
 
@@ -206,7 +206,7 @@ Before any text is sent to an AI provider, `apply_redactions` must be called and
 All pipelines run on Gitea Actions at `https://gogs.tftsr.com/sarman/tftsr-devops_investigation/actions`.
 
 - `TFT_GITEA_TOKEN` is the only credential needed — no external secrets required
-- Builder images are hosted on `172.0.0.29:3000/tftsr/` (private registry)
+- Builder images are hosted on `harbor.tftsr.com/tftsr/` (private registry, k3s Harbor; `172.0.0.29` is a decommissioned legacy VM)
 - Branch protection on `master` requires `rust-test` and `frontend-test` checks to pass, plus PR review, before merging
 - kubectl binaries downloaded during build via `scripts/download-kubectl.sh` for all platforms
 

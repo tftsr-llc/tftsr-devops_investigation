@@ -292,6 +292,7 @@ pub fn run() {
             commands::ai::test_provider_connection,
             commands::ai::detect_tool_calling_support,
             commands::ai::list_providers,
+            commands::ai::list_provider_models,
             commands::system::save_ai_provider,
             commands::system::load_ai_providers,
             commands::system::delete_ai_provider,

@@ -304,4 +304,40 @@ impl Provider for OllamaProvider {
             max_retries + 1
         )
     }
+
+    /// List locally installed Ollama models via `GET /api/tags`.
+    async fn list_models(&self, config: &ProviderConfig) -> anyhow::Result<Vec<String>> {
+        let base_url = if config.api_url.is_empty() {
+            "http://localhost:11434".to_string()
+        } else {
+            config.api_url.trim_end_matches('/').to_string()
+        };
+
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(10))
+            .build()?;
+        let resp: serde_json::Value = client
+            .get(format!("{base_url}/api/tags"))
+            .send()
+            .await?
+            .json()
+            .await?;
+
+        let models: Vec<String> = resp["models"]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|m| m["name"].as_str().map(|s| s.to_string()))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        if models.is_empty() {
+            anyhow::bail!("No Ollama models installed. Go to Settings → Ollama to pull a model.");
+        }
+
+        let mut sorted = models;
+        sorted.sort();
+        Ok(sorted)
+    }
 }

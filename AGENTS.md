@@ -91,8 +91,8 @@ TypeScript mirrors this shape exactly in `tauriCommands.ts`.
 **Artifacts**: `src-tauri/target/{target}/release/bundle/`
 
 **Environments**:
-- Test CI images at `172.0.0.29:3000` (pull `tftsr-*:rust1.88-node22`)
-- Gitea instance: `http://172.0.0.29:3000`
+- Test CI images: `harbor.tftsr.com/tftsr/tftsr-linux-amd64:rust1.89-node22` (Harbor registry on k3s; pull with the `robot$k3s-pull` credential from Vault `tftsr/harbor`)
+- Gitea instance: `https://gogs.tftsr.com` (self-hosted, k3s; `172.0.0.29` is a decommissioned legacy VM, do not use)
 - Wiki: sync from `docs/wiki/*.md` → `https://gogs.tftsr.com/sarman/tftsr-devops_investigation/wiki`
 
 ---
@@ -154,4 +154,4 @@ TypeScript mirrors this shape exactly in `tauriCommands.ts`.
 3. **PII before AI**: Always redact and record hash before external send
 4. **Port 1420**: Vite dev server is hard-coded to 1420, not 3000
 5. **Build order**: Rust fmt → clippy → test → TS check → JS test
-6. **CI images**: Use `172.0.0.29:3000` registry for pre-baked builder images
+6. **CI images**: Use `harbor.tftsr.com/tftsr` registry for pre-baked builder images (Gitea itself and Harbor both run in k3s now; `172.0.0.29` is a decommissioned legacy VM)

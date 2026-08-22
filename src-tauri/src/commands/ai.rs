@@ -699,6 +699,21 @@ pub async fn chat_message(
 }
 
 #[tauri::command]
+pub async fn list_provider_models(
+    provider_config: ProviderConfig,
+    state: State<'_, AppState>,
+) -> Result<Vec<String>, String> {
+    if provider_is_cloud(&provider_config) {
+        crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::CloudAi)?;
+    }
+    let provider = create_provider(&provider_config);
+    provider.list_models(&provider_config).await.map_err(|e| {
+        warn!(error = %e, provider = %provider_config.name, "ai list_provider_models failed");
+        e.to_string()
+    })
+}
+
+#[tauri::command]
 pub async fn test_provider_connection(
     provider_config: ProviderConfig,
     state: State<'_, AppState>,

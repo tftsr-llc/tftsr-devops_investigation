@@ -293,6 +293,15 @@ export const chatMessageCmd = (
 
 export const listProvidersCmd = () => invoke<ProviderInfo[]>("list_providers");
 
+/**
+ * Dynamically fetch the live list of models available to a provider config
+ * (using its API key/URL), via the provider's own discovery endpoint.
+ * Rejects for providers/formats with no discovery endpoint (e.g. Custom
+ * REST) — callers should catch and fall back to a static list or free text.
+ */
+export const listProviderModelsCmd = (providerConfig: ProviderConfig) =>
+  invoke<string[]>("list_provider_models", { providerConfig });
+
 // ─── Analysis / PII commands ──────────────────────────────────────────────────
 
 export const uploadLogFileCmd = (issueId: string, filePath: string) =>

@@ -16,6 +16,22 @@ pub trait Provider: Send + Sync {
         config: &ProviderConfig,
         tools: Option<Vec<Tool>>,
     ) -> anyhow::Result<ChatResponse>;
+
+    /// Dynamically fetch the list of models actually available to this
+    /// provider configuration (e.g. via the provider's own `/models`
+    /// discovery endpoint), using the user-supplied API key/URL.
+    ///
+    /// Default implementation returns an error indicating no dynamic
+    /// discovery is supported; callers should fall back to a static list
+    /// (`info().models`) or plain text entry. Providers with a real
+    /// discovery endpoint (OpenAI-compatible, Anthropic, Gemini, Mistral)
+    /// override this.
+    async fn list_models(&self, _config: &ProviderConfig) -> anyhow::Result<Vec<String>> {
+        anyhow::bail!(
+            "Dynamic model discovery is not supported for provider '{}'",
+            self.name()
+        )
+    }
 }
 
 pub fn create_provider(config: &ProviderConfig) -> Box<dyn Provider> {

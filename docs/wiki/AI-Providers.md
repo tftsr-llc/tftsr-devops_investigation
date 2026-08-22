@@ -15,6 +15,50 @@ pub trait Provider {
 
 ---
 
+## Dynamic Model Discovery
+
+**Status:** ✅ **Implemented**
+
+The **Model** field in Settings → AI Providers is a live dropdown for
+any provider with a real discovery endpoint, instead of free-text-only
+entry.
+
+| Provider | Discovery endpoint | Dropdown behavior |
+|----------|--------------------|--------------------|
+| OpenAI | `GET /models` | Live dropdown + "Custom model..." escape hatch |
+| Azure OpenAI | `GET /models` (shares the OpenAI provider struct) | Live dropdown + "Custom model..." |
+| Anthropic | `GET /v1/models` | Live dropdown + "Custom model..." |
+| Google Gemini | `GET /v1beta/models` (filtered to `generateContent`-capable models) | Live dropdown + "Custom model..." |
+| Mistral AI | `GET /v1/models` | Live dropdown + "Custom model..." |
+| Custom (OpenAI-compatible format) | `GET /models` on the configured URL | Live dropdown + "Custom model..." |
+| Custom REST / GenAI formats | None — no standard discovery contract | **Unchanged**: curated hardcoded dropdown + free-text fallback |
+| Ollama | Local `/api/tags` | **Unchanged**: existing dedicated Ollama dropdown |
+
+**Behavior:**
+- The frontend calls `list_provider_models` (Tauri command) once an
+  API key is present, either automatically (editing an existing
+  provider) or via the **"Refresh models"** button (adding a new
+  provider / after typing a new key).
+- On success, the live model IDs populate a dropdown, sorted
+  alphabetically, with a **"Custom model..."** option that reveals a
+  free-text field for anything not in the list (previews, deprecated
+  IDs, etc).
+- On failure (no discovery endpoint for that provider/format, bad key,
+  network error), the UI falls back to the original free-text `Model`
+  input with a small inline note.
+- **Custom REST's existing curated ~19-model dropdown is intentionally
+  untouched** — it never calls the dynamic discovery endpoint, since
+  Custom REST gateways have no standard `/models` contract.
+
+**Backend:** `Provider::list_models()` on the `ai::provider::Provider`
+trait (default: returns an error — "no discovery support"). Overridden
+in `ai/openai.rs`, `ai/anthropic.rs`, `ai/gemini.rs`, and
+`ai/mistral.rs`. Exposed via the `list_provider_models` Tauri command
+in `commands/ai.rs`, wired to `listProviderModelsCmd()` in
+`src/lib/tauriCommands.ts`.
+
+---
+
 ## Supported Providers
 
 ### 1. OpenAI-Compatible

@@ -7,6 +7,16 @@ use crate::state::ProviderConfig;
 
 pub struct GeminiProvider;
 
+/// Resolve the Gemini API base (defaults to the real Google endpoint; a
+/// `config.api_url` override lets tests point at a mock server).
+fn gemini_base_url(config: &ProviderConfig) -> String {
+    if config.api_url.is_empty() {
+        "https://generativelanguage.googleapis.com/v1beta".to_string()
+    } else {
+        config.api_url.trim_end_matches('/').to_string()
+    }
+}
+
 #[async_trait]
 impl Provider for GeminiProvider {
     fn name(&self) -> &str {
@@ -35,10 +45,8 @@ impl Provider for GeminiProvider {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(60))
             .build()?;
-        let url = format!(
-            "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent",
-            config.model
-        );
+        let base_url = gemini_base_url(config);
+        let url = format!("{base_url}/models/{}:generateContent", config.model);
 
         // Map OpenAI-style messages to Gemini format
         // Gemini uses "user" and "model" roles (not "assistant")
@@ -122,5 +130,162 @@ impl Provider for GeminiProvider {
             user_message: None,
             tool_calls: None,
         })
+    }
+
+    /// Query Gemini's `GET /v1beta/models` discovery endpoint.
+    async fn list_models(&self, config: &ProviderConfig) -> anyhow::Result<Vec<String>> {
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(15))
+            .build()?;
+        let base_url = gemini_base_url(config);
+        let url = format!("{base_url}/models");
+
+        let resp = client
+            .get(&url)
+            .header("x-goog-api-key", &config.api_key)
+            .send()
+            .await?;
+
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = resp.text().await?;
+            anyhow::bail!("Failed to list Gemini models ({status}): {text}");
+        }
+
+        let json: serde_json::Value = resp.json().await?;
+        let models: Vec<String> = json["models"]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|m| {
+                        // Only models that support generateContent are usable for chat.
+                        let supports_generate = m["supportedGenerationMethods"]
+                            .as_array()
+                            .map(|methods| {
+                                methods
+                                    .iter()
+                                    .any(|meth| meth.as_str() == Some("generateContent"))
+                            })
+                            .unwrap_or(true);
+                        if !supports_generate {
+                            return None;
+                        }
+                        // Gemini returns names like "models/gemini-2.0-flash"; strip the prefix.
+                        m["name"]
+                            .as_str()
+                            .map(|s| s.trim_start_matches("models/").to_string())
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        if models.is_empty() {
+            anyhow::bail!("Gemini returned no models");
+        }
+
+        let mut sorted = models;
+        sorted.sort();
+        Ok(sorted)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_config(api_url: String) -> ProviderConfig {
+        ProviderConfig {
+            name: "gemini".to_string(),
+            provider_type: "gemini".to_string(),
+            api_url,
+            api_key: "test-key".to_string(),
+            model: "gemini-2.0-flash".to_string(),
+            max_tokens: None,
+            temperature: None,
+            custom_endpoint_path: None,
+            custom_auth_header: None,
+            custom_auth_prefix: None,
+            api_format: None,
+            session_id: None,
+            user_id: None,
+            use_datastore_upload: None,
+            supports_tool_calling: None,
+        }
+    }
+
+    #[test]
+    fn gemini_base_url_defaults_to_google_endpoint_when_config_url_empty() {
+        let config = test_config(String::new());
+        assert_eq!(
+            gemini_base_url(&config),
+            "https://generativelanguage.googleapis.com/v1beta"
+        );
+    }
+
+    #[test]
+    fn gemini_base_url_uses_config_override_when_set() {
+        let config = test_config("http://127.0.0.1:9999/".to_string());
+        assert_eq!(gemini_base_url(&config), "http://127.0.0.1:9999");
+    }
+
+    #[tokio::test]
+    async fn list_models_filters_to_generate_content_and_strips_prefix() {
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("GET", "/models")
+            .match_header("x-goog-api-key", "test-key")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(
+                r#"{"models":[
+                    {"name":"models/gemini-2.0-flash","supportedGenerationMethods":["generateContent"]},
+                    {"name":"models/gemini-1.5-pro","supportedGenerationMethods":["generateContent"]},
+                    {"name":"models/embedding-001","supportedGenerationMethods":["embedContent"]}
+                ]}"#,
+            )
+            .create_async()
+            .await;
+
+        let config = test_config(server.url());
+        let models = GeminiProvider.list_models(&config).await.unwrap();
+
+        mock.assert_async().await;
+        // embedding-001 lacks generateContent support and must be excluded;
+        // the "models/" prefix must be stripped.
+        assert_eq!(models, vec!["gemini-1.5-pro", "gemini-2.0-flash"]);
+    }
+
+    #[tokio::test]
+    async fn list_models_errors_on_http_failure() {
+        let mut server = mockito::Server::new_async().await;
+        let _mock = server
+            .mock("GET", "/models")
+            .with_status(429)
+            .with_body("rate limited")
+            .create_async()
+            .await;
+
+        let config = test_config(server.url());
+        let result = GeminiProvider.list_models(&config).await;
+
+        assert!(result.is_err());
+        assert!(result.unwrap_err().to_string().contains("429"));
+    }
+
+    #[tokio::test]
+    async fn list_models_errors_on_empty_model_list() {
+        let mut server = mockito::Server::new_async().await;
+        let _mock = server
+            .mock("GET", "/models")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"models":[]}"#)
+            .create_async()
+            .await;
+
+        let config = test_config(server.url());
+        let result = GeminiProvider.list_models(&config).await;
+
+        assert!(result.is_err());
     }
 }
