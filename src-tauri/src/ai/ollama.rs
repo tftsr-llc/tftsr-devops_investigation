@@ -316,12 +316,15 @@ impl Provider for OllamaProvider {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(10))
             .build()?;
-        let resp: serde_json::Value = client
-            .get(format!("{base_url}/api/tags"))
-            .send()
-            .await?
-            .json()
-            .await?;
+        let resp = client.get(format!("{base_url}/api/tags")).send().await?;
+
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            anyhow::bail!("Ollama model listing failed ({status}): {text}");
+        }
+
+        let resp: serde_json::Value = resp.json().await?;
 
         let models: Vec<String> = resp["models"]
             .as_array()
@@ -339,5 +342,84 @@ impl Provider for OllamaProvider {
         let mut sorted = models;
         sorted.sort();
         Ok(sorted)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_config(api_url: String) -> ProviderConfig {
+        ProviderConfig {
+            name: "ollama".to_string(),
+            provider_type: "ollama".to_string(),
+            api_url,
+            api_key: String::new(),
+            model: "llama3.1:8b".to_string(),
+            max_tokens: None,
+            temperature: None,
+            custom_endpoint_path: None,
+            custom_auth_header: None,
+            custom_auth_prefix: None,
+            api_format: None,
+            session_id: None,
+            user_id: None,
+            use_datastore_upload: None,
+            supports_tool_calling: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn list_models_returns_sorted_names_on_success() {
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("GET", "/api/tags")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(
+                r#"{"models":[{"name":"qwen2.5:14b"},{"name":"llama3.1:8b"},{"name":"gemma2:9b"}]}"#,
+            )
+            .create_async()
+            .await;
+
+        let config = test_config(server.url());
+        let models = OllamaProvider.list_models(&config).await.unwrap();
+
+        mock.assert_async().await;
+        assert_eq!(models, vec!["gemma2:9b", "llama3.1:8b", "qwen2.5:14b"]);
+    }
+
+    #[tokio::test]
+    async fn list_models_errors_with_status_on_http_failure() {
+        let mut server = mockito::Server::new_async().await;
+        let _mock = server
+            .mock("GET", "/api/tags")
+            .with_status(502)
+            .with_body("bad gateway")
+            .create_async()
+            .await;
+
+        let config = test_config(server.url());
+        let result = OllamaProvider.list_models(&config).await;
+
+        assert!(result.is_err());
+        assert!(result.unwrap_err().to_string().contains("502"));
+    }
+
+    #[tokio::test]
+    async fn list_models_errors_on_empty_model_list() {
+        let mut server = mockito::Server::new_async().await;
+        let _mock = server
+            .mock("GET", "/api/tags")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"models":[]}"#)
+            .create_async()
+            .await;
+
+        let config = test_config(server.url());
+        let result = OllamaProvider.list_models(&config).await;
+
+        assert!(result.is_err());
     }
 }

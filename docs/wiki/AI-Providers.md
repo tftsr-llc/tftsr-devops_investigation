@@ -26,7 +26,7 @@ entry.
 | Provider | Discovery endpoint | Dropdown behavior |
 |----------|--------------------|--------------------|
 | OpenAI | `GET /models` | Live dropdown + "Custom model..." escape hatch |
-| Azure OpenAI | `GET /models` (shares the OpenAI provider struct) | Live dropdown + "Custom model..." |
+| Azure OpenAI | ⚠️ **Not supported yet** — Azure's discovery endpoint needs `?api-version=` + an `api-key` header, a different shape than the generic OpenAI path this PR wires up | Falls back to free-text entry |
 | Anthropic | `GET /v1/models` | Live dropdown + "Custom model..." |
 | Google Gemini | `GET /v1beta/models` (filtered to `generateContent`-capable models) | Live dropdown + "Custom model..." |
 | Mistral AI | `GET /v1/models` | Live dropdown + "Custom model..." |
@@ -106,21 +106,13 @@ Covers: OpenAI, Azure OpenAI, LM Studio, vLLM, **LiteLLM (AWS Bedrock)**, and an
 
 ---
 
-## Transport Security Notes
-
-- Provider clients use TLS certificate verification via `reqwest`
-- Provider calls are configured with explicit request timeouts to avoid indefinite hangs
-- Credentials are sent in headers (not URL query strings)
-
----
-
 ### 4. Mistral AI
 
 | Field | Value |
 |-------|-------|
 | `config.name` | `"mistral"` |
 | Default URL | `https://api.mistral.ai/v1/chat/completions` |
-| Auth | `Authorization: Bearer <api_key>` |
+| Auth | `Authorization: Bearer *** |
 | Max tokens | 4096 |
 
 **Models:** `mistral-large-latest`, `mistral-medium-latest`, `mistral-small-latest`, `open-mistral-nemo`
@@ -402,5 +394,6 @@ You can always manually toggle the `supports_tool_calling` checkbox:
 1. Create `src-tauri/src/ai/{name}.rs` implementing the `Provider` trait
 2. Add a match arm in `ai/provider.rs::create_provider()`
 3. Add the model list in `commands/ai.rs::list_providers()`
-4. Add the TypeScript type in `src/lib/tauriCommands.ts`
-5. Add a UI entry in `src/pages/Settings/AIProviders.tsx`
+4. If the provider has a real model-discovery API, override `Provider::list_models()` to query it — this automatically enables the live dropdown in Settings → AI Providers (see [Dynamic Model Discovery](#dynamic-model-discovery)). If there's no discovery endpoint, skip this step: the trait default returns an error and the UI falls back to free-text model entry.
+5. Add the TypeScript type in `src/lib/tauriCommands.ts`
+6. Add a UI entry in `src/pages/Settings/AIProviders.tsx`

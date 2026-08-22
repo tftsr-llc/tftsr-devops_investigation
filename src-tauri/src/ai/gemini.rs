@@ -173,7 +173,7 @@ impl Provider for GeminiProvider {
                         // Gemini returns names like "models/gemini-2.0-flash"; strip the prefix.
                         m["name"]
                             .as_str()
-                            .map(|s| s.trim_start_matches("models/").to_string())
+                            .map(|s| s.strip_prefix("models/").unwrap_or(s).to_string())
                     })
                     .collect()
             })

@@ -85,7 +85,7 @@ TypeScript mirrors this shape exactly in `tauriCommands.ts`.
 
 | Workflow | Trigger | Jobs |
 |----------|---------|------|
-| `.gitea/workflows/test.yml` | Every push/PR | `rustfmt` → `clippy` → `cargo test` (64 tests) → `tsc --noEmit` → `vitest run` (13 tests) |
+| `.gitea/workflows/test.yml` | Every push/PR | `rustfmt` → `clippy` → `cargo test` → `tsc --noEmit` → `vitest run` (counts vary as the suite grows — see CI output for current totals) |
 | `.gitea/workflows/auto-tag.yml` | Push to master | Auto-tag, build linux/amd64 + windows/amd64 + linux/arm64 + macOS, upload assets to Gitea release |
 
 **Artifacts**: `src-tauri/target/{target}/release/bundle/`
@@ -101,9 +101,9 @@ TypeScript mirrors this shape exactly in `tauriCommands.ts`.
 
 | Variable | Default | Purpose |
 |----------|---------|---------|
-| `TRCAA_DATA_DIR` (or legacy `TRCAA_DATA_DIR`) | Platform data dir | Override database location |
-| `TRCAA_DB_KEY` (or legacy `TRCAA_DB_KEY`) | Auto-generated | SQLCipher encryption key override |
-| `TRCAA_ENCRYPTION_KEY` (or legacy `TRCAA_ENCRYPTION_KEY`) | Auto-generated | Credential encryption key override |
+| `TRCAA_DATA_DIR` (or legacy `TFTSR_DATA_DIR`) | Platform data dir | Override database location |
+| `TRCAA_DB_KEY` (or legacy `TFTSR_DB_KEY`) | Auto-generated | SQLCipher encryption key override |
+| `TRCAA_ENCRYPTION_KEY` (or legacy `TFTSR_ENCRYPTION_KEY`) | Auto-generated | Credential encryption key override |
 | `RUST_LOG` | `info` | Tracing level (`debug`, `info`, `warn`, `error`) |
 
 **Database path**:
@@ -128,7 +128,7 @@ TypeScript mirrors this shape exactly in `tauriCommands.ts`.
 
 ### Security
 - **Database encryption**: AES-256 (SQLCipher in release builds)
-- **Credential encryption**: AES-256-GCM, keys stored in `TRCAA_ENCRYPTION_KEY` (or legacy `TRCAA_ENCRYPTION_KEY`) or auto-generated `.enckey` (mode 0600)
+- **Credential encryption**: AES-256-GCM, keys stored in `TRCAA_ENCRYPTION_KEY` (or legacy `TFTSR_ENCRYPTION_KEY`) or auto-generated `.enckey` (mode 0600)
 - **Audit trail**: Hash-chained entries (`prev_hash` + `entry_hash`) for tamper evidence
 - **PII protection**: 13-pattern detector → user approval gate → hash-chained audit entry
 
@@ -138,8 +138,8 @@ TypeScript mirrors this shape exactly in `tauriCommands.ts`.
 
 | Layer | Command | Notes |
 |-------|---------|-------|
-| Rust | `cargo test --manifest-path src-tauri/Cargo.toml` | 64 tests, runs in `rust:1.88-slim` container |
-| TypeScript | `npm run test:run` | Vitest, 13 tests |
+| Rust | `cargo test --manifest-path src-tauri/Cargo.toml` | runs in `rust:1.88-slim` container — see CI output for current test count |
+| TypeScript | `npm run test:run` | Vitest — see CI output for current test count |
 | Type check | `npx tsc --noEmit` | `skipLibCheck: true` |
 | E2E | `TAURI_BINARY_PATH=./src-tauri/target/release/tftsr npm run test:e2e` | WebdriverIO, requires compiled binary |
 

@@ -422,11 +422,13 @@ kubectl -n gitea exec -it deploy/gitea -- gitea admin user generate-access-token
 
 ### PostgreSQL Access
 
+Gitea's database lives on the shared `pg-core` CloudNativePG cluster (not a dedicated container):
+
 ```bash
-docker exec gogs_postgres_db psql -U gogs -d gogsdb -c "SELECT id, lower_name, is_private FROM repository;"
+kubectl -n pg-core exec -it pg-core-1 -- psql -U gogs -d gogsdb -c "SELECT id, lower_name, is_private FROM repository;"
 ```
 
-Database is named `gogsdb`. The PostgreSQL instance uses SCRAM-SHA-256 auth (MD5 also configured for the `gogs` user for compatibility with older clients).
+Database is named `gogsdb`, owned by role `gogs`, reachable in-cluster via the `pg-core-rw.pg-core.svc` service. The PostgreSQL instance uses SCRAM-SHA-256 auth (MD5 also configured for the `gogs` user for compatibility with older clients).
 
 ---
 

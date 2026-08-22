@@ -1222,7 +1222,7 @@ graph LR
 ```mermaid
 graph TB
     subgraph "Source Control"
-        GOGS[Gogs / Gitea\ngogs.trcaa.com\nSarman Repository]
+        GOGS[Gogs / Gitea\ngogs.tftsr.com\nSarman Repository]
     end
 
     subgraph "CI/CD Triggers"

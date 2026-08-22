@@ -47,11 +47,20 @@ impl Provider for OpenAiProvider {
 
     /// Query the OpenAI-compatible `GET /models` discovery endpoint.
     ///
-    /// Covers OpenAI, Azure OpenAI, and any Custom provider configured with
-    /// the default OpenAI-compatible `api_format` (LM Studio, vLLM, LiteLLM,
-    /// enterprise gateways, etc). Custom REST / GenAI formats have no
-    /// standard discovery endpoint, so this errors for those and the caller
-    /// falls back to the curated list / free text.
+    /// Covers OpenAI and any Custom provider configured with the default
+    /// OpenAI-compatible `api_format` (LM Studio, vLLM, LiteLLM, enterprise
+    /// gateways, etc). Custom REST / GenAI formats have no standard discovery
+    /// endpoint, so this errors for those and the caller falls back to the
+    /// curated list / free text.
+    ///
+    /// NOTE: does NOT cover Azure OpenAI. Azure's model-listing endpoint has
+    /// a different shape (`GET {endpoint}/openai/models?api-version=<ver>`
+    /// with an `api-key` header, not `GET {api_url}/models` with a Bearer
+    /// token) and there is currently no config field for the required
+    /// `api-version` query parameter. Calling this against an Azure endpoint
+    /// will fail closed (401/404) and the UI falls back to free-text entry —
+    /// this is a known limitation, not a silent correctness bug, but real
+    /// Azure discovery support needs a follow-up with its own request path.
     async fn list_models(&self, config: &ProviderConfig) -> anyhow::Result<Vec<String>> {
         let api_format = config.api_format.as_deref().unwrap_or("openai");
         if is_generic_genai_format(Some(api_format)) {

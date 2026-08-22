@@ -121,7 +121,19 @@ impl Provider for MistralProvider {
             .as_array()
             .map(|arr| {
                 arr.iter()
-                    .filter_map(|m| m["id"].as_str().map(|s| s.to_string()))
+                    .filter_map(|m| {
+                        // Skip models that explicitly declare no chat-completion
+                        // capability (e.g. embedding models like `mistral-embed`);
+                        // default to including the model when the field is absent,
+                        // since older/undocumented Mistral models may omit it.
+                        let chat_capable = m["capabilities"]["completion_chat"]
+                            .as_bool()
+                            .unwrap_or(true);
+                        if !chat_capable {
+                            return None;
+                        }
+                        m["id"].as_str().map(|s| s.to_string())
+                    })
                     .collect()
             })
             .unwrap_or_default();
@@ -220,5 +232,32 @@ mod tests {
         let result = MistralProvider.list_models(&config).await;
 
         assert!(result.is_err());
+    }
+
+    #[tokio::test]
+    async fn list_models_filters_out_non_chat_capable_models() {
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("GET", "/models")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(
+                r#"{"data":[
+                    {"id":"mistral-large-latest","capabilities":{"completion_chat":true}},
+                    {"id":"mistral-embed","capabilities":{"completion_chat":false}},
+                    {"id":"open-mistral-nemo"}
+                ]}"#,
+            )
+            .create_async()
+            .await;
+
+        let config = test_config(server.url());
+        let models = MistralProvider.list_models(&config).await.unwrap();
+
+        mock.assert_async().await;
+        // mistral-embed explicitly declares completion_chat: false and must be
+        // excluded; open-mistral-nemo has no capabilities field and defaults
+        // to included.
+        assert_eq!(models, vec!["mistral-large-latest", "open-mistral-nemo"]);
     }
 }

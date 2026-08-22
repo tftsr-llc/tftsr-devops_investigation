@@ -222,6 +222,12 @@ listProvidersCmd() → ProviderInfo[]
 ```
 Returns the list of supported providers with their available models and configuration schema.
 
+### `list_provider_models`
+```typescript
+listProviderModelsCmd(providerConfig: ProviderConfig) → string[]
+```
+Live model-discovery lookup: calls the given provider's real `list_models()` API endpoint (OpenAI, Azure OpenAI, Anthropic, Gemini, Mistral, Ollama) using the supplied `api_url`/`api_key`, returning the current sorted model IDs. Rejects (frontend falls back to free-text model entry) for providers/formats with no discovery endpoint — e.g. Custom REST (`api_format: "custom_rest"`) and generic GenAI (`api_format: "generic-genai"`) gateways. Gated by the `CloudAi` entitlement for cloud providers. Backing trait method: `ai::provider::Provider::list_models()` (default impl errors with "no discovery support"; overridden per-provider in `ai/openai.rs`, `ai/anthropic.rs`, `ai/gemini.rs`, `ai/mistral.rs`, `ai/ollama.rs`).
+
 ---
 
 ## Document Commands

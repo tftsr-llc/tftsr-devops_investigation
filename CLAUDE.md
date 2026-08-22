@@ -104,7 +104,7 @@ All command handlers receive `State<'_, AppState>` as a Tauri-injected parameter
 | Path | Responsibility |
 |------|----------------|
 | `commands/db.rs` | Issue CRUD, 5-whys entries, timeline events |
-| `commands/ai.rs` | `analyze_logs`, `chat_message`, `list_providers` |
+| `commands/ai.rs` | `analyze_logs`, `chat_message`, `list_providers`, `list_provider_models`, `test_provider_connection`, `detect_tool_calling_support` |
 | `commands/analysis.rs` | Log file upload, PII detection, redaction application |
 | `commands/docs.rs` | RCA and post-mortem generation, document export |
 | `commands/system.rs` | Ollama management, hardware probe, app settings, audit log |
@@ -118,9 +118,9 @@ All command handlers receive `State<'_, AppState>` as a Tauri-injected parameter
 
 **AI provider factory**: `ai/provider.rs::create_provider(config)` dispatches on `config.name` to the matching struct. Adding a provider means implementing the `Provider` trait and adding a match arm.
 
-**Database encryption**: `cfg!(debug_assertions)` → plain SQLite; release → SQLCipher AES-256. Key from `TRCAA_DB_KEY` (or legacy `TRCAA_DB_KEY`) env var (defaults to a dev placeholder). DB path from `TRCAA_DATA_DIR` (or legacy `TRCAA_DATA_DIR`) or platform data dir.
+**Database encryption**: `cfg!(debug_assertions)` → plain SQLite; release → SQLCipher AES-256. Key from `TRCAA_DB_KEY` (or legacy `TFTSR_DB_KEY`) env var (defaults to a dev placeholder). DB path from `TRCAA_DATA_DIR` (or legacy `TFTSR_DATA_DIR`) or platform data dir.
 
-**Credential encryption**: API keys stored in `AppSettings` are encrypted using AES-256-GCM via the `aes-gcm` crate. The encryption key is derived from `TRCAA_ENCRYPTION_KEY` (or legacy `TRCAA_ENCRYPTION_KEY`) env var. Credentials are encrypted on save and decrypted on load. See `commands/system.rs::save_settings()` for implementation.
+**Credential encryption**: API keys stored in `AppSettings` are encrypted using AES-256-GCM via the `aes-gcm` crate. The encryption key is derived from `TRCAA_ENCRYPTION_KEY` (or legacy `TFTSR_ENCRYPTION_KEY`) env var. Credentials are encrypted on save and decrypted on load. See `commands/system.rs::save_settings()` for implementation.
 
 ### Frontend (React / TypeScript)
 

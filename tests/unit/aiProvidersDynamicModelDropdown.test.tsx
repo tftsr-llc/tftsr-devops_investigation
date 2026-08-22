@@ -39,9 +39,17 @@ function openAddForm() {
 
 describe("AIProviders - Dynamic model dropdown", () => {
   beforeEach(() => {
-    vi.clearAllMocks();
+    // vi.resetAllMocks() (not clearAllMocks) — clearAllMocks only wipes call
+    // history, not installed mockResolvedValue/mockRejectedValue
+    // implementations, so a rejection set up in one test (e.g. the discovery
+    // failure case) would otherwise leak into the next test and surface as
+    // a confusing unhandled-rejection warning instead of a clear failure.
+    vi.resetAllMocks();
     vi.mocked(tauriCommands.loadAiProvidersCmd).mockResolvedValue([]);
     vi.mocked(tauriCommands.listOllamaModelsCmd).mockResolvedValue([]);
+    // Benign default so any test that doesn't explicitly set up
+    // listProviderModelsCmd starts from a known, non-rejected state.
+    vi.mocked(tauriCommands.listProviderModelsCmd).mockResolvedValue([]);
   });
 
   it("does NOT call listProviderModelsCmd when no API key is set yet", async () => {

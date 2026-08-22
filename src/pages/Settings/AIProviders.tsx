@@ -148,11 +148,22 @@ export default function AIProviders() {
       setModelLookupError(null);
       return;
     }
+    // Clear the previous provider's model list immediately so a stale
+    // dropdown isn't selectable while the new fetch is in flight.
+    setDynamicModels([]);
     setIsLoadingModels(true);
     setModelLookupError(null);
     try {
       const models = await listProviderModelsCmd(config);
       setDynamicModels(models);
+      // If the currently configured model isn't in the discovered list
+      // (deprecated/fine-tuned/region-specific IDs), don't let the Select
+      // silently fall back to the placeholder while a value is still saved
+      // — surface it via the "Custom model..." free-text path instead.
+      if (config.model && !models.includes(config.model)) {
+        setIsCustomModel(true);
+        setCustomModelInput(config.model);
+      }
     } catch (err) {
       // No discovery endpoint for this provider/format, or the lookup
       // failed (bad key, network, etc) — fall back to free-text entry.
@@ -405,6 +416,11 @@ export default function AIProviders() {
                         ? { supports_tool_calling: true }
                         : { supports_tool_calling: false }; // Custom providers default to false
                     setForm({ ...form, provider_type: type, model: "", ...defaults });
+                    // Reset the custom-model escape hatch so switching type
+                    // doesn't leave stale free-text visible while form.model
+                    // is now "" (which would make handleSave silently no-op).
+                    setIsCustomModel(false);
+                    setCustomModelInput("");
                   }}
                 >
                   <SelectTrigger>
