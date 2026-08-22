@@ -7,7 +7,7 @@ jobs:
   rust-fmt-check:
     runs-on: linux-amd64
     container:
-      image: harbor.tftsr.com/tftsr/tftsr-linux-amd64:rust1.89-node22
+      image: harbor.tftsr.com/tftsr/tftsr-linux-amd64:rust1.98-node22
     steps:
       - name: Checkout
         env:
@@ -56,7 +56,7 @@ jobs:
   rust-clippy:
     runs-on: linux-amd64
     container:
-      image: harbor.tftsr.com/tftsr/tftsr-linux-amd64:rust1.89-node22
+      image: harbor.tftsr.com/tftsr/tftsr-linux-amd64:rust1.98-node22
     steps:
       - name: Checkout
         env:
@@ -92,7 +92,7 @@ jobs:
     runs-on: linux-amd64
     timeout-minutes: 90
     container:
-      image: harbor.tftsr.com/tftsr/tftsr-linux-amd64:rust1.89-node22
+      image: harbor.tftsr.com/tftsr/tftsr-linux-amd64:rust1.98-node22
     steps:
       - name: Checkout
         env:
