@@ -45,6 +45,21 @@ const emptyForm: Form = {
   keyPassphrase: "",
 };
 
+/**
+ * Clamp/validate a port value before sending it to the backend.
+ * `Number("")` is `0`, and `Number("abc")` is `NaN` -- both were
+ * previously sent verbatim (SUGGESTION H in the PR review). Falls back to
+ * the default SSH port 22 when the input isn't a valid integer in the
+ * 1..=65535 range.
+ */
+function clampPort(value: number | string): number {
+  const n = Math.trunc(Number(value));
+  if (!Number.isFinite(n) || n < 1 || n > 65535) {
+    return 22;
+  }
+  return n;
+}
+
 export function JumpServerSettings() {
   const [config, setConfig] = useState<JumpServerConfigView | null>(null);
   const [form, setForm] = useState<Form>(emptyForm);
@@ -82,7 +97,7 @@ export function JumpServerSettings() {
   const buildSaveInput = (): JumpServerSaveInput => ({
     enabled: form.enabled,
     hostname: form.hostname,
-    port: Number(form.port),
+    port: clampPort(form.port),
     username: form.username,
     // Omit (undefined) rather than send "" when the user didn't touch a
     // secret field, so the backend's "unchanged unless specified" sentinel
@@ -150,6 +165,8 @@ export function JumpServerSettings() {
               <Input
                 id="jump-port"
                 type="number"
+                min={1}
+                max={65535}
                 value={form.port}
                 onChange={(e) => set("port", Number(e.target.value))}
               />
@@ -215,7 +232,7 @@ export function JumpServerSettings() {
 
           <div className="flex gap-2">
             <Button variant="outline" disabled={busy} onClick={test}>
-              <PlugZap className="w-4 h-4 mr-1" /> Test connection
+              <PlugZap className="w-4 h-4 mr-1" /> Test saved connection
             </Button>
             <Button disabled={busy} onClick={save}>
               Save

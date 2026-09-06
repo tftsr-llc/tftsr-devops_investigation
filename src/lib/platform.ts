@@ -22,7 +22,7 @@ export function detectIsWindows(): boolean {
   if (typeof navigator === "undefined") return false;
 
   const platform = navigator.platform ?? "";
-  if (/win/i.test(platform)) return true;
+  if (/^win/i.test(platform)) return true;
 
   // `navigator.platform` can be blank/unreliable in some webview contexts;
   // fall back to the user agent string.

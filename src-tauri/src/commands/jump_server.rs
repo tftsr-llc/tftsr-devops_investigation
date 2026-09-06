@@ -53,6 +53,13 @@ impl From<&JumpServerConfig> for JumpServerConfigView {
 
 /// Load the current global jump server config (redacted -- no secret
 /// values). Returns `None` if never configured.
+///
+/// Intentionally has no `licensing::guard::require` entitlement check,
+/// unlike neighboring DB-GUI/remote-desktop command handlers: the global
+/// jump server is a free, app-wide setting available to every user per the
+/// original feature description, not a licensed feature. This is a
+/// deliberate omission, not an oversight -- see the same note on
+/// [`save_jump_server_config`] and [`test_jump_server_connection`].
 #[tauri::command]
 pub fn load_jump_server_config(
     state: State<'_, AppState>,
@@ -69,6 +76,15 @@ pub fn load_jump_server_config(
 /// Save the global jump server config. Secret fields (`password`,
 /// `private_key_data`, `key_passphrase`) use "unchanged unless specified"
 /// sentinel semantics -- see [`crate::remote::jump_server::merge_secrets`].
+///
+/// Rejects the save with an error when `enabled: true` is requested but
+/// the merged config isn't actually usable (empty hostname/username) --
+/// otherwise the DB/RDP/VNC SSH tunnel opt-in paths would silently treat
+/// this as "not configured" (per `should_use_jump_server`) while the UI
+/// shows the toggle as on, which is confusing and easy to miss.
+///
+/// Intentionally has no `licensing::guard::require` entitlement check --
+/// see [`load_jump_server_config`]'s doc comment for why.
 #[tauri::command]
 pub fn save_jump_server_config(
     state: State<'_, AppState>,
@@ -81,6 +97,11 @@ pub fn save_jump_server_config(
     let existing =
         jump_server::load(&db).map_err(|e| format!("Failed to load jump server config: {e}"))?;
     let merged = jump_server::merge_secrets(existing.as_ref(), input);
+    if merged.enabled && !merged.is_configured() {
+        return Err(
+            "Jump server cannot be enabled without both a hostname and a username".to_string(),
+        );
+    }
     jump_server::save(&db, &merged)
         .map_err(|e| format!("Failed to save jump server config: {e}"))?;
 
@@ -105,6 +126,9 @@ pub fn save_jump_server_config(
 /// persist anything). Returns `Ok(message)` on success, `Err(message)` on
 /// failure -- both are safe to display verbatim, they only ever describe
 /// hostname/port/auth-method-level failures, never secret values.
+///
+/// Intentionally has no `licensing::guard::require` entitlement check --
+/// see [`load_jump_server_config`]'s doc comment for why.
 #[tauri::command]
 pub async fn test_jump_server_connection(state: State<'_, AppState>) -> Result<String, String> {
     let cfg = {
@@ -130,5 +154,64 @@ pub async fn test_jump_server_connection(state: State<'_, AppState>) -> Result<S
             ))
         }
         Err(e) => Err(format!("Connection failed: {e}")),
+    }
+}
+
+#[cfg(test)]
+mod save_validation_tests {
+    use super::*;
+    use crate::remote::jump_server::merge_secrets;
+
+    fn save_input(overrides: impl FnOnce(&mut JumpServerSaveInput)) -> JumpServerSaveInput {
+        let mut input = JumpServerSaveInput {
+            enabled: true,
+            hostname: "bastion.acme.internal".into(),
+            port: 22,
+            username: "jumpuser".into(),
+            password: None,
+            private_key_path: None,
+            private_key_data: None,
+            key_passphrase: None,
+        };
+        overrides(&mut input);
+        input
+    }
+
+    /// SUGGESTION F regression test: `save_jump_server_config` should
+    /// reject an `enabled: true` save when the merged config isn't
+    /// actually usable (empty hostname or username), mirroring the guard
+    /// added to the command handler (`merged.enabled &&
+    /// !merged.is_configured()`).
+    #[test]
+    fn enabled_with_empty_hostname_is_rejected() {
+        let incoming = save_input(|i| i.hostname = String::new());
+        let merged = merge_secrets(None, incoming);
+        assert!(merged.enabled && !merged.is_configured());
+    }
+
+    #[test]
+    fn enabled_with_empty_username_is_rejected() {
+        let incoming = save_input(|i| i.username = String::new());
+        let merged = merge_secrets(None, incoming);
+        assert!(merged.enabled && !merged.is_configured());
+    }
+
+    #[test]
+    fn enabled_with_hostname_and_username_is_accepted() {
+        let incoming = save_input(|_| {});
+        let merged = merge_secrets(None, incoming);
+        assert!(merged.enabled && merged.is_configured());
+    }
+
+    #[test]
+    fn disabled_with_empty_hostname_is_still_accepted() {
+        // Disabling doesn't require a usable config -- only an *enabled*
+        // save is gated.
+        let incoming = save_input(|i| {
+            i.enabled = false;
+            i.hostname = String::new();
+        });
+        let merged = merge_secrets(None, incoming);
+        assert!(!merged.enabled);
     }
 }

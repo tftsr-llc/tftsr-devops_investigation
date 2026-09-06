@@ -64,7 +64,7 @@ describe("JumpServerSettings", () => {
     render(<JumpServerSettings />);
     await waitFor(() => expect(screen.getByLabelText("Host")).toHaveValue("bastion.acme.internal"));
     fireEvent.change(screen.getByLabelText("Password"), { target: { value: "new-secret-pw" } });
-    const saveBtn = await screen.findByRole("button", { name: /Save/i });
+    const saveBtn = await screen.findByRole("button", { name: /^Save$/i });
     fireEvent.click(saveBtn);
     await waitFor(() =>
       expect(mockInvoke).toHaveBeenCalledWith(
@@ -84,7 +84,7 @@ describe("JumpServerSettings", () => {
     wire({ has_password: true });
     render(<JumpServerSettings />);
     await waitFor(() => expect(screen.getByLabelText("Host")).toHaveValue("bastion.acme.internal"));
-    const saveBtn = await screen.findByRole("button", { name: /Save/i });
+    const saveBtn = await screen.findByRole("button", { name: /^Save$/i });
     fireEvent.click(saveBtn);
     await waitFor(() => expect(mockInvoke).toHaveBeenCalledWith("save_jump_server_config", expect.anything()));
     const call = mockInvoke.mock.calls.find((c) => c[0] === "save_jump_server_config");
@@ -97,12 +97,27 @@ describe("JumpServerSettings", () => {
     await waitFor(() => expect(screen.getByLabelText("Host")).toHaveValue("bastion.acme.internal"));
     const toggle = screen.getByRole("checkbox", { name: /enable global jump server/i });
     fireEvent.click(toggle);
-    const saveBtn = await screen.findByRole("button", { name: /Save/i });
+    const saveBtn = await screen.findByRole("button", { name: /^Save$/i });
     fireEvent.click(saveBtn);
     await waitFor(() =>
       expect(mockInvoke).toHaveBeenCalledWith(
         "save_jump_server_config",
         expect.objectContaining({ input: expect.objectContaining({ enabled: true }) }),
+      ),
+    );
+  });
+
+  it("clamps an invalid port to 22 before saving (SUGGESTION H)", async () => {
+    wire();
+    render(<JumpServerSettings />);
+    await waitFor(() => expect(screen.getByLabelText("Host")).toHaveValue("bastion.acme.internal"));
+    fireEvent.change(screen.getByLabelText("Port"), { target: { value: "" } });
+    const saveBtn = await screen.findByRole("button", { name: /^Save$/i });
+    fireEvent.click(saveBtn);
+    await waitFor(() =>
+      expect(mockInvoke).toHaveBeenCalledWith(
+        "save_jump_server_config",
+        expect.objectContaining({ input: expect.objectContaining({ port: 22 }) }),
       ),
     );
   });
@@ -125,7 +140,7 @@ describe("JumpServerSettings", () => {
       return Promise.resolve(null);
     });
     render(<JumpServerSettings />);
-    const btn = await screen.findByRole("button", { name: /Test connection/i });
+    const btn = await screen.findByRole("button", { name: /Test saved connection/i });
     fireEvent.click(btn);
     await waitFor(() => expect(mockInvoke).toHaveBeenCalledWith("test_jump_server_connection"));
   });
