@@ -8,6 +8,14 @@ jobs:
     runs-on: linux-amd64
     container:
       image: harbor.tftsr.com/tftsr/tftsr-linux-amd64:rust1.98-node22
+    env:
+      # Pin CARGO_HOME instead of trusting the image's value. Verified by running
+      # the job images directly: tftsr-linux-amd64 and tftsr-windows-cross both
+      # inherit CARGO_HOME=/usr/local/cargo from `rust:1.98-slim`, while
+      # tftsr-linux-arm64 leaves it unset (so cargo defaults to ~/.cargo). The
+      # images disagree, so any hard-coded cache path is a silent no-op on at
+      # least one of them. Pinning it here makes the cached path image-independent.
+      CARGO_HOME: ${{ github.workspace }}/.cargo
     steps:
       - name: Checkout
         env:
@@ -30,19 +38,21 @@ jobs:
           fi
           git checkout FETCH_HEAD
       # fmt only needs the crates index/sources to resolve a lockfile -- it never
-      # compiles anything, so target/ is deliberately NOT cached here.
-      # ~/.cargo/bin is excluded from all Rust caches in this file so a restored
+      # compiles anything, so target/ is neither saved NOR restorable here: this
+      # job's key namespace (`linux-amd64-cargo-fmt-`) is disjoint from the build
+      # jobs' (`linux-amd64-cargo-build-`), so a cold fmt key can never restore a
+      # multi-GB target/ archive it would not use.
+      # $CARGO_HOME/bin is excluded from all Rust caches in this file so a restored
       # cache can never clobber the toolchain baked into the container image.
       - name: Cache cargo registry
         uses: actions/cache@v4
         with:
           path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: ${{ runner.os }}-cargo-fmt-${{ hashFiles('src-tauri/Cargo.lock') }}
+            ${{ github.workspace }}/.cargo/registry
+            ${{ github.workspace }}/.cargo/git
+          key: linux-amd64-cargo-fmt-${{ hashFiles('src-tauri/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-fmt-
-            ${{ runner.os }}-cargo-
+            linux-amd64-cargo-fmt-
       - name: Install dependencies with retry
         run: |
           for i in 1 2 3; do
@@ -63,6 +73,9 @@ jobs:
     runs-on: linux-amd64
     container:
       image: harbor.tftsr.com/tftsr/tftsr-linux-amd64:rust1.98-node22
+    env:
+      # See rust-fmt-check for why CARGO_HOME is pinned rather than inherited.
+      CARGO_HOME: ${{ github.workspace }}/.cargo
     steps:
       - name: Checkout
         env:
@@ -93,14 +106,13 @@ jobs:
         uses: actions/cache@v4
         with:
           path: |
-            ~/.cargo/registry
-            ~/.cargo/git
+            ${{ github.workspace }}/.cargo/registry
+            ${{ github.workspace }}/.cargo/git
             src-tauri/target
-          key: ${{ runner.os }}-cargo-build-clippy-${{ hashFiles('src-tauri/Cargo.lock') }}
+          key: linux-amd64-cargo-build-clippy-${{ hashFiles('src-tauri/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-build-clippy-
-            ${{ runner.os }}-cargo-build-
-            ${{ runner.os }}-cargo-
+            linux-amd64-cargo-build-clippy-
+            linux-amd64-cargo-build-
       - run: cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings
 
   rust-tests:
@@ -108,6 +120,9 @@ jobs:
     timeout-minutes: 90
     container:
       image: harbor.tftsr.com/tftsr/tftsr-linux-amd64:rust1.98-node22
+    env:
+      # See rust-fmt-check for why CARGO_HOME is pinned rather than inherited.
+      CARGO_HOME: ${{ github.workspace }}/.cargo
     steps:
       - name: Checkout
         env:
@@ -139,14 +154,13 @@ jobs:
         uses: actions/cache@v4
         with:
           path: |
-            ~/.cargo/registry
-            ~/.cargo/git
+            ${{ github.workspace }}/.cargo/registry
+            ${{ github.workspace }}/.cargo/git
             src-tauri/target
-          key: ${{ runner.os }}-cargo-build-tests-${{ hashFiles('src-tauri/Cargo.lock') }}
+          key: linux-amd64-cargo-build-tests-${{ hashFiles('src-tauri/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-build-tests-
-            ${{ runner.os }}-cargo-build-
-            ${{ runner.os }}-cargo-
+            linux-amd64-cargo-build-tests-
+            linux-amd64-cargo-build-
       - name: Run rust tests
         env:
           # CI's DinD runner container caps memory at 2GiB shared across every
