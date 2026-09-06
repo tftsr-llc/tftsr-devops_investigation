@@ -12,7 +12,7 @@ use ironrdp::pdu::gcc::KeyboardType;
 use ironrdp::pdu::rdp::capability_sets::MajorPlatformType;
 use ironrdp::pdu::rdp::client_info::PerformanceFlags;
 use ironrdp::session::image::DecodedImage;
-use ironrdp::session::{ActiveStage, ActiveStageOutput};
+use ironrdp::session::{ActiveStageBuilder, ActiveStageOutput};
 use ironrdp_input::{MouseButton, MousePosition, Scancode, WheelRotations};
 use ironrdp_pdu::input::fast_path::FastPathInputEvent;
 use serde::{Deserialize, Serialize};
@@ -236,7 +236,17 @@ impl RdpClientSession {
             st.connected = true;
         }
 
-        let mut active_stage = ActiveStage::new(connection_result);
+        let mut active_stage = ActiveStageBuilder {
+            static_channels: connection_result.static_channels,
+            user_channel_id: connection_result.user_channel_id,
+            io_channel_id: connection_result.io_channel_id,
+            message_channel_id: connection_result.message_channel_id,
+            share_id: connection_result.share_id,
+            compression_type: connection_result.compression_type,
+            enable_server_pointer: connection_result.enable_server_pointer,
+            pointer_software_rendering: connection_result.pointer_software_rendering,
+        }
+        .build();
 
         'outer: loop {
             // Non-blocking check for resize requests
@@ -495,7 +505,11 @@ impl RdpClientSession {
             domain: self.config.domain.clone(),
             enable_tls: true,
             enable_credssp: true,
-            keyboard_type: KeyboardType::IbmEnhanced,
+            // Standard RDP Security (PROTOCOL_RDP) is a legacy fallback with no modern encryption
+            // guarantees; this app always negotiates TLS/CredSSP above, so standard security must
+            // stay disabled. Flip only for known-local, non-TCP transports (e.g. named pipes).
+            enable_standard_rdp_security: false,
+            keyboard_type: KeyboardType::IBM_ENHANCED,
             keyboard_subtype: 0,
             keyboard_layout: 0,
             keyboard_functional_keys_count: 12,
@@ -505,6 +519,7 @@ impl RdpClientSession {
                 width: self.config.width as u16,
                 height: self.config.height as u16,
             },
+            monitor_layout: None,
             bitmap: None,
             client_build: 0,
             client_name: "tftsr-rdp-client".to_owned(),
@@ -516,6 +531,9 @@ impl RdpClientSession {
             request_data: None,
             autologon: false,
             enable_audio_playback: false,
+            // No audio-capture path is wired up anywhere else in this app (no rdpsnd/microphone
+            // redirection code exists), so leave client mic capture disabled.
+            enable_audio_capture: false,
             pointer_software_rendering: true,
             performance_flags: PerformanceFlags::default(),
             desktop_scale_factor: 0,
@@ -524,6 +542,13 @@ impl RdpClientSession {
             compression_type: None,
             multitransport_flags: None,
             timezone_info: ironrdp_pdu::rdp::client_info::TimezoneInfo::default(),
+            // Standard desktop session (not RemoteApp/RAIL), so a plain LAN profile and no RAIL
+            // capabilities are advertised, matching this client's existing behavior.
+            connection_type: ironrdp::pdu::gcc::ConnectionType::Lan,
+            remote_application_mode: false,
+            rail_support_level: ironrdp::pdu::rdp::capability_sets::RailSupportLevel::empty(),
+            // EGFX pipeline isn't registered as a static/dynamic channel here, so don't advertise it.
+            support_dyn_vc_gfx_protocol: false,
         }
     }
 
