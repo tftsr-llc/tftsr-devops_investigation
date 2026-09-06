@@ -29,6 +29,12 @@ export interface ConnectionFormData {
   ssh_password?: string;
   ssh_private_key?: string;
   ssh_key_passphrase?: string;
+  // Opt-in to routing this connection's SSH tunnel through the app-wide
+  // global jump server (Settings > Global Jump Server) instead of
+  // connecting directly to ssh_hostname. Defaults to true so a connection
+  // automatically benefits once an admin configures a jump server -- see
+  // `should_use_jump_server` on the backend for the exact opt-in semantics.
+  use_global_jump_server?: boolean;
 }
 
 const DB_TYPES = [
@@ -57,6 +63,11 @@ export function ConnectionForm({ connection, onSubmit, onCancel, isLoading }: Co
     ssh_password: '',
     ssh_private_key: '',
     ssh_key_passphrase: '',
+    // The backend has no persisted per-connection value to read back yet
+    // (only the DB-tunnel-test IPC call accepts this flag) -- default to
+    // "on" every time the form opens, matching the backend's own default
+    // when the caller expresses no preference.
+    use_global_jump_server: true,
   });
 
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -242,6 +253,20 @@ export function ConnectionForm({ connection, onSubmit, onCancel, isLoading }: Co
 
         {formData.ssh_enabled && (
           <div className="space-y-4 pl-6 border-l-2 border-gray-300">
+            <div className="flex items-center space-x-2">
+              <input
+                type="checkbox"
+                id="use_global_jump_server"
+                checked={formData.use_global_jump_server ?? true}
+                onChange={(e) =>
+                  setFormData({ ...formData, use_global_jump_server: e.target.checked })
+                }
+                className="rounded border-gray-300"
+              />
+              <Label htmlFor="use_global_jump_server">
+                Use global jump server (Settings &gt; Global Jump Server), if configured
+              </Label>
+            </div>
             <div className="grid grid-cols-2 gap-4">
               <div>
                 <Label htmlFor="ssh_hostname">SSH Hostname *</Label>

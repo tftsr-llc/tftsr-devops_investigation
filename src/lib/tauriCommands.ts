@@ -2367,3 +2367,50 @@ export const deactivateLicenseCmd = () => invoke<void>("deactivate_license");
  * either way; this is purely a UX affordance. */
 export const licenseEnforcementEnabledCmd = () =>
   invoke<boolean>("license_enforcement_enabled");
+
+// ─── Global Jump Server (SSH bastion) ───────────────────────────────────────
+
+/** Redacted view of the global jump server config -- secrets are never
+ * returned as plaintext, only `has_*` booleans indicating whether one is
+ * stored, so this can be held safely in React state / persisted stores
+ * without ever risking a plaintext secret round-tripping through
+ * localStorage. Mirrors `commands::jump_server::JumpServerConfigView`. */
+export interface JumpServerConfigView {
+  enabled: boolean;
+  hostname: string;
+  port: number;
+  username: string;
+  has_password: boolean;
+  private_key_path: string | null;
+  has_private_key_data: boolean;
+  has_key_passphrase: boolean;
+}
+
+/** Wire shape for saving the jump server config. Secret fields use
+ * "unchanged unless specified" sentinel semantics matching the backend
+ * (`remote::jump_server::JumpServerSaveInput` /
+ * `remote::jump_server::merge_secrets`):
+ * - omit the field (`undefined`) -> keep whatever secret is already stored.
+ * - `""` (empty string) -> explicitly clear the stored secret.
+ * - non-empty string -> set/replace the stored secret.
+ * This means the frontend never needs to hold or resend a previously-saved
+ * secret just to leave it alone. */
+export interface JumpServerSaveInput {
+  enabled: boolean;
+  hostname: string;
+  port: number;
+  username: string;
+  password?: string;
+  private_key_path?: string;
+  private_key_data?: string;
+  key_passphrase?: string;
+}
+
+export const loadJumpServerConfigCmd = () =>
+  invoke<JumpServerConfigView | null>("load_jump_server_config");
+
+export const saveJumpServerConfigCmd = (input: JumpServerSaveInput) =>
+  invoke<void>("save_jump_server_config", { input });
+
+export const testJumpServerConnectionCmd = () =>
+  invoke<string>("test_jump_server_connection");

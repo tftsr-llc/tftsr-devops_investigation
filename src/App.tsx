@@ -26,6 +26,7 @@ import {
   Database,
   Wrench,
   KeyRound,
+  Network,
 } from "lucide-react";
 import { Toaster } from "sonner";
 import { SidebarNav, type NavItem } from "@/components/SidebarNav";
@@ -86,6 +87,7 @@ import { EntitlementErrorHandler } from "@/components/EntitlementErrorHandler";
 import { RequireEntitlement } from "@/components/RequireEntitlement";
 import { TeamPage } from "@/pages/Team/TeamPage";
 import { AuditOffloadSettings } from "@/pages/Settings/AuditOffload";
+import { JumpServerSettings } from "@/pages/Settings/JumpServerSettings";
 import { ENTITLEMENTS } from "@/lib/entitlements";
 import { RouteErrorBoundary } from "@/components/RouteErrorBoundary";
 
@@ -171,6 +173,7 @@ const settingsNavItem: NavItem = {
     { id: "settings-mcp", to: "/settings/mcp", icon: Plug, label: "MCP Servers", entitlement: ENTITLEMENTS.AGENTIC },
     { id: "settings-security", to: "/settings/security", icon: Shield, label: "Security" },
     { id: "settings-offload", to: "/settings/audit-offload", icon: Database, label: "Audit Offload", entitlement: ENTITLEMENTS.AUDIT_OFFLOAD },
+    { id: "settings-jump-server", to: "/settings/jump-server", icon: Network, label: "Global Jump Server" },
     { id: "settings-updater", to: "/settings/updater", icon: RefreshCw, label: "Updater" },
     { id: "settings-license", to: "/settings/license", icon: KeyRound, label: "License" },
     { id: "settings-proxmox", to: "/settings/proxmox", icon: Settings, label: "Proxmox" },
@@ -333,6 +336,7 @@ export default function App() {
             <Route path="/remote" element={<RequireEntitlement code={ENTITLEMENTS.REMOTE_DESKTOP}><RemoteDesktopPageAlt /></RequireEntitlement>} />
             <Route path="/team" element={<RequireEntitlement code={ENTITLEMENTS.TEAM_AUDIT}><TeamPage /></RequireEntitlement>} />
             <Route path="/settings/audit-offload" element={<RequireEntitlement code={ENTITLEMENTS.AUDIT_OFFLOAD}><AuditOffloadSettings /></RequireEntitlement>} />
+            <Route path="/settings/jump-server" element={<JumpServerSettings />} />
             <Route path="/settings/providers" element={<AIProviders />} />
             <Route path="/settings/ollama" element={<Ollama />} />
             <Route path="/settings/shell" element={<RequireEntitlement code={ENTITLEMENTS.KUBERNETES}><ShellExecution /></RequireEntitlement>} />

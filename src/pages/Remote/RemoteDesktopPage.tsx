@@ -55,6 +55,12 @@ interface ConnectionFormData {
   ssh_password: string;
   ssh_key_data: string;
   ssh_key_passphrase: string;
+  // Opt-in to routing this connection's SSH tunnel through the app-wide
+  // global jump server (Settings > Global Jump Server). Purely a UI-level
+  // preference today -- not yet persisted to a backend column, so it isn't
+  // sent on save (see the App.tsx/tauriCommands.ts follow-up note). Kept
+  // separate from ssh_enabled so toggling SSH off/on doesn't lose it.
+  use_global_jump_server: boolean;
   resolution: string;
   auto_resize: boolean;
   stretch_to_fill: boolean;
@@ -75,6 +81,7 @@ const defaultForm = (): ConnectionFormData => ({
   ssh_password: '',
   ssh_key_data: '',
   ssh_key_passphrase: '',
+  use_global_jump_server: true,
   resolution: '1920x1080',
   auto_resize: true,
   stretch_to_fill: false,
@@ -189,6 +196,7 @@ export function ConnectionForm({ initial, onSave, onCancel, title, isEdit = fals
             <div className="space-y-3 pt-3">
               <div className="flex items-center gap-2">
                 <Switch
+                  aria-label="Enable SSH tunnel"
                   checked={form.ssh_enabled}
                   onCheckedChange={(v) => set('ssh_enabled', v)}
                 />
@@ -196,6 +204,14 @@ export function ConnectionForm({ initial, onSave, onCancel, title, isEdit = fals
               </div>
               {form.ssh_enabled && (
                 <>
+                  <div className="flex items-center gap-2">
+                    <Switch
+                      aria-label="Use global jump server, if configured"
+                      checked={form.use_global_jump_server}
+                      onCheckedChange={(v) => set('use_global_jump_server', v)}
+                    />
+                    <Label>Use global jump server, if configured</Label>
+                  </div>
                   <div className="grid grid-cols-3 gap-3">
                     <div className="col-span-2 space-y-1">
                       <Label htmlFor="cf-ssh-hostname">SSH Host</Label>
