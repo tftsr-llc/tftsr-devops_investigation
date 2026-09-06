@@ -18,6 +18,7 @@ import {
   Sun,
   Moon,
   Terminal,
+  SquareTerminal,
   FileCode,
   RefreshCw,
   Server,
@@ -26,10 +27,13 @@ import {
   Database,
   Wrench,
   KeyRound,
+  Network,
 } from "lucide-react";
 import { Toaster } from "sonner";
 import { SidebarNav, type NavItem } from "@/components/SidebarNav";
 import { useSettingsStore } from "@/stores/settingsStore";
+import { useBottomPanelStore, BottomPanelTabType } from "@/stores/bottomPanelStore";
+import { BottomPanel } from "@/components/BottomPanel";
 import {
   getAppVersionCmd,
   loadAiProvidersCmd,
@@ -86,6 +90,7 @@ import { EntitlementErrorHandler } from "@/components/EntitlementErrorHandler";
 import { RequireEntitlement } from "@/components/RequireEntitlement";
 import { TeamPage } from "@/pages/Team/TeamPage";
 import { AuditOffloadSettings } from "@/pages/Settings/AuditOffload";
+import { JumpServerSettings } from "@/pages/Settings/JumpServerSettings";
 import { ENTITLEMENTS } from "@/lib/entitlements";
 import { RouteErrorBoundary } from "@/components/RouteErrorBoundary";
 
@@ -171,6 +176,7 @@ const settingsNavItem: NavItem = {
     { id: "settings-mcp", to: "/settings/mcp", icon: Plug, label: "MCP Servers", entitlement: ENTITLEMENTS.AGENTIC },
     { id: "settings-security", to: "/settings/security", icon: Shield, label: "Security" },
     { id: "settings-offload", to: "/settings/audit-offload", icon: Database, label: "Audit Offload", entitlement: ENTITLEMENTS.AUDIT_OFFLOAD },
+    { id: "settings-jump-server", to: "/settings/jump-server", icon: Network, label: "Global Jump Server" },
     { id: "settings-updater", to: "/settings/updater", icon: RefreshCw, label: "Updater" },
     { id: "settings-license", to: "/settings/license", icon: KeyRound, label: "License" },
     { id: "settings-proxmox", to: "/settings/proxmox", icon: Settings, label: "Proxmox" },
@@ -189,6 +195,15 @@ export default function App() {
     pii_enabled_patterns,
   } = useSettingsStore();
   const cleanupDone = useRef(false);
+  const openLocalTerminalTab = useBottomPanelStore((s) => s.openTab);
+  const handleNewLocalTerminal = React.useCallback(() => {
+    openLocalTerminalTab({
+      type: BottomPanelTabType.LOCAL_TERMINAL,
+      key: crypto.randomUUID(),
+      title: "Terminal",
+      data: {},
+    });
+  }, [openLocalTerminalTab]);
 
   useEffect(() => {
     getAppVersionCmd().then(setAppVersion).catch(() => {});
@@ -286,6 +301,22 @@ export default function App() {
               }
             />
 
+            {/* Local terminal — a plain, non-Kubernetes-scoped terminal on
+                the user's machine. Opened via the bottom dock panel, same
+                pattern as the k8s-scoped "New Terminal" entry point in
+                KubernetesPage, but available from every page since this
+                terminal has nothing to do with any cluster. */}
+            <button
+              type="button"
+              onClick={handleNewLocalTerminal}
+              aria-label="New local terminal"
+              title="New local terminal"
+              className="flex items-center gap-3 w-full px-3 py-2 rounded-md text-sm font-medium text-muted-foreground hover:bg-accent hover:text-accent-foreground transition-colors"
+            >
+              <SquareTerminal className="w-4 h-4 shrink-0" />
+              {!collapsed && <span>Terminal</span>}
+            </button>
+
             {/* Settings section */}
             <div className="pt-4">
               <SidebarNav
@@ -333,6 +364,7 @@ export default function App() {
             <Route path="/remote" element={<RequireEntitlement code={ENTITLEMENTS.REMOTE_DESKTOP}><RemoteDesktopPageAlt /></RequireEntitlement>} />
             <Route path="/team" element={<RequireEntitlement code={ENTITLEMENTS.TEAM_AUDIT}><TeamPage /></RequireEntitlement>} />
             <Route path="/settings/audit-offload" element={<RequireEntitlement code={ENTITLEMENTS.AUDIT_OFFLOAD}><AuditOffloadSettings /></RequireEntitlement>} />
+            <Route path="/settings/jump-server" element={<JumpServerSettings />} />
             <Route path="/settings/providers" element={<AIProviders />} />
             <Route path="/settings/ollama" element={<Ollama />} />
             <Route path="/settings/shell" element={<RequireEntitlement code={ENTITLEMENTS.KUBERNETES}><ShellExecution /></RequireEntitlement>} />
@@ -380,6 +412,7 @@ export default function App() {
           </RouteErrorBoundary>
         </main>
       </div>
+      <BottomPanel />
       <Toaster richColors position="top-right" />
     </>
   );

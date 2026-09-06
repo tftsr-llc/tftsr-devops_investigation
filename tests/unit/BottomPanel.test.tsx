@@ -14,6 +14,9 @@ vi.mock("@/components/dock/LogsTab", () => ({
 vi.mock("@/components/dock/TerminalTab", () => ({
   TerminalTab: () => <div data-testid="terminal-tab-stub">terminal</div>,
 }));
+vi.mock("@/components/dock/LocalTerminalTab", () => ({
+  LocalTerminalTab: () => <div data-testid="local-terminal-tab-stub">local-terminal</div>,
+}));
 vi.mock("@/components/dock/YamlEditorTab", () => ({
   YamlEditorTab: () => <div data-testid="yaml-tab-stub">yaml</div>,
 }));
@@ -119,6 +122,17 @@ describe("BottomPanel keyboard shortcuts", () => {
     const id = useBottomPanelStore.getState().openTab({
       type: BottomPanelTabType.TERMINAL,
       title: "term",
+    });
+    render(<BottomPanel />);
+
+    fireEvent.keyDown(window, { key: "w", ctrlKey: true });
+    expect(useBottomPanelStore.getState().tabs.find((t) => t.id === id)).toBeDefined();
+  });
+
+  it("Ctrl+W does NOT close a local terminal tab either (WARNING #3 regression)", () => {
+    const id = useBottomPanelStore.getState().openTab({
+      type: BottomPanelTabType.LOCAL_TERMINAL,
+      title: "local-term",
     });
     render(<BottomPanel />);
 

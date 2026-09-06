@@ -1062,12 +1062,27 @@ pub async fn extract_cookies_from_webview(
 
 // ─── Manual Token Authentication (Token Mode) ───────────────────────────────
 
-#[derive(Debug, Serialize, Deserialize)]
+/// `Debug` is implemented manually (never derived) to redact `token` --
+/// this struct carries the raw plaintext API key/PAT straight off the IPC
+/// boundary, matching `SshTunnelConfig`'s redaction pattern in
+/// `remote/ssh_tunnel.rs`.
+#[derive(Clone, Serialize, Deserialize)]
 pub struct TokenAuthRequest {
     pub service: String,
     pub token: String,
     pub token_type: String, // "Bearer", "Basic", "api_token"
     pub base_url: String,
+}
+
+impl std::fmt::Debug for TokenAuthRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TokenAuthRequest")
+            .field("service", &self.service)
+            .field("token", &"<redacted>")
+            .field("token_type", &self.token_type)
+            .field("base_url", &self.base_url)
+            .finish()
+    }
 }
 
 /// Store a manually provided token (API key, PAT, etc.)
@@ -1513,4 +1528,23 @@ pub async fn add_ado_comment(
         &comment_text,
     )
     .await
+}
+
+#[cfg(test)]
+mod secret_redaction_tests {
+    use super::*;
+
+    #[test]
+    fn token_auth_request_debug_redacts_token() {
+        let req = TokenAuthRequest {
+            service: "servicenow".to_string(),
+            token: "plaintext-api-token".to_string(),
+            token_type: "Bearer".to_string(),
+            base_url: "https://acme.service-now.com".to_string(),
+        };
+        let rendered = format!("{req:?}");
+        assert!(!rendered.contains("plaintext-api-token"));
+        assert!(rendered.contains("<redacted>"));
+        assert!(rendered.contains("servicenow"));
+    }
 }

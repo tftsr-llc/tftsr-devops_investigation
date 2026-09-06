@@ -37,6 +37,34 @@ fn resolve_shell_path() -> String {
     }
 }
 
+/// Validates a user-supplied Windows shell choice against a fixed
+/// allowlist and maps it to the concrete executable name. This is the
+/// critical command-injection control for the local terminal tool's
+/// Windows path: the raw string coming from the frontend picker (via the
+/// Tauri command) MUST pass through here — and be rejected on any
+/// mismatch — before it can ever reach `CommandBuilder::new`. Only the
+/// two exact tokens `"cmd"` and `"powershell"` are accepted; everything
+/// else (empty string, different case, trailing/leading whitespace,
+/// shell metacharacters, path traversal, etc.) is an error.
+///
+/// Compiled on Windows targets (where `spawn_local_terminal` actually
+/// calls it) *and* under `cfg(test)` on every platform, so the allowlist
+/// logic itself is unit-tested on every CI runner (Linux/macOS included)
+/// even though the Windows executables it returns only make sense on
+/// Windows. Plain `cfg(not(test))` non-Windows builds don't compile this
+/// function at all — it has no caller there, and compiling it unused
+/// would trip `-D warnings` (`dead_code`).
+#[cfg(any(target_os = "windows", test))]
+fn validate_windows_shell_choice(choice: &str) -> Result<&'static str> {
+    match choice {
+        "cmd" => Ok("cmd.exe"),
+        "powershell" => Ok("powershell.exe"),
+        other => Err(anyhow::anyhow!(
+            "Invalid shell choice '{other}': must be exactly 'cmd' or 'powershell'"
+        )),
+    }
+}
+
 /// PTY session handle with I/O streams
 pub struct PtySession {
     /// PTY pair (master + child)
@@ -151,6 +179,39 @@ impl PtySession {
         }
 
         Self::spawn_with(&shell_path, Vec::new(), env, cwd)
+    }
+
+    /// Spawn a generic local-machine terminal — the non-Kubernetes-scoped
+    /// counterpart to `spawn_shell`. No KUBECONFIG is ever exported here;
+    /// this session has nothing to do with any cluster.
+    ///
+    /// - Unix (Linux/macOS): reuses `resolve_shell_path()`'s existing Unix
+    ///   branch (`$SHELL`, falling back to `/bin/bash`). `shell_choice` is
+    ///   ignored entirely on this path — there is nothing to validate or
+    ///   act on.
+    /// - Windows: `shell_choice` MUST be `Some("cmd")` or
+    ///   `Some("powershell")` — the frontend is required to have already
+    ///   shown the user an explicit picker before calling this (see
+    ///   `resolve_shell_path()`'s Windows branch, which auto-detects
+    ///   silently and is intentionally NOT reused here). The raw string is
+    ///   validated through the `validate_windows_shell_choice` allowlist
+    ///   before it ever reaches `CommandBuilder::new` — never pass an
+    ///   unvalidated/arbitrary string into the command path. `None` or any
+    ///   value outside the allowlist is a hard error on Windows.
+    pub fn spawn_local_terminal(shell_choice: Option<&str>, cwd: Option<&str>) -> Result<Self> {
+        #[cfg(target_os = "windows")]
+        {
+            let choice = shell_choice
+                .context("shell_choice is required on Windows (must be 'cmd' or 'powershell')")?;
+            let shell_path = validate_windows_shell_choice(choice)?;
+            Self::spawn_with(shell_path, Vec::new(), Vec::new(), cwd)
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = shell_choice; // Unix ignores the Windows-only choice.
+            let shell_path = resolve_shell_path();
+            Self::spawn_with(&shell_path, Vec::new(), Vec::new(), cwd)
+        }
     }
 
     /// Spawn kubectl attach session
@@ -410,6 +471,136 @@ mod tests {
 
         // Resize should succeed
         assert!(session.resize(40, 120).is_ok(), "Failed to resize PTY");
+    }
+
+    // ── spawn_local_terminal / validate_windows_shell_choice ──────────────
+    //
+    // These tests cover the new, non-Kubernetes-scoped local terminal path.
+    // `validate_windows_shell_choice` is declared without a `cfg(windows)`
+    // gate specifically so the allowlist logic — the critical
+    // command-injection control — is exercised on every CI runner
+    // (Linux/macOS included), not just Windows.
+
+    #[test]
+    fn test_validate_windows_shell_choice_cmd() {
+        assert_eq!(validate_windows_shell_choice("cmd").unwrap(), "cmd.exe");
+    }
+
+    #[test]
+    fn test_validate_windows_shell_choice_powershell() {
+        assert_eq!(
+            validate_windows_shell_choice("powershell").unwrap(),
+            "powershell.exe"
+        );
+    }
+
+    #[test]
+    fn test_validate_windows_shell_choice_rejects_non_allowlisted_values() {
+        // Anything outside the exact two allowed tokens must be rejected —
+        // including values that look "close" to legitimate ones, and
+        // classic command-injection payloads. None of these should ever
+        // reach `CommandBuilder::new`.
+        let malicious_or_invalid = [
+            "",
+            "Cmd",
+            "CMD",
+            "PowerShell",
+            "cmd.exe",
+            "powershell.exe",
+            "sh",
+            "bash",
+            "cmd.exe; rm -rf /",
+            "powershell.exe -Command calc.exe",
+            "cmd && calc.exe",
+            "cmd\ncalc.exe",
+            "../../../Windows/System32/cmd.exe",
+            "cmd ",
+            " cmd",
+        ];
+        for value in malicious_or_invalid {
+            let result = validate_windows_shell_choice(value);
+            assert!(
+                result.is_err(),
+                "Expected '{value}' to be rejected by the shell_choice allowlist"
+            );
+        }
+    }
+
+    // ── spawn_local_terminal (Unix-only) ──────────────────────────────────
+    //
+    // SUGGESTION D in the PR review: these tests were implicitly Unix-only
+    // -- they assume a POSIX shell, `pwd`, and the `/tmp` path -- but were
+    // compiled and run on every target. Gated with `#[cfg(unix)]` so a
+    // Windows test run doesn't fail on assumptions that were never meant to
+    // hold there. (`validate_windows_shell_choice` above stays
+    // cross-platform, since it's pure string validation.)
+
+    #[cfg(unix)]
+    #[test]
+    fn test_spawn_local_terminal_default_shell_is_alive() {
+        // On non-Windows, shell_choice is ignored entirely — even an
+        // arbitrary/garbage value must not affect anything, since the Unix
+        // branch never looks at it.
+        let mut session =
+            PtySession::spawn_local_terminal(Some("not-a-real-choice"), None).unwrap();
+        assert!(session.is_alive(), "Local terminal session should be alive");
+        session.kill().ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_spawn_local_terminal_none_shell_choice_on_unix() {
+        let mut session = PtySession::spawn_local_terminal(None, None).unwrap();
+        assert!(session.is_alive(), "Local terminal session should be alive");
+        session.kill().ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_spawn_local_terminal_respects_cwd() {
+        let mut session = PtySession::spawn_local_terminal(None, Some("/tmp")).unwrap();
+        session.write(b"pwd\n").unwrap();
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut accumulated = String::new();
+        while std::time::Instant::now() < deadline {
+            let output = session.read().unwrap();
+            accumulated.push_str(&String::from_utf8_lossy(&output));
+            if accumulated.contains("/tmp") {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+
+        session.kill().ok();
+
+        // SUGGESTION D: the old assertion was
+        // `contains("/tmp") || accumulated.is_empty()`, which passed
+        // vacuously whenever the PTY produced nothing at all -- i.e. it
+        // could never actually catch a broken cwd. Assert we got *some*
+        // output first (a real signal that the shell ran), and only then
+        // assert on its content.
+        assert!(
+            !accumulated.is_empty(),
+            "PTY produced no output at all within the deadline; \
+             cannot verify cwd (shell failed to start?)"
+        );
+        assert!(
+            accumulated.contains("/tmp"),
+            "Expected cwd '/tmp' in shell output, got: {accumulated:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_spawn_local_terminal_kill_and_resize() {
+        let session = PtySession::spawn_local_terminal(None, None).unwrap();
+        assert!(session.resize(30, 100).is_ok(), "Failed to resize PTY");
+
+        let mut session = session;
+        assert!(session.kill().is_ok(), "Failed to kill session");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(!session.is_alive(), "Session should be dead after kill");
     }
 
     #[test]

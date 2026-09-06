@@ -332,7 +332,15 @@ mod tests {
 // ─── Database Connection Management ─────────────────────────────────────────
 
 /// Parameters for creating a database connection
-#[derive(Debug, Clone, Serialize, Deserialize)]
+///
+/// `Debug` is implemented manually (never derived) to redact secret material
+/// (`password`, `ssh_password`, `ssh_private_key`, `ssh_key_passphrase`) --
+/// this struct is the direct IPC deserialization target for
+/// `create_database_connection` and holds real plaintext credentials before
+/// they're ever encrypted, so an accidental `{:?}`/tracing log must never
+/// expose them. Matches `SshTunnelConfig`'s redaction pattern in
+/// `remote/ssh_tunnel.rs`.
+#[derive(Clone, Serialize, Deserialize)]
 pub struct CreateConnectionParams {
     pub name: String,
     pub db_type: String,
@@ -354,6 +362,40 @@ pub struct CreateConnectionParams {
     pub ssh_password: Option<String>,
     pub ssh_private_key: Option<String>,
     pub ssh_key_passphrase: Option<String>,
+}
+
+impl std::fmt::Debug for CreateConnectionParams {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let redacted_opt = |opt: &Option<String>| match opt {
+            Some(_) => "Some(<redacted>)",
+            None => "None",
+        };
+        f.debug_struct("CreateConnectionParams")
+            .field("name", &self.name)
+            .field("db_type", &self.db_type)
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("database_name", &self.database_name)
+            .field("username", &self.username)
+            .field("password", &"<redacted>")
+            .field("ssl_enabled", &self.ssl_enabled)
+            .field("ssl_ca_cert_path", &self.ssl_ca_cert_path)
+            .field("ssl_client_cert_path", &self.ssl_client_cert_path)
+            .field("ssl_client_key_path", &self.ssl_client_key_path)
+            .field("connection_options", &self.connection_options)
+            .field("ssh_enabled", &self.ssh_enabled)
+            .field("ssh_hostname", &self.ssh_hostname)
+            .field("ssh_port", &self.ssh_port)
+            .field("ssh_username", &self.ssh_username)
+            .field("ssh_auth_method", &self.ssh_auth_method)
+            .field("ssh_password", &redacted_opt(&self.ssh_password))
+            .field("ssh_private_key", &redacted_opt(&self.ssh_private_key))
+            .field(
+                "ssh_key_passphrase",
+                &redacted_opt(&self.ssh_key_passphrase),
+            )
+            .finish()
+    }
 }
 
 /// Create a new database connection
@@ -439,6 +481,14 @@ pub async fn create_database_connection(
         } else {
             None
         },
+        // New connections opt in by default, matching
+        // `DatabaseConnection::new()` and the form's default for new
+        // connections. `establish_db_ssh_tunnel` later persists whatever the
+        // user actually chose. Note `should_use_jump_server(Some(true), ..)`
+        // and `should_use_jump_server(None, ..)` behave identically, so this
+        // is not a behavior change -- it just makes the value we return match
+        // what we persist.
+        use_global_jump_server: true,
         created_at: chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string(),
         updated_at: chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string(),
     };
@@ -456,13 +506,15 @@ pub async fn create_database_connection(
                 ssl_enabled, ssl_ca_cert_path, ssl_client_cert_path, ssl_client_key_path, connection_options,
                 ssh_enabled, ssh_hostname, ssh_port, ssh_username, ssh_auth_method,
                 ssh_password_encrypted, ssh_private_key_encrypted, ssh_key_passphrase_encrypted,
+                use_global_jump_server,
                 created_at, updated_at
             ) VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8,
                 ?9, ?10, ?11, ?12, ?13,
                 ?14, ?15, ?16, ?17, ?18,
                 ?19, ?20, ?21,
-                ?22, ?23
+                ?22,
+                ?23, ?24
             )",
             rusqlite::params![
                 connection.id,
@@ -486,6 +538,7 @@ pub async fn create_database_connection(
                 encrypted_ssh_password,
                 encrypted_ssh_private_key,
                 encrypted_ssh_key_passphrase,
+                if connection.use_global_jump_server { 1 } else { 0 },
                 connection.created_at,
                 connection.updated_at,
             ],
@@ -522,7 +575,11 @@ pub async fn create_database_connection(
 }
 
 /// Parameters for updating a database connection
-#[derive(Debug, Clone, Serialize, Deserialize)]
+///
+/// `Debug` is implemented manually (never derived) to redact secret material
+/// (`password`, `ssh_password`, `ssh_private_key`, `ssh_key_passphrase`) --
+/// same rationale as [`CreateConnectionParams`].
+#[derive(Clone, Serialize, Deserialize)]
 pub struct UpdateConnectionParams {
     pub id: String,
     pub name: Option<String>,
@@ -540,6 +597,36 @@ pub struct UpdateConnectionParams {
     pub ssh_password: Option<String>,
     pub ssh_private_key: Option<String>,
     pub ssh_key_passphrase: Option<String>,
+}
+
+impl std::fmt::Debug for UpdateConnectionParams {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let redacted_opt = |opt: &Option<String>| match opt {
+            Some(_) => "Some(<redacted>)",
+            None => "None",
+        };
+        f.debug_struct("UpdateConnectionParams")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("password", &redacted_opt(&self.password))
+            .field("ssl_enabled", &self.ssl_enabled)
+            .field("ssl_ca_cert_path", &self.ssl_ca_cert_path)
+            .field("ssl_client_cert_path", &self.ssl_client_cert_path)
+            .field("ssl_client_key_path", &self.ssl_client_key_path)
+            .field("connection_options", &self.connection_options)
+            .field("ssh_enabled", &self.ssh_enabled)
+            .field("ssh_hostname", &self.ssh_hostname)
+            .field("ssh_port", &self.ssh_port)
+            .field("ssh_username", &self.ssh_username)
+            .field("ssh_auth_method", &self.ssh_auth_method)
+            .field("ssh_password", &redacted_opt(&self.ssh_password))
+            .field("ssh_private_key", &redacted_opt(&self.ssh_private_key))
+            .field(
+                "ssh_key_passphrase",
+                &redacted_opt(&self.ssh_key_passphrase),
+            )
+            .finish()
+    }
 }
 
 /// Update an existing database connection
@@ -776,6 +863,60 @@ pub async fn delete_database_connection(
     Ok(())
 }
 
+/// Column list used to read full `DatabaseConnection` rows.
+///
+/// `use_global_jump_server` is deliberately appended **last** so the existing
+/// `row.get(0..=18)` indices in [`map_database_connection_row`] stay valid --
+/// reordering would silently mis-map every field without a compile error.
+const DATABASE_CONNECTION_SELECT_COLUMNS: &str = "SELECT id, name, db_type, host, port, database_name, username, ssl_enabled, ssl_ca_cert_path, ssl_client_cert_path, ssl_client_key_path, connection_options, ssh_enabled, ssh_hostname, ssh_port, ssh_username, ssh_auth_method, created_at, updated_at, use_global_jump_server
+             FROM database_connections";
+
+/// Map one row of [`DATABASE_CONNECTION_SELECT_COLUMNS`] to a
+/// [`DatabaseConnection`]. Extracted so the index mapping is unit-testable.
+fn map_database_connection_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<DatabaseConnection> {
+    Ok(DatabaseConnection {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        db_type: row.get(2)?,
+        host: row.get(3)?,
+        port: row.get::<_, i64>(4)? as u16,
+        database_name: row.get(5)?,
+        username: row.get(6)?,
+        ssl_enabled: row.get::<_, i64>(7)? != 0,
+        ssl_ca_cert_path: row.get(8)?,
+        ssl_client_cert_path: row.get(9)?,
+        ssl_client_key_path: row.get(10)?,
+        connection_options: row.get(11)?,
+        ssh_enabled: row.get::<_, i64>(12)? != 0,
+        ssh_hostname: row.get(13)?,
+        ssh_port: row.get::<_, Option<i64>>(14)?.map(|v| v as u16),
+        ssh_username: row.get(15)?,
+        ssh_auth_method: row.get(16)?,
+        created_at: row.get(17)?,
+        updated_at: row.get(18)?,
+        use_global_jump_server: row.get::<_, i64>(19)? != 0,
+    })
+}
+
+/// Read every stored database connection using the shared column list and
+/// row mapper. Separated from the Tauri command so it can be tested against
+/// a real migrated SQLite connection.
+fn query_database_connections(
+    db: &rusqlite::Connection,
+) -> Result<Vec<DatabaseConnection>, String> {
+    let mut stmt = db
+        .prepare(DATABASE_CONNECTION_SELECT_COLUMNS)
+        .map_err(|e| format!("Failed to prepare query: {}", e))?;
+
+    let connections = stmt
+        .query_map([], map_database_connection_row)
+        .map_err(|e| format!("Failed to query connections: {}", e))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("Failed to collect connections: {}", e))?;
+
+    Ok(connections)
+}
+
 /// List all database connections
 #[tauri::command]
 pub async fn list_database_connections(
@@ -787,42 +928,7 @@ pub async fn list_database_connections(
         .lock()
         .map_err(|e| format!("Failed to lock database: {}", e))?;
 
-    let mut stmt = db
-        .prepare(
-            "SELECT id, name, db_type, host, port, database_name, username, ssl_enabled, ssl_ca_cert_path, ssl_client_cert_path, ssl_client_key_path, connection_options, ssh_enabled, ssh_hostname, ssh_port, ssh_username, ssh_auth_method, created_at, updated_at
-             FROM database_connections",
-        )
-        .map_err(|e| format!("Failed to prepare query: {}", e))?;
-
-    let connections = stmt
-        .query_map([], |row| {
-            Ok(DatabaseConnection {
-                id: row.get(0)?,
-                name: row.get(1)?,
-                db_type: row.get(2)?,
-                host: row.get(3)?,
-                port: row.get::<_, i64>(4)? as u16,
-                database_name: row.get(5)?,
-                username: row.get(6)?,
-                ssl_enabled: row.get::<_, i64>(7)? != 0,
-                ssl_ca_cert_path: row.get(8)?,
-                ssl_client_cert_path: row.get(9)?,
-                ssl_client_key_path: row.get(10)?,
-                connection_options: row.get(11)?,
-                ssh_enabled: row.get::<_, i64>(12)? != 0,
-                ssh_hostname: row.get(13)?,
-                ssh_port: row.get::<_, Option<i64>>(14)?.map(|v| v as u16),
-                ssh_username: row.get(15)?,
-                ssh_auth_method: row.get(16)?,
-                created_at: row.get(17)?,
-                updated_at: row.get(18)?,
-            })
-        })
-        .map_err(|e| format!("Failed to query connections: {}", e))?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| format!("Failed to collect connections: {}", e))?;
-
-    Ok(connections)
+    query_database_connections(&db)
 }
 
 /// Test database connection
@@ -2040,7 +2146,11 @@ fn validate_data_type(value: &DataValue, expected_type: &str) -> bool {
 
 /// Setup SSH tunnel for a database connection
 /// Validates and configures SSH tunnel parameters (actual tunnel creation happens at connection time)
-#[derive(Debug, Clone, Serialize, Deserialize)]
+///
+/// `Debug` is implemented manually (never derived) to redact secret material
+/// (`ssh_password`, `ssh_private_key`, `ssh_key_passphrase`) -- same
+/// rationale as [`CreateConnectionParams`].
+#[derive(Clone, Serialize, Deserialize)]
 pub struct EstablishDbSshTunnelParams {
     pub connection_id: String,
     pub ssh_hostname: String,
@@ -2050,6 +2160,71 @@ pub struct EstablishDbSshTunnelParams {
     pub ssh_password: Option<String>,
     pub ssh_private_key: Option<String>,
     pub ssh_key_passphrase: Option<String>,
+    /// Opt-in to routing this tunnel's SSH session through the global jump
+    /// server (see `remote::jump_server`) instead of connecting directly to
+    /// `ssh_hostname:ssh_port`. `None` defaults to "on" when a jump server
+    /// is configured and enabled, "off" (no-op) otherwise -- see
+    /// [`should_use_jump_server`]. `Some(false)` always forces the direct
+    /// path regardless of jump server state.
+    #[serde(default)]
+    pub use_global_jump_server: Option<bool>,
+}
+
+impl std::fmt::Debug for EstablishDbSshTunnelParams {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let redacted_opt = |opt: &Option<String>| match opt {
+            Some(_) => "Some(<redacted>)",
+            None => "None",
+        };
+        f.debug_struct("EstablishDbSshTunnelParams")
+            .field("connection_id", &self.connection_id)
+            .field("ssh_hostname", &self.ssh_hostname)
+            .field("ssh_port", &self.ssh_port)
+            .field("ssh_username", &self.ssh_username)
+            .field("ssh_auth_method", &self.ssh_auth_method)
+            .field("ssh_password", &redacted_opt(&self.ssh_password))
+            .field("ssh_private_key", &redacted_opt(&self.ssh_private_key))
+            .field(
+                "ssh_key_passphrase",
+                &redacted_opt(&self.ssh_key_passphrase),
+            )
+            .field("use_global_jump_server", &self.use_global_jump_server)
+            .finish()
+    }
+}
+
+/// Re-exported from [`crate::remote::jump_server`] so both the DB-GUI tunnel
+/// path and the RDP/VNC remote path share one opt-in decision function
+/// instead of drifting apart. See that module for the semantics.
+use crate::remote::jump_server::should_use_jump_server;
+
+/// Connect budget for the jump-server-routed SSH handshake, mirroring the
+/// direct path's `test_ssh_connectivity` (8s connect/read/write). `connect_via`
+/// itself uses a plain blocking `TcpStream::connect` with no deadline, so an
+/// unreachable jump server would otherwise hang for the OS TCP timeout.
+const DB_SSH_TUNNEL_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// Run `connect_via` under [`DB_SSH_TUNNEL_CONNECT_TIMEOUT`], mapping both the
+/// connect error and the timeout to a message string. Split out so the timeout
+/// path is unit-testable without an `AppState`.
+async fn connect_via_with_timeout(
+    tunnel: &mut crate::remote::ssh_tunnel::SshTunnel,
+    jump_cfg: &crate::remote::ssh_tunnel::SshTunnelConfig,
+) -> Result<(), String> {
+    match tokio::time::timeout(
+        DB_SSH_TUNNEL_CONNECT_TIMEOUT,
+        tunnel.connect_via(Some(jump_cfg)),
+    )
+    .await
+    {
+        Ok(r) => r.map_err(|e| e.to_string()),
+        Err(_) => Err(format!(
+            "timed out after {}s connecting via jump server {}:{}",
+            DB_SSH_TUNNEL_CONNECT_TIMEOUT.as_secs(),
+            jump_cfg.hostname,
+            jump_cfg.port
+        )),
+    }
 }
 
 #[tauri::command]
@@ -2067,12 +2242,8 @@ pub fn establish_db_ssh_tunnel(
         ssh_password,
         ssh_private_key,
         ssh_key_passphrase,
+        use_global_jump_server,
     } = params;
-
-    let db = state
-        .db
-        .lock()
-        .map_err(|e| format!("Failed to lock database: {}", e))?;
 
     // Validate inputs
     if ssh_hostname.is_empty() {
@@ -2135,7 +2306,80 @@ pub fn establish_db_ssh_tunnel(
     }
 
     let started = std::time::Instant::now();
-    if let Err(message) = test_ssh_connectivity(
+    let db = state
+        .db
+        .lock()
+        .map_err(|e| format!("Failed to lock database: {}", e))?;
+    let jump_server_cfg = crate::remote::jump_server::load(&db)
+        .map_err(|e| format!("Failed to load jump server config: {e}"))?;
+    // Release the global DB mutex before any network work below. Both the
+    // jump-server handshake and `test_ssh_connectivity` can block for the full
+    // connect budget, and every other DB-backed IPC handler in the app
+    // contends on this one `std::sync::Mutex` -- holding it across the
+    // handshake froze the whole UI on an unreachable host (same hazard class
+    // as the documented "never hold a MutexGuard across an await" rule).
+    drop(db);
+
+    let jump_server_available = jump_server_cfg
+        .as_ref()
+        .map(|c| c.enabled && c.is_configured())
+        .unwrap_or(false);
+    let use_jump_server = should_use_jump_server(use_global_jump_server, jump_server_available);
+
+    if use_jump_server {
+        // Routed through the global jump server: reuse the exact same
+        // connect_via/authenticate code path that RDP/VNC SSH tunnels use
+        // (remote::ssh_tunnel::SshTunnel), so jump-chaining behavior is
+        // identical everywhere it's offered in the app. This does not touch
+        // `test_ssh_connectivity` below, which remains the unmodified
+        // direct-connect path for opt-outs / no-jump-server.
+        let jump_cfg = jump_server_cfg
+            .as_ref()
+            .expect("use_jump_server implies jump_server_cfg is Some")
+            .to_ssh_tunnel_config();
+        // Gate password/key fields on `ssh_auth_method`, matching the direct
+        // path's `test_ssh_connectivity` match-arm gating below -- without
+        // this, a stale/leftover `ssh_private_key` (or password) not
+        // relevant to the selected auth method could get picked up by
+        // `SshTunnel::authenticate`'s "try key first" fallback and produce
+        // inconsistent auth behavior (SUGGESTION A in the PR review).
+        let tunnel_config = crate::remote::ssh_tunnel::SshTunnelConfig {
+            hostname: ssh_hostname.clone(),
+            port: ssh_port,
+            username: ssh_username.clone(),
+            password: if ssh_auth_method == "password" {
+                ssh_password.clone()
+            } else {
+                None
+            },
+            private_key_path: None,
+            private_key_data: if ssh_auth_method == "key" {
+                ssh_private_key.clone()
+            } else {
+                None
+            },
+            key_passphrase: if ssh_auth_method == "key" {
+                ssh_key_passphrase.clone()
+            } else {
+                None
+            },
+        };
+        let mut tunnel = crate::remote::ssh_tunnel::SshTunnel::new(tunnel_config);
+        let connect_result =
+            tauri::async_runtime::block_on(connect_via_with_timeout(&mut tunnel, &jump_cfg));
+        match connect_result {
+            Ok(()) => {
+                tauri::async_runtime::block_on(tunnel.disconnect()).ok();
+            }
+            Err(e) => {
+                return Ok(ConnectionTestResult {
+                    success: false,
+                    message: format!("Connection via jump server failed: {e}"),
+                    latency_ms: Some(started.elapsed().as_millis() as u64),
+                });
+            }
+        }
+    } else if let Err(message) = test_ssh_connectivity(
         &ssh_hostname,
         ssh_port,
         &ssh_username,
@@ -2173,7 +2417,53 @@ pub fn establish_db_ssh_tunnel(
         None => None,
     };
 
-    // Update SSH configuration in database
+    // Persist SSH tunnel configuration, including `use_global_jump_server`
+    // (WARNING #1 in the PR review: previously this column was omitted from
+    // the UPDATE's SET clause entirely, so the persisted value never
+    // reflected the opt-in the checkbox validated against above).
+    // Re-acquire the DB mutex only now that all network work is done.
+    let db = state
+        .db
+        .lock()
+        .map_err(|e| format!("Failed to lock database: {}", e))?;
+    persist_db_ssh_tunnel_config(
+        &db,
+        &connection_id,
+        &ssh_hostname,
+        ssh_port,
+        &ssh_username,
+        &ssh_auth_method,
+        ssh_password_encrypted.as_deref(),
+        ssh_private_key_encrypted.as_deref(),
+        ssh_key_passphrase_encrypted.as_deref(),
+        use_global_jump_server.unwrap_or(true),
+    )
+    .map_err(|e| format!("Failed to update SSH config: {}", e))?;
+
+    Ok(ConnectionTestResult {
+        success: true,
+        message: "SSH tunnel configuration validated and saved successfully".to_string(),
+        latency_ms: Some(started.elapsed().as_millis() as u64),
+    })
+}
+
+/// Persist the SSH tunnel fields (including the `use_global_jump_server`
+/// opt-in) for a database connection. Split out from
+/// [`establish_db_ssh_tunnel`] so it's unit-testable against a real
+/// migrated SQLite connection without needing a full `AppState`/`State`.
+#[allow(clippy::too_many_arguments)]
+fn persist_db_ssh_tunnel_config(
+    db: &rusqlite::Connection,
+    connection_id: &str,
+    ssh_hostname: &str,
+    ssh_port: u16,
+    ssh_username: &str,
+    ssh_auth_method: &str,
+    ssh_password_encrypted: Option<&str>,
+    ssh_private_key_encrypted: Option<&str>,
+    ssh_key_passphrase_encrypted: Option<&str>,
+    use_global_jump_server_value: bool,
+) -> Result<(), rusqlite::Error> {
     let update_query = "UPDATE database_connections 
         SET ssh_enabled = 1,
             ssh_hostname = ?2,
@@ -2183,29 +2473,25 @@ pub fn establish_db_ssh_tunnel(
             ssh_password_encrypted = ?6,
             ssh_private_key_encrypted = ?7,
             ssh_key_passphrase_encrypted = ?8,
+            use_global_jump_server = ?9,
             updated_at = datetime('now')
         WHERE id = ?1";
 
     db.execute(
         update_query,
         rusqlite::params![
-            &connection_id,
-            &ssh_hostname,
-            &ssh_port,
-            &ssh_username,
-            &ssh_auth_method,
-            &ssh_password_encrypted,
-            &ssh_private_key_encrypted,
-            &ssh_key_passphrase_encrypted
+            connection_id,
+            ssh_hostname,
+            ssh_port,
+            ssh_username,
+            ssh_auth_method,
+            ssh_password_encrypted,
+            ssh_private_key_encrypted,
+            ssh_key_passphrase_encrypted,
+            use_global_jump_server_value,
         ],
-    )
-    .map_err(|e| format!("Failed to update SSH config: {}", e))?;
-
-    Ok(ConnectionTestResult {
-        success: true,
-        message: "SSH tunnel configuration validated and saved successfully".to_string(),
-        latency_ms: Some(started.elapsed().as_millis() as u64),
-    })
+    )?;
+    Ok(())
 }
 
 fn test_ssh_connectivity(
@@ -2790,5 +3076,318 @@ mod explain_tests {
         let plan = parse_postgres_explain(raw).unwrap();
         assert_eq!(plan.node_type, "Hash Join");
         assert_eq!(plan.children.len(), 2);
+    }
+}
+
+#[cfg(test)]
+mod secret_redaction_tests {
+    use super::*;
+
+    #[test]
+    fn create_connection_params_debug_redacts_secrets() {
+        let params = CreateConnectionParams {
+            name: "prod-db".to_string(),
+            db_type: "postgres".to_string(),
+            host: "db.example.com".to_string(),
+            port: 5432,
+            database_name: None,
+            username: "app".to_string(),
+            password: "plaintext-db-pw".to_string(),
+            ssl_enabled: false,
+            ssl_ca_cert_path: None,
+            ssl_client_cert_path: None,
+            ssl_client_key_path: None,
+            connection_options: None,
+            ssh_enabled: Some(true),
+            ssh_hostname: Some("bastion.example.com".to_string()),
+            ssh_port: Some(22),
+            ssh_username: Some("jump".to_string()),
+            ssh_auth_method: Some("key".to_string()),
+            ssh_password: Some("plaintext-ssh-pw".to_string()),
+            ssh_private_key: Some("PRIVATE-KEY-BLOB".to_string()),
+            ssh_key_passphrase: Some("plaintext-passphrase".to_string()),
+        };
+        let rendered = format!("{params:?}");
+        assert!(!rendered.contains("plaintext-db-pw"));
+        assert!(!rendered.contains("plaintext-ssh-pw"));
+        assert!(!rendered.contains("PRIVATE-KEY-BLOB"));
+        assert!(!rendered.contains("plaintext-passphrase"));
+        assert!(rendered.contains("<redacted>"));
+        assert!(rendered.contains("db.example.com"));
+    }
+
+    #[test]
+    fn update_connection_params_debug_redacts_secrets() {
+        let params = UpdateConnectionParams {
+            id: "conn-1".to_string(),
+            name: None,
+            password: Some("plaintext-db-pw".to_string()),
+            ssl_enabled: None,
+            ssl_ca_cert_path: None,
+            ssl_client_cert_path: None,
+            ssl_client_key_path: None,
+            connection_options: None,
+            ssh_enabled: None,
+            ssh_hostname: None,
+            ssh_port: None,
+            ssh_username: None,
+            ssh_auth_method: None,
+            ssh_password: Some("plaintext-ssh-pw".to_string()),
+            ssh_private_key: Some("PRIVATE-KEY-BLOB".to_string()),
+            ssh_key_passphrase: Some("plaintext-passphrase".to_string()),
+        };
+        let rendered = format!("{params:?}");
+        assert!(!rendered.contains("plaintext-db-pw"));
+        assert!(!rendered.contains("plaintext-ssh-pw"));
+        assert!(!rendered.contains("PRIVATE-KEY-BLOB"));
+        assert!(!rendered.contains("plaintext-passphrase"));
+        assert!(rendered.contains("<redacted>"));
+        assert!(rendered.contains("conn-1"));
+    }
+
+    /// The jump-server tunnel path must fail fast rather than hanging for the
+    /// OS TCP timeout while (previously) holding the global DB mutex. Uses
+    /// 203.0.113.1 (RFC 5737 TEST-NET-3, guaranteed unroutable) and a 1s
+    /// tokio timeout so CI stays fast; the real command uses
+    /// DB_SSH_TUNNEL_CONNECT_TIMEOUT (8s), matching test_ssh_connectivity.
+    #[tokio::test(start_paused = false)]
+    async fn connect_via_with_timeout_fails_fast_on_unroutable_jump_server() {
+        let cfg = crate::remote::ssh_tunnel::SshTunnelConfig {
+            hostname: "203.0.113.1".to_string(),
+            port: 22,
+            username: "nobody".to_string(),
+            password: Some("x".to_string()),
+            private_key_path: None,
+            private_key_data: None,
+            key_passphrase: None,
+        };
+        let mut tunnel = crate::remote::ssh_tunnel::SshTunnel::new(cfg.clone());
+
+        let started = std::time::Instant::now();
+        let result = connect_via_with_timeout(&mut tunnel, &cfg).await;
+        let elapsed = started.elapsed();
+
+        assert!(
+            result.is_err(),
+            "an unroutable jump server must not report success"
+        );
+        // Bounded by SshTunnel's TCP_CONNECT_TIMEOUT (8s) inside the
+        // tokio::time::timeout wrapper -- the blocking connect is what
+        // actually needed the deadline, so allow modest slack for CI noise.
+        assert!(
+            elapsed < DB_SSH_TUNNEL_CONNECT_TIMEOUT + std::time::Duration::from_secs(4),
+            "must stay within the connect budget, took {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn db_ssh_tunnel_connect_timeout_matches_direct_path_budget() {
+        // test_ssh_connectivity uses 8s connect/read/write timeouts; the
+        // jump-server path must not be looser.
+        assert_eq!(DB_SSH_TUNNEL_CONNECT_TIMEOUT.as_secs(), 8);
+    }
+
+    #[test]
+    fn establish_db_ssh_tunnel_params_debug_redacts_secrets() {
+        let params = EstablishDbSshTunnelParams {
+            connection_id: "conn-1".to_string(),
+            ssh_hostname: "bastion.example.com".to_string(),
+            ssh_port: 22,
+            ssh_username: "jump".to_string(),
+            ssh_auth_method: "password".to_string(),
+            ssh_password: Some("plaintext-ssh-pw".to_string()),
+            ssh_private_key: Some("PRIVATE-KEY-BLOB".to_string()),
+            ssh_key_passphrase: Some("plaintext-passphrase".to_string()),
+            use_global_jump_server: None,
+        };
+        let rendered = format!("{params:?}");
+        assert!(!rendered.contains("plaintext-ssh-pw"));
+        assert!(!rendered.contains("PRIVATE-KEY-BLOB"));
+        assert!(!rendered.contains("plaintext-passphrase"));
+        assert!(rendered.contains("<redacted>"));
+        assert!(rendered.contains("bastion.example.com"));
+    }
+}
+
+#[cfg(test)]
+mod jump_server_routing_tests {
+    use super::should_use_jump_server;
+
+    #[test]
+    fn opt_out_never_uses_jump_server_even_if_available() {
+        assert!(!should_use_jump_server(Some(false), true));
+        assert!(!should_use_jump_server(Some(false), false));
+    }
+
+    #[test]
+    fn explicit_opt_in_uses_jump_server_only_when_available() {
+        assert!(should_use_jump_server(Some(true), true));
+        assert!(!should_use_jump_server(Some(true), false));
+    }
+
+    #[test]
+    fn no_preference_defaults_to_jump_server_availability() {
+        assert!(should_use_jump_server(None, true));
+        assert!(!should_use_jump_server(None, false));
+    }
+}
+
+#[cfg(test)]
+mod persist_db_ssh_tunnel_config_tests {
+    use super::persist_db_ssh_tunnel_config;
+    use rusqlite::Connection;
+
+    fn setup_db_with_connection(id: &str) -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::migrations::run_migrations(&conn).unwrap();
+        conn.execute(
+            "INSERT INTO database_connections (id, name, db_type, host, port, username, encrypted_password)
+             VALUES (?1, 'test', 'postgresql', 'localhost', 5432, 'user', 'enc')",
+            [id],
+        )
+        .unwrap();
+        conn
+    }
+
+    /// WARNING #1 regression test: the persisted `use_global_jump_server`
+    /// column must reflect the value passed in, not silently stay at its
+    /// schema default of 0 because the UPDATE's SET clause omitted it.
+    #[test]
+    fn persists_use_global_jump_server_true() {
+        let conn = setup_db_with_connection("conn-1");
+        persist_db_ssh_tunnel_config(
+            &conn,
+            "conn-1",
+            "bastion.example.com",
+            22,
+            "jump",
+            "password",
+            None,
+            None,
+            None,
+            true,
+        )
+        .unwrap();
+
+        let persisted: i64 = conn
+            .query_row(
+                "SELECT use_global_jump_server FROM database_connections WHERE id = 'conn-1'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            persisted, 1,
+            "use_global_jump_server should persist as 1/true"
+        );
+    }
+
+    #[test]
+    fn persists_use_global_jump_server_false() {
+        let conn = setup_db_with_connection("conn-2");
+        persist_db_ssh_tunnel_config(
+            &conn,
+            "conn-2",
+            "bastion.example.com",
+            22,
+            "jump",
+            "password",
+            None,
+            None,
+            None,
+            false,
+        )
+        .unwrap();
+
+        let persisted: i64 = conn
+            .query_row(
+                "SELECT use_global_jump_server FROM database_connections WHERE id = 'conn-2'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            persisted, 0,
+            "use_global_jump_server should persist as 0/false"
+        );
+    }
+}
+
+#[cfg(test)]
+mod list_database_connections_read_path_tests {
+    use super::query_database_connections;
+    use rusqlite::Connection;
+
+    fn setup_db() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::migrations::run_migrations(&conn).unwrap();
+        conn
+    }
+
+    fn insert_connection(conn: &Connection, id: &str, use_global_jump_server: i64) {
+        conn.execute(
+            "INSERT INTO database_connections (
+                id, name, db_type, host, port, database_name, username, encrypted_password,
+                ssl_enabled, ssh_enabled, ssh_hostname, ssh_port, ssh_username, ssh_auth_method,
+                use_global_jump_server, created_at, updated_at
+            ) VALUES (
+                ?1, ?2, 'postgresql', 'db.internal', 5432, 'app', 'app_user', 'enc',
+                0, 1, 'bastion.example.com', 22, 'jump', 'password',
+                ?3, '2026-01-01 00:00:00', '2026-01-02 00:00:00'
+            )",
+            rusqlite::params![id, format!("conn-{id}"), use_global_jump_server],
+        )
+        .unwrap();
+    }
+
+    /// Finding #5 regression test: the read path must return the persisted
+    /// `use_global_jump_server` value so the UI can seed its checkbox from it
+    /// instead of hard-coding "on".
+    #[test]
+    fn read_path_round_trips_use_global_jump_server() {
+        let conn = setup_db();
+        insert_connection(&conn, "opted-in", 1);
+        insert_connection(&conn, "opted-out", 0);
+
+        let connections = query_database_connections(&conn).unwrap();
+        assert_eq!(connections.len(), 2);
+
+        let opted_in = connections.iter().find(|c| c.id == "opted-in").unwrap();
+        let opted_out = connections.iter().find(|c| c.id == "opted-out").unwrap();
+
+        assert!(
+            opted_in.use_global_jump_server,
+            "stored 1 should read back as true"
+        );
+        assert!(
+            !opted_out.use_global_jump_server,
+            "stored 0 should read back as false"
+        );
+    }
+
+    /// Appending the new column to the SELECT must not shift any existing
+    /// `row.get(N)` index -- a shift would silently mis-map every field
+    /// without a compile error.
+    #[test]
+    fn read_path_does_not_shift_existing_column_indices() {
+        let conn = setup_db();
+        insert_connection(&conn, "indices", 0);
+
+        let c = &query_database_connections(&conn).unwrap()[0];
+        assert_eq!(c.id, "indices");
+        assert_eq!(c.name, "conn-indices");
+        assert_eq!(c.db_type, "postgresql");
+        assert_eq!(c.host, "db.internal");
+        assert_eq!(c.port, 5432);
+        assert_eq!(c.database_name.as_deref(), Some("app"));
+        assert_eq!(c.username, "app_user");
+        assert!(!c.ssl_enabled);
+        assert!(c.ssh_enabled);
+        assert_eq!(c.ssh_hostname.as_deref(), Some("bastion.example.com"));
+        assert_eq!(c.ssh_port, Some(22));
+        assert_eq!(c.ssh_username.as_deref(), Some("jump"));
+        assert_eq!(c.ssh_auth_method.as_deref(), Some("password"));
+        assert_eq!(c.created_at, "2026-01-01 00:00:00");
+        assert_eq!(c.updated_at, "2026-01-02 00:00:00");
     }
 }

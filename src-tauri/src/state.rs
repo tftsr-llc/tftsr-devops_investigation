@@ -7,7 +7,10 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tokio::sync::Mutex as TokioMutex;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// `Debug` is implemented manually (never derived) to redact `api_key` --
+/// this struct carries the live plaintext provider API key, matching
+/// `SshTunnelConfig`'s redaction pattern in `remote/ssh_tunnel.rs`.
+#[derive(Clone, Serialize, Deserialize)]
 pub struct ProviderConfig {
     pub name: String,
     #[serde(default)]
@@ -50,6 +53,28 @@ pub struct ProviderConfig {
     /// If None, defaults to false (provider can only be used for chat)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub supports_tool_calling: Option<bool>,
+}
+
+impl std::fmt::Debug for ProviderConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProviderConfig")
+            .field("name", &self.name)
+            .field("provider_type", &self.provider_type)
+            .field("api_url", &self.api_url)
+            .field("api_key", &"<redacted>")
+            .field("model", &self.model)
+            .field("max_tokens", &self.max_tokens)
+            .field("temperature", &self.temperature)
+            .field("custom_endpoint_path", &self.custom_endpoint_path)
+            .field("custom_auth_header", &self.custom_auth_header)
+            .field("custom_auth_prefix", &self.custom_auth_prefix)
+            .field("api_format", &self.api_format)
+            .field("session_id", &self.session_id)
+            .field("user_id", &self.user_id)
+            .field("use_datastore_upload", &self.use_datastore_upload)
+            .field("supports_tool_calling", &self.supports_tool_calling)
+            .finish()
+    }
 }
 
 /// Default PII pattern-enable state: every frontend toggle id starts enabled.
@@ -313,5 +338,30 @@ mod tests {
         let _settings = AppSettings::default();
 
         // If we reach here, libsodium is properly linked
+    }
+
+    #[test]
+    fn provider_config_debug_redacts_api_key() {
+        let config = ProviderConfig {
+            name: "my-provider".to_string(),
+            provider_type: "openai".to_string(),
+            api_url: "https://api.example.com".to_string(),
+            api_key: "sk-plaintext-secret".to_string(),
+            model: "gpt-4".to_string(),
+            max_tokens: None,
+            temperature: None,
+            custom_endpoint_path: None,
+            custom_auth_header: None,
+            custom_auth_prefix: None,
+            api_format: None,
+            session_id: None,
+            user_id: None,
+            use_datastore_upload: None,
+            supports_tool_calling: None,
+        };
+        let rendered = format!("{config:?}");
+        assert!(!rendered.contains("sk-plaintext-secret"));
+        assert!(rendered.contains("<redacted>"));
+        assert!(rendered.contains("my-provider"));
     }
 }

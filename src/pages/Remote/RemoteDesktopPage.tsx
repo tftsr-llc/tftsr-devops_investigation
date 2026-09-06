@@ -55,6 +55,11 @@ interface ConnectionFormData {
   ssh_password: string;
   ssh_key_data: string;
   ssh_key_passphrase: string;
+  // Opt-in to routing this connection's SSH tunnel through the app-wide
+  // global jump server (Settings > Global Jump Server). Persisted on both
+  // create and update -- see `use_global_jump_server` on `NewRemoteConnection`
+  // / `RemoteConnectionUpdate` in `lib/tauriCommands.ts`.
+  use_global_jump_server: boolean;
   resolution: string;
   auto_resize: boolean;
   stretch_to_fill: boolean;
@@ -75,10 +80,28 @@ const defaultForm = (): ConnectionFormData => ({
   ssh_password: '',
   ssh_key_data: '',
   ssh_key_passphrase: '',
+  use_global_jump_server: true,
   resolution: '1920x1080',
   auto_resize: true,
   stretch_to_fill: false,
 });
+
+/**
+ * Single source of truth for persisting `use_global_jump_server`.
+ *
+ * The form defaults the jump-server preference to `true`, but it is only
+ * meaningful when the SSH tunnel is enabled. Mirroring the
+ * `data.ssh_enabled ? … : undefined` convention every other SSH-scoped field
+ * in `handleAdd`/`handleEdit` uses, a connection saved with the SSH tunnel
+ * switched off must never persist a stale `use_global_jump_server: true`.
+ *
+ * Exported so tests exercise the production mapping rather than a copy of it.
+ */
+export function gateJumpServerFlag(
+  data: Pick<ConnectionFormData, 'ssh_enabled' | 'use_global_jump_server'>,
+): boolean {
+  return data.ssh_enabled ? data.use_global_jump_server : false;
+}
 
 const RESOLUTIONS = [
   '800x600', '1024x768', '1280x720', '1280x1024',
@@ -189,6 +212,7 @@ export function ConnectionForm({ initial, onSave, onCancel, title, isEdit = fals
             <div className="space-y-3 pt-3">
               <div className="flex items-center gap-2">
                 <Switch
+                  aria-label="Enable SSH tunnel"
                   checked={form.ssh_enabled}
                   onCheckedChange={(v) => set('ssh_enabled', v)}
                 />
@@ -196,6 +220,14 @@ export function ConnectionForm({ initial, onSave, onCancel, title, isEdit = fals
               </div>
               {form.ssh_enabled && (
                 <>
+                  <div className="flex items-center gap-2">
+                    <Switch
+                      aria-label="Use global jump server, if configured"
+                      checked={form.use_global_jump_server}
+                      onCheckedChange={(v) => set('use_global_jump_server', v)}
+                    />
+                    <Label>Use global jump server, if configured</Label>
+                  </div>
                   <div className="grid grid-cols-3 gap-3">
                     <div className="col-span-2 space-y-1">
                       <Label htmlFor="cf-ssh-hostname">SSH Host</Label>
@@ -555,6 +587,7 @@ export const RemoteDesktopPage: React.FC = () => {
       resolution: data.resolution,
       auto_resize: data.auto_resize,
       stretch_to_fill: data.stretch_to_fill,
+      use_global_jump_server: gateJumpServerFlag(data),
     };
     await addRemoteConnectionCmd(newConn);
     setShowAddDialog(false);
@@ -577,6 +610,7 @@ export const RemoteDesktopPage: React.FC = () => {
       resolution: data.resolution,
       auto_resize: data.auto_resize,
       stretch_to_fill: data.stretch_to_fill,
+      use_global_jump_server: gateJumpServerFlag(data),
     };
     await updateRemoteConnectionCmd(editTarget.id, update);
     setEditTarget(null);
@@ -667,6 +701,7 @@ export const RemoteDesktopPage: React.FC = () => {
         resolution: editTarget.resolution ?? '1920x1080',
         auto_resize: editTarget.auto_resize,
         stretch_to_fill: editTarget.stretch_to_fill,
+        use_global_jump_server: editTarget.use_global_jump_server,
       }
     : undefined;
 

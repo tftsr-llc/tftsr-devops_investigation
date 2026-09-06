@@ -25,8 +25,9 @@ pub fn create_remote_connection(
             ssh_enabled, ssh_hostname, ssh_port, ssh_username,
             resolution, color_depth, clipboard_sync, drive_redirect,
             multi_monitor, compression, quality, auto_resize, stretch_to_fill,
+            use_global_jump_server,
             created_at, updated_at
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
         params![
             connection_id,
             new_conn.name,
@@ -51,6 +52,7 @@ pub fn create_remote_connection(
             new_conn.quality.unwrap_or(80),
             new_conn.auto_resize,
             new_conn.stretch_to_fill,
+            new_conn.use_global_jump_server.unwrap_or(true),
             now.clone(),
             now,
         ],
@@ -107,6 +109,7 @@ pub fn create_remote_connection(
         quality: new_conn.quality.unwrap_or(80),
         auto_resize: new_conn.auto_resize,
         stretch_to_fill: new_conn.stretch_to_fill,
+        use_global_jump_server: new_conn.use_global_jump_server.unwrap_or(true),
         created_at: now.clone(),
         updated_at: now,
         last_connected_at: None,
@@ -196,6 +199,7 @@ pub fn get_remote_connection_full(
                 ssh_enabled, ssh_hostname, ssh_port, ssh_username,
                 resolution, color_depth, clipboard_sync, drive_redirect,
                 multi_monitor, compression, quality, auto_resize, stretch_to_fill,
+                use_global_jump_server,
                 created_at, updated_at, last_connected_at
          FROM remote_connections WHERE id = ?",
         )
@@ -229,9 +233,10 @@ pub fn get_remote_connection_full(
                 quality: row.get(17)?,
                 auto_resize: row.get(18)?,
                 stretch_to_fill: row.get(19)?,
-                created_at: row.get(20)?,
-                updated_at: row.get(21)?,
-                last_connected_at: row.get(22)?,
+                use_global_jump_server: row.get(20)?,
+                created_at: row.get(21)?,
+                updated_at: row.get(22)?,
+                last_connected_at: row.get(23)?,
             })
         })
         .map_err(|e| e.to_string())?;
@@ -291,6 +296,7 @@ pub fn update_remote_connection(
             quality = COALESCE(?, quality),
             auto_resize = COALESCE(?, auto_resize),
             stretch_to_fill = COALESCE(?, stretch_to_fill),
+            use_global_jump_server = COALESCE(?, use_global_jump_server),
             updated_at = CURRENT_TIMESTAMP
          WHERE id = ?",
         params![
@@ -312,6 +318,7 @@ pub fn update_remote_connection(
             update.quality,
             update.auto_resize,
             update.stretch_to_fill,
+            update.use_global_jump_server,
             id,
         ],
     )
@@ -459,6 +466,7 @@ mod tests {
             quality: Some(80),
             auto_resize: true,
             stretch_to_fill: false,
+            use_global_jump_server: None,
         };
 
         let connection = create_remote_connection(&conn, &new_conn).unwrap();
@@ -499,6 +507,7 @@ mod tests {
             quality: Some(80),
             auto_resize: true,
             stretch_to_fill: false,
+            use_global_jump_server: None,
         };
 
         let connection = create_remote_connection(&conn, &new_conn).unwrap();
@@ -542,6 +551,7 @@ mod tests {
             quality: Some(80),
             auto_resize: true,
             stretch_to_fill: false,
+            use_global_jump_server: None,
         };
 
         let connection = create_remote_connection(&conn, &new_conn).unwrap();
@@ -582,6 +592,7 @@ mod tests {
             quality: Some(80),
             auto_resize: true,
             stretch_to_fill: false,
+            use_global_jump_server: None,
         };
         create_remote_connection(&conn, &new_conn1).unwrap();
 
@@ -610,6 +621,7 @@ mod tests {
             quality: Some(70),
             auto_resize: false,
             stretch_to_fill: false,
+            use_global_jump_server: None,
         };
         create_remote_connection(&conn, &new_conn2).unwrap();
 

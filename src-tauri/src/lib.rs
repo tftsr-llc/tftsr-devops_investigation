@@ -262,6 +262,9 @@ pub fn run() {
             commands::database::establish_db_ssh_tunnel,
             commands::database::verify_db_ssh_tunnel,
             commands::database::get_db_ssh_config,
+            commands::jump_server::load_jump_server_config,
+            commands::jump_server::save_jump_server_config,
+            commands::jump_server::test_jump_server_connection,
             // Table browser
             commands::table_browser::browse_table_data,
             commands::table_browser::get_table_row_count,
@@ -479,6 +482,8 @@ pub fn run() {
             commands::shell::resize_pty_session,
             commands::shell::terminate_pty_session,
             commands::shell::list_pty_sessions,
+            // Local Terminal Tool (Feature 2)
+            commands::shell::start_local_terminal_session,
             // Kubernetes Management
             commands::kube::add_cluster,
             commands::kube::connect_cluster_from_kubeconfig,

@@ -355,13 +355,30 @@ pub struct UserToken {
 ///
 /// The `value` field contains the raw token secret and is **only** present
 /// on the initial create response — it is never retrievable afterwards.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+///
+/// `Debug` is implemented manually (never derived) to redact `value` --
+/// matching `SshTunnelConfig`'s redaction pattern in `remote/ssh_tunnel.rs`.
+#[derive(Clone, Serialize, Deserialize)]
 pub struct UserTokenCreateResult {
     #[serde(rename = "full-tokenid")]
     pub full_tokenid: Option<String>,
     pub info: Option<serde_json::Value>,
     /// The token secret (only returned on create).
     pub value: Option<String>,
+}
+
+impl std::fmt::Debug for UserTokenCreateResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let redacted = |opt: &Option<String>| match opt {
+            Some(_) => "Some(<redacted>)",
+            None => "None",
+        };
+        f.debug_struct("UserTokenCreateResult")
+            .field("full_tokenid", &self.full_tokenid)
+            .field("info", &self.info)
+            .field("value", &redacted(&self.value))
+            .finish()
+    }
 }
 
 /// Validate a userid: exactly one "@", local part alphanumeric+hyphen+dot,
@@ -684,5 +701,18 @@ mod tests {
             urlencoding::encode(tokenname)
         );
         assert_eq!(path, "access/users/root%40pam/token/my-token");
+    }
+
+    #[test]
+    fn user_token_create_result_debug_redacts_value() {
+        let result = UserTokenCreateResult {
+            full_tokenid: Some("root@pam!my-token".to_string()),
+            info: None,
+            value: Some("plaintext-token-secret".to_string()),
+        };
+        let rendered = format!("{result:?}");
+        assert!(!rendered.contains("plaintext-token-secret"));
+        assert!(rendered.contains("<redacted>"));
+        assert!(rendered.contains("root@pam!my-token"));
     }
 }

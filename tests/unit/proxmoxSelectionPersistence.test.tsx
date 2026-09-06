@@ -47,6 +47,10 @@ beforeEach(() => {
 });
 
 describe("Proxmox cluster/node selection persists across pages", () => {
+  // Timeout raised from the 5s default: this test renders two full Proxmox pages
+  // and drives real userEvent interactions. It completes in ~700ms in isolation but
+  // has exceeded 5s under full-suite CI load, making it a latent flake rather than a
+  // genuine failure (see PR #239 CI run 6452).
   it("keeps the cluster selected on VMsPage when CephPage mounts afterwards", async () => {
     const user = userEvent.setup();
     const { unmount } = render(
@@ -78,7 +82,7 @@ describe("Proxmox cluster/node selection persists across pages", () => {
         expect.objectContaining({ clusterId: "cluster-b" })
       )
     );
-  });
+  }, 20000);
 
   it("keeps the node selected for a cluster when navigating between node-scoped pages", async () => {
     const user = userEvent.setup();

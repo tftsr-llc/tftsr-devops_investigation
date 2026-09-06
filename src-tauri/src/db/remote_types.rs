@@ -76,7 +76,10 @@ impl RemoteConnection {
 
 /// Input for creating a new remote connection.
 /// Password should be provided separately and stored in remote_credentials.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+///
+/// `Debug` is implemented manually (never derived) to redact `password` so
+/// plaintext credentials are never exposed via `{:?}` logging.
+#[derive(Clone, Serialize, Deserialize)]
 pub struct NewRemoteConnection {
     pub name: String,
     pub connection_type: String,
@@ -93,6 +96,26 @@ pub struct NewRemoteConnection {
     pub description: Option<String>,
     pub color: Option<String>,
     pub resolution: Option<String>,
+}
+
+impl std::fmt::Debug for NewRemoteConnection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NewRemoteConnection")
+            .field("name", &self.name)
+            .field("connection_type", &self.connection_type)
+            .field("hostname", &self.hostname)
+            .field("port", &self.port)
+            .field("username", &self.username)
+            .field("password", &"<redacted>")
+            .field("ssh_enabled", &self.ssh_enabled)
+            .field("ssh_hostname", &self.ssh_hostname)
+            .field("ssh_port", &self.ssh_port)
+            .field("ssh_username", &self.ssh_username)
+            .field("description", &self.description)
+            .field("color", &self.color)
+            .field("resolution", &self.resolution)
+            .finish()
+    }
 }
 
 /// Update for an existing remote connection.
@@ -166,13 +189,32 @@ impl RemoteCredentials {
     }
 }
 
-/// Input for creating remote credentials
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// Input for creating remote credentials.
+///
+/// `Debug` is implemented manually (never derived) to redact `password`,
+/// `ssh_password`, and `ssh_key` so plaintext credentials are never exposed
+/// via `{:?}` logging.
+#[derive(Clone, Serialize, Deserialize)]
 pub struct NewRemoteCredentials {
     pub connection_id: String,
     pub password: String,
     pub ssh_password: Option<String>,
     pub ssh_key: Option<String>,
+}
+
+impl std::fmt::Debug for NewRemoteCredentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let redacted = |opt: &Option<String>| match opt {
+            Some(_) => "Some(<redacted>)",
+            None => "None",
+        };
+        f.debug_struct("NewRemoteCredentials")
+            .field("connection_id", &self.connection_id)
+            .field("password", &"<redacted>")
+            .field("ssh_password", &redacted(&self.ssh_password))
+            .field("ssh_key", &redacted(&self.ssh_key))
+            .finish()
+    }
 }
 
 impl TryFrom<NewRemoteCredentials> for RemoteCredentials {
@@ -203,12 +245,30 @@ impl TryFrom<NewRemoteCredentials> for RemoteCredentials {
     }
 }
 
-/// Update for existing remote credentials
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+/// Update for existing remote credentials.
+///
+/// `Debug` is implemented manually (never derived) to redact `password`,
+/// `ssh_password`, and `ssh_key` so plaintext credentials are never exposed
+/// via `{:?}` logging.
+#[derive(Clone, Serialize, Deserialize, Default)]
 pub struct RemoteCredentialsUpdate {
     pub password: Option<String>,
     pub ssh_password: Option<String>,
     pub ssh_key: Option<String>,
+}
+
+impl std::fmt::Debug for RemoteCredentialsUpdate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let redacted = |opt: &Option<String>| match opt {
+            Some(_) => "Some(<redacted>)",
+            None => "None",
+        };
+        f.debug_struct("RemoteCredentialsUpdate")
+            .field("password", &redacted(&self.password))
+            .field("ssh_password", &redacted(&self.ssh_password))
+            .field("ssh_key", &redacted(&self.ssh_key))
+            .finish()
+    }
 }
 
 /// Lightweight summary for listing remote connections

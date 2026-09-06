@@ -146,7 +146,14 @@ pub async fn start_rdp_session(
     info!("Starting RDP session for connection: {}", connection_id);
 
     // Get the full connection details, SSH credentials, and stored RDP password.
-    let (connection, ssh_password, ssh_private_key, ssh_key_passphrase, stored_rdp_password) = {
+    let (
+        connection,
+        ssh_password,
+        ssh_private_key,
+        ssh_key_passphrase,
+        stored_rdp_password,
+        jump_config,
+    ) = {
         let conn = app_state.db.lock().unwrap();
         let connection = get_remote_connection_full(&conn, &connection_id)
             .map_err(|e| format!("Failed to get connection: {}", e))?;
@@ -154,7 +161,35 @@ pub async fn start_rdp_session(
             .map_err(|e| format!("Failed to get SSH credentials: {}", e))?;
         let stored_rdp_pw = get_remote_rdp_password(&conn, &connection_id)
             .map_err(|e| format!("Failed to get RDP credentials: {}", e))?;
-        (connection, ssh_pw, ssh_key, ssh_pass, stored_rdp_pw)
+
+        // Resolve whether this connection's SSH tunnel should route through
+        // the app-wide global jump server (WARNING #2 in the PR review: the
+        // RDP/VNC "use global jump server" switch was previously a
+        // complete no-op -- neither persisted nor wired into the actual
+        // tunnel establishment).
+        let jump_server_cfg = crate::remote::jump_server::load(&conn)
+            .map_err(|e| format!("Failed to load jump server config: {e}"))?;
+        let jump_server_available = jump_server_cfg
+            .as_ref()
+            .map(|c| c.enabled && c.is_configured())
+            .unwrap_or(false);
+        let jump_config = if crate::remote::jump_server::should_use_jump_server(
+            Some(connection.use_global_jump_server),
+            jump_server_available,
+        ) {
+            jump_server_cfg.as_ref().map(|c| c.to_ssh_tunnel_config())
+        } else {
+            None
+        };
+
+        (
+            connection,
+            ssh_pw,
+            ssh_key,
+            ssh_pass,
+            stored_rdp_pw,
+            jump_config,
+        )
     };
 
     // Prefer an explicitly supplied password; otherwise use the stored one.
@@ -180,6 +215,7 @@ pub async fn start_rdp_session(
             ssh_password,
             ssh_private_key,
             ssh_key_passphrase,
+            jump_config,
         )
         .map_err(|e| format!("Failed to create RDP session: {}", e))?;
 
