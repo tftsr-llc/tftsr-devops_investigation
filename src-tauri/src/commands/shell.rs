@@ -632,6 +632,36 @@ pub async fn terminate_pty_session(
         .map_err(|e| format!("Failed to terminate session: {e}"))
 }
 
+/// Whether a session of `session_type` is visible to a caller who does (or
+/// does not) hold `Entitlement::Kubernetes`. Single source of truth for
+/// `list_pty_sessions`' filter, exported to the test module so the tests
+/// exercise the production predicate rather than a copy of it.
+fn pty_session_visible(session_type: crate::shell::SessionType, k8s_entitled: bool) -> bool {
+    k8s_entitled || !session_type.requires_kubernetes_entitlement()
+}
+
+/// Prefix `licensing::guard` uses for a genuine entitlement rejection.
+/// `entitlement_rejection_prefix_matches_guard_output` pins this to guard's
+/// real output so the two can't drift.
+const ENTITLEMENT_REQUIRED_PREFIX: &str = "ENTITLEMENT_REQUIRED:";
+
+/// Translate a `guard::require`-style decision into "are k8s sessions visible".
+///
+/// `guard` returns `Err(String)` for two very different things: a real
+/// entitlement rejection (`ENTITLEMENT_REQUIRED:<CODE>`) and an infrastructure
+/// failure (poisoned mutex, unreadable license row). Collapsing both with
+/// `.is_ok()` made the latter look like "not entitled", so `list_pty_sessions`
+/// silently dropped every exec/attach/shell session — the user's sessions
+/// appeared to vanish instead of the real error surfacing. Only the rejection
+/// maps to `Ok(false)`; anything else propagates.
+fn k8s_visibility_from_guard(decision: Result<(), String>) -> Result<bool, String> {
+    match decision {
+        Ok(()) => Ok(true),
+        Err(e) if e.starts_with(ENTITLEMENT_REQUIRED_PREFIX) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 /// List all active PTY sessions
 ///
 /// Filters rather than hard-fails: local-terminal sessions are always visible
@@ -640,16 +670,29 @@ pub async fn terminate_pty_session(
 /// `Entitlement::Kubernetes`. An unentitled caller therefore still sees — and
 /// can manage — its own local terminals instead of getting the whole call
 /// rejected.
+///
+/// A *non*-entitlement failure (e.g. `current_state` failing to read license
+/// state) is propagated instead of being treated as "not entitled", so the
+/// caller sees the real error rather than a mysteriously shortened list.
 #[tauri::command]
 pub async fn list_pty_sessions(state: State<'_, AppState>) -> Result<Vec<PtySessionInfo>, String> {
-    let k8s_entitled =
-        crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)
-            .is_ok();
+    // Mirror `guard_pty_session`'s explicit sequencing so infrastructure
+    // errors stay distinguishable from the entitlement decision itself.
+    let k8s_entitled = if crate::licensing::is_enforcement_enabled() {
+        let license = crate::licensing::guard::current_state(&state)?;
+        k8s_visibility_from_guard(crate::licensing::guard::require_with(
+            &license,
+            crate::licensing::guard::Entitlement::Kubernetes,
+            true,
+        ))?
+    } else {
+        true
+    };
     let sessions = state.pty_sessions.list_sessions().await;
 
     Ok(sessions
         .into_iter()
-        .filter(|s| k8s_entitled || !s.session_type.requires_kubernetes_entitlement())
+        .filter(|s| pty_session_visible(s.session_type, k8s_entitled))
         .map(|s| PtySessionInfo {
             id: s.id,
             cluster_id: s.cluster_id,
@@ -796,11 +839,11 @@ mod tests {
             SessionType::LocalTerminal,
         ];
 
-        // Same predicate `list_pty_sessions` applies.
+        // The *production* predicate `list_pty_sessions` applies.
         let visible = |k8s_entitled: bool| -> Vec<SessionType> {
             all.iter()
                 .copied()
-                .filter(|t| k8s_entitled || !t.requires_kubernetes_entitlement())
+                .filter(|t| pty_session_visible(*t, k8s_entitled))
                 .collect()
         };
 
@@ -808,10 +851,72 @@ mod tests {
         assert_eq!(visible(true), all.to_vec());
     }
 
+    /// An entitlement *rejection* is a legitimate "you don't hold KUBERNETES"
+    /// decision, so `list_pty_sessions` degrades to local-terminal-only.
+    #[test]
+    fn entitlement_rejection_filters_k8s_sessions_but_keeps_local_terminals() {
+        let decision =
+            k8s_visibility_from_guard(Err("ENTITLEMENT_REQUIRED:KUBERNETES".to_string()));
+        assert_eq!(decision, Ok(false));
+
+        let k8s_entitled = decision.unwrap();
+        assert!(pty_session_visible(
+            SessionType::LocalTerminal,
+            k8s_entitled
+        ));
+        for st in [SessionType::Exec, SessionType::Attach, SessionType::Shell] {
+            assert!(
+                !pty_session_visible(st, k8s_entitled),
+                "{st:?} must be filtered out for an unentitled caller"
+            );
+        }
+    }
+
+    /// A holder of the entitlement sees every session type.
+    #[test]
+    fn granted_entitlement_shows_every_session_type() {
+        assert_eq!(k8s_visibility_from_guard(Ok(())), Ok(true));
+    }
+
+    /// The bug this fixes: `.is_ok()` collapsed *every* failure mode of
+    /// `guard::require` into "not entitled", so a poisoned mutex or an
+    /// unreadable license row silently vanished the caller's exec/attach/shell
+    /// sessions instead of surfacing the real error. Anything that is not an
+    /// `ENTITLEMENT_REQUIRED:` decision must propagate.
+    #[test]
+    fn non_entitlement_error_propagates_instead_of_silently_filtering() {
+        for err in [
+            "poisoned lock: license_state",
+            "failed to read license row: database is locked",
+            "ENTITLEMENT_REQUIREDish but not the prefix",
+        ] {
+            assert_eq!(
+                k8s_visibility_from_guard(Err(err.to_string())),
+                Err(err.to_string()),
+                "non-entitlement error {err:?} must propagate, not filter"
+            );
+        }
+    }
+
     /// Sanity-check the constant used by the guard so a rename of the
     /// entitlement code can't silently un-gate exec/attach/shell.
     #[test]
     fn k8s_sessions_gate_on_the_kubernetes_code() {
         assert_eq!(Entitlement::Kubernetes.code(), "KUBERNETES");
+    }
+
+    /// Pin `ENTITLEMENT_REQUIRED_PREFIX` to what `guard` actually emits, so a
+    /// reworded rejection can't turn every entitlement decision into a
+    /// propagated error (or vice versa).
+    #[test]
+    fn entitlement_rejection_prefix_matches_guard_output() {
+        let real =
+            crate::licensing::guard::require_with(&unlicensed(), Entitlement::Kubernetes, true)
+                .expect_err("unlicensed must be rejected");
+        assert!(
+            real.starts_with(ENTITLEMENT_REQUIRED_PREFIX),
+            "guard emitted {real:?}, which no longer starts with {ENTITLEMENT_REQUIRED_PREFIX:?}"
+        );
+        assert_eq!(k8s_visibility_from_guard(Err(real)), Ok(false));
     }
 }
