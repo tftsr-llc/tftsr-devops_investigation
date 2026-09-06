@@ -30,6 +30,7 @@ use ssh2::Session as Ssh2Session;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::Path;
+use std::time::Duration;
 use tracing::{info, warn};
 
 /// SSH tunnel configuration
@@ -137,11 +138,8 @@ impl SshTunnel {
         );
 
         let tcp = match jump {
-            None => std::net::TcpStream::connect(format!(
-                "{}:{}",
-                self.config.hostname, self.config.port
-            ))
-            .context("Failed to connect to SSH server")?,
+            None => connect_tcp_with_timeout(&self.config.hostname, self.config.port)
+                .context("Failed to connect to SSH server")?,
             Some(jump_config) => {
                 info!(
                     "Routing SSH connection to {}:{} through jump server {}:{}",
@@ -326,6 +324,36 @@ impl SshTunnel {
     pub fn config(&self) -> &SshTunnelConfig {
         &self.config
     }
+}
+
+/// Bounded TCP connect used by [`SshTunnel::connect_via`]. Plain
+/// `TcpStream::connect` has no deadline, so an unreachable host blocks for the
+/// OS SYN-retry timeout (~2 minutes on Linux) — and because it is a *blocking*
+/// call, a surrounding `tokio::time::timeout` cannot cancel it. Resolving to a
+/// `SocketAddr` and using `connect_timeout` puts the bound where it actually
+/// applies. 8s matches the direct DB path's `test_ssh_connectivity` budget.
+pub(crate) const TCP_CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
+
+fn connect_tcp_with_timeout(hostname: &str, port: u16) -> Result<std::net::TcpStream> {
+    let addrs: Vec<std::net::SocketAddr> =
+        std::net::ToSocketAddrs::to_socket_addrs(&(hostname, port))
+            .with_context(|| format!("Failed to resolve {hostname}:{port}"))?
+            .collect();
+    if addrs.is_empty() {
+        anyhow::bail!("No addresses resolved for {hostname}:{port}");
+    }
+    let mut last_err = None;
+    for addr in &addrs {
+        match std::net::TcpStream::connect_timeout(addr, TCP_CONNECT_TIMEOUT) {
+            Ok(s) => return Ok(s),
+            Err(e) => last_err = Some(e),
+        }
+    }
+    Err(anyhow::anyhow!(
+        "Failed to connect to {hostname}:{port} within {}s: {}",
+        TCP_CONNECT_TIMEOUT.as_secs(),
+        last_err.expect("non-empty addrs implies at least one error")
+    ))
 }
 
 /// Establish a jump-server SSH session and a local loopback relay through it

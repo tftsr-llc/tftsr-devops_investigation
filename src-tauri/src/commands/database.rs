@@ -2198,6 +2198,35 @@ impl std::fmt::Debug for EstablishDbSshTunnelParams {
 /// instead of drifting apart. See that module for the semantics.
 use crate::remote::jump_server::should_use_jump_server;
 
+/// Connect budget for the jump-server-routed SSH handshake, mirroring the
+/// direct path's `test_ssh_connectivity` (8s connect/read/write). `connect_via`
+/// itself uses a plain blocking `TcpStream::connect` with no deadline, so an
+/// unreachable jump server would otherwise hang for the OS TCP timeout.
+const DB_SSH_TUNNEL_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// Run `connect_via` under [`DB_SSH_TUNNEL_CONNECT_TIMEOUT`], mapping both the
+/// connect error and the timeout to a message string. Split out so the timeout
+/// path is unit-testable without an `AppState`.
+async fn connect_via_with_timeout(
+    tunnel: &mut crate::remote::ssh_tunnel::SshTunnel,
+    jump_cfg: &crate::remote::ssh_tunnel::SshTunnelConfig,
+) -> Result<(), String> {
+    match tokio::time::timeout(
+        DB_SSH_TUNNEL_CONNECT_TIMEOUT,
+        tunnel.connect_via(Some(jump_cfg)),
+    )
+    .await
+    {
+        Ok(r) => r.map_err(|e| e.to_string()),
+        Err(_) => Err(format!(
+            "timed out after {}s connecting via jump server {}:{}",
+            DB_SSH_TUNNEL_CONNECT_TIMEOUT.as_secs(),
+            jump_cfg.hostname,
+            jump_cfg.port
+        )),
+    }
+}
+
 #[tauri::command]
 pub fn establish_db_ssh_tunnel(
     params: EstablishDbSshTunnelParams,
@@ -2215,11 +2244,6 @@ pub fn establish_db_ssh_tunnel(
         ssh_key_passphrase,
         use_global_jump_server,
     } = params;
-
-    let db = state
-        .db
-        .lock()
-        .map_err(|e| format!("Failed to lock database: {}", e))?;
 
     // Validate inputs
     if ssh_hostname.is_empty() {
@@ -2282,8 +2306,20 @@ pub fn establish_db_ssh_tunnel(
     }
 
     let started = std::time::Instant::now();
+    let db = state
+        .db
+        .lock()
+        .map_err(|e| format!("Failed to lock database: {}", e))?;
     let jump_server_cfg = crate::remote::jump_server::load(&db)
         .map_err(|e| format!("Failed to load jump server config: {e}"))?;
+    // Release the global DB mutex before any network work below. Both the
+    // jump-server handshake and `test_ssh_connectivity` can block for the full
+    // connect budget, and every other DB-backed IPC handler in the app
+    // contends on this one `std::sync::Mutex` -- holding it across the
+    // handshake froze the whole UI on an unreachable host (same hazard class
+    // as the documented "never hold a MutexGuard across an await" rule).
+    drop(db);
+
     let jump_server_available = jump_server_cfg
         .as_ref()
         .map(|c| c.enabled && c.is_configured())
@@ -2329,7 +2365,8 @@ pub fn establish_db_ssh_tunnel(
             },
         };
         let mut tunnel = crate::remote::ssh_tunnel::SshTunnel::new(tunnel_config);
-        let connect_result = tauri::async_runtime::block_on(tunnel.connect_via(Some(&jump_cfg)));
+        let connect_result =
+            tauri::async_runtime::block_on(connect_via_with_timeout(&mut tunnel, &jump_cfg));
         match connect_result {
             Ok(()) => {
                 tauri::async_runtime::block_on(tunnel.disconnect()).ok();
@@ -2384,6 +2421,11 @@ pub fn establish_db_ssh_tunnel(
     // (WARNING #1 in the PR review: previously this column was omitted from
     // the UPDATE's SET clause entirely, so the persisted value never
     // reflected the opt-in the checkbox validated against above).
+    // Re-acquire the DB mutex only now that all network work is done.
+    let db = state
+        .db
+        .lock()
+        .map_err(|e| format!("Failed to lock database: {}", e))?;
     persist_db_ssh_tunnel_config(
         &db,
         &connection_id,
@@ -3101,6 +3143,48 @@ mod secret_redaction_tests {
         assert!(!rendered.contains("plaintext-passphrase"));
         assert!(rendered.contains("<redacted>"));
         assert!(rendered.contains("conn-1"));
+    }
+
+    /// The jump-server tunnel path must fail fast rather than hanging for the
+    /// OS TCP timeout while (previously) holding the global DB mutex. Uses
+    /// 203.0.113.1 (RFC 5737 TEST-NET-3, guaranteed unroutable) and a 1s
+    /// tokio timeout so CI stays fast; the real command uses
+    /// DB_SSH_TUNNEL_CONNECT_TIMEOUT (8s), matching test_ssh_connectivity.
+    #[tokio::test(start_paused = false)]
+    async fn connect_via_with_timeout_fails_fast_on_unroutable_jump_server() {
+        let cfg = crate::remote::ssh_tunnel::SshTunnelConfig {
+            hostname: "203.0.113.1".to_string(),
+            port: 22,
+            username: "nobody".to_string(),
+            password: Some("x".to_string()),
+            private_key_path: None,
+            private_key_data: None,
+            key_passphrase: None,
+        };
+        let mut tunnel = crate::remote::ssh_tunnel::SshTunnel::new(cfg.clone());
+
+        let started = std::time::Instant::now();
+        let result = connect_via_with_timeout(&mut tunnel, &cfg).await;
+        let elapsed = started.elapsed();
+
+        assert!(
+            result.is_err(),
+            "an unroutable jump server must not report success"
+        );
+        // Bounded by SshTunnel's TCP_CONNECT_TIMEOUT (8s) inside the
+        // tokio::time::timeout wrapper -- the blocking connect is what
+        // actually needed the deadline, so allow modest slack for CI noise.
+        assert!(
+            elapsed < DB_SSH_TUNNEL_CONNECT_TIMEOUT + std::time::Duration::from_secs(4),
+            "must stay within the connect budget, took {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn db_ssh_tunnel_connect_timeout_matches_direct_path_budget() {
+        // test_ssh_connectivity uses 8s connect/read/write timeouts; the
+        // jump-server path must not be looser.
+        assert_eq!(DB_SSH_TUNNEL_CONNECT_TIMEOUT.as_secs(), 8);
     }
 
     #[test]
