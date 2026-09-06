@@ -759,9 +759,30 @@ pub fn run_migrations(conn: &Connection) -> anyhow::Result<()> {
             // own configured SSH host. Defaults to 0 (off) so existing rows
             // keep today's direct-connect behavior unless a user explicitly
             // opts in from the UI.
-            "050_add_use_global_jump_server_columns",
-            "ALTER TABLE remote_connections ADD COLUMN use_global_jump_server INTEGER NOT NULL DEFAULT 0;
-             ALTER TABLE database_connections ADD COLUMN use_global_jump_server INTEGER NOT NULL DEFAULT 0;",
+            //
+            // SUGGESTION B in the PR review: these were originally one
+            // migration bundling two ALTER TABLEs in a single
+            // `execute_batch`. Because the duplicate-column error is
+            // deliberately swallowed (so re-running over a hand-patched DB is
+            // safe), a partially-applied state -- first ALTER succeeds,
+            // second fails for any reason -- would either abort with the
+            // first column added but unrecorded, or, once the first column
+            // existed, swallow the "duplicate column" error from statement
+            // one and never reach statement two, while still marking the
+            // whole migration as applied. Split into two independently-named
+            // single-statement migrations so each column's application is
+            // tracked separately and can never be silently skipped.
+            "050_add_remote_connections_use_global_jump_server",
+            "ALTER TABLE remote_connections ADD COLUMN use_global_jump_server INTEGER NOT NULL DEFAULT 0;",
+        ),
+        (
+            // Second half of the split described on migration 050 above.
+            // Kept as 051 rather than renaming 050 so any database that
+            // already recorded the old bundled name isn't re-run from
+            // scratch (see the `_add_use_global_jump_server_columns` legacy
+            // suffix still matched in the idempotent-ALTER list below).
+            "051_add_database_connections_use_global_jump_server",
+            "ALTER TABLE database_connections ADD COLUMN use_global_jump_server INTEGER NOT NULL DEFAULT 0;",
         ),
     ];
 
@@ -787,6 +808,7 @@ pub fn run_migrations(conn: &Connection) -> anyhow::Result<()> {
                 || name.ends_with("_add_database_ssh_tunnel_columns")
                 || name.ends_with("_add_database_ssh_credential_columns")
                 || name.ends_with("_add_use_global_jump_server_columns")
+                || name.ends_with("_use_global_jump_server")
             {
                 // Use execute for ALTER TABLE (SQLite only allows one statement per command)
                 // Skip error if column already exists (SQLITE_ERROR with "duplicate column name")
@@ -912,6 +934,98 @@ mod tests {
             assert!(
                 columns.contains(&"use_global_jump_server".to_string()),
                 "{table} should have a use_global_jump_server column"
+            );
+        }
+    }
+
+    /// SUGGESTION B regression test: the two `use_global_jump_server` columns
+    /// must be added by two independently-tracked migrations, so that a
+    /// partially-applied state can't mark itself done while silently skipping
+    /// the second column.
+    #[test]
+    fn test_use_global_jump_server_columns_are_two_independent_migrations() {
+        let conn = setup_test_db();
+
+        let recorded: Vec<String> = conn
+            .prepare("SELECT name FROM _migrations WHERE name LIKE '%use_global_jump_server%' ORDER BY name")
+            .unwrap()
+            .query_map([], |row| row.get::<_, String>(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+
+        assert_eq!(
+            recorded,
+            vec![
+                "050_add_remote_connections_use_global_jump_server".to_string(),
+                "051_add_database_connections_use_global_jump_server".to_string(),
+            ],
+            "each column should be tracked by its own migration row"
+        );
+    }
+
+    /// If only the *first* of the two split migrations has been recorded (the
+    /// exact partially-applied state SUGGESTION B was about), re-running
+    /// migrations must still add the second column rather than considering the
+    /// work done.
+    #[test]
+    fn test_partially_applied_jump_server_migration_still_adds_second_column() {
+        let conn = Connection::open_in_memory().unwrap();
+        run_migrations(&conn).unwrap();
+
+        // Simulate a DB that got the remote_connections column but never the
+        // database_connections one: drop the second migration's bookkeeping
+        // row and the column itself.
+        conn.execute(
+            "DELETE FROM _migrations WHERE name = '051_add_database_connections_use_global_jump_server'",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "ALTER TABLE database_connections DROP COLUMN use_global_jump_server",
+            [],
+        )
+        .unwrap();
+
+        // Re-running must notice migration 051 is outstanding and re-apply it,
+        // even though 050 is already recorded.
+        run_migrations(&conn).unwrap();
+
+        let mut stmt = conn
+            .prepare("PRAGMA table_info(database_connections)")
+            .unwrap();
+        let columns: Vec<String> = stmt
+            .query_map([], |row| row.get::<_, String>(1))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert!(
+            columns.contains(&"use_global_jump_server".to_string()),
+            "re-running migrations must re-add the missing second column"
+        );
+    }
+
+    /// Running migrations twice must be a no-op, not an error -- the
+    /// duplicate-column path has to stay swallowed for both split migrations.
+    #[test]
+    fn test_jump_server_migrations_are_idempotent() {
+        let conn = Connection::open_in_memory().unwrap();
+        run_migrations(&conn).unwrap();
+        run_migrations(&conn).unwrap();
+        run_migrations(&conn).unwrap();
+
+        for table in ["remote_connections", "database_connections"] {
+            let mut stmt = conn
+                .prepare(&format!("PRAGMA table_info({table})"))
+                .unwrap();
+            let count = stmt
+                .query_map([], |row| row.get::<_, String>(1))
+                .unwrap()
+                .filter(|c| c.as_deref() == Ok("use_global_jump_server"))
+                .count();
+            assert_eq!(
+                count, 1,
+                "{table} should have exactly one use_global_jump_server column after repeated runs"
             );
         }
     }
