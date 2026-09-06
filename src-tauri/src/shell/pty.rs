@@ -526,6 +526,16 @@ mod tests {
         }
     }
 
+    // ── spawn_local_terminal (Unix-only) ──────────────────────────────────
+    //
+    // SUGGESTION D in the PR review: these tests were implicitly Unix-only
+    // -- they assume a POSIX shell, `pwd`, and the `/tmp` path -- but were
+    // compiled and run on every target. Gated with `#[cfg(unix)]` so a
+    // Windows test run doesn't fail on assumptions that were never meant to
+    // hold there. (`validate_windows_shell_choice` above stays
+    // cross-platform, since it's pure string validation.)
+
+    #[cfg(unix)]
     #[test]
     fn test_spawn_local_terminal_default_shell_is_alive() {
         // On non-Windows, shell_choice is ignored entirely — even an
@@ -537,6 +547,7 @@ mod tests {
         session.kill().ok();
     }
 
+    #[cfg(unix)]
     #[test]
     fn test_spawn_local_terminal_none_shell_choice_on_unix() {
         let mut session = PtySession::spawn_local_terminal(None, None).unwrap();
@@ -544,12 +555,13 @@ mod tests {
         session.kill().ok();
     }
 
+    #[cfg(unix)]
     #[test]
     fn test_spawn_local_terminal_respects_cwd() {
         let mut session = PtySession::spawn_local_terminal(None, Some("/tmp")).unwrap();
         session.write(b"pwd\n").unwrap();
 
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         let mut accumulated = String::new();
         while std::time::Instant::now() < deadline {
             let output = session.read().unwrap();
@@ -562,12 +574,24 @@ mod tests {
 
         session.kill().ok();
 
+        // SUGGESTION D: the old assertion was
+        // `contains("/tmp") || accumulated.is_empty()`, which passed
+        // vacuously whenever the PTY produced nothing at all -- i.e. it
+        // could never actually catch a broken cwd. Assert we got *some*
+        // output first (a real signal that the shell ran), and only then
+        // assert on its content.
         assert!(
-            accumulated.contains("/tmp") || accumulated.is_empty(),
-            "Expected cwd '/tmp' in shell output or empty (timing issue), got: {accumulated:?}"
+            !accumulated.is_empty(),
+            "PTY produced no output at all within the deadline; \
+             cannot verify cwd (shell failed to start?)"
+        );
+        assert!(
+            accumulated.contains("/tmp"),
+            "Expected cwd '/tmp' in shell output, got: {accumulated:?}"
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn test_spawn_local_terminal_kill_and_resize() {
         let session = PtySession::spawn_local_terminal(None, None).unwrap();
