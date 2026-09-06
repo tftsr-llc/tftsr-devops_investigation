@@ -127,12 +127,6 @@ jobs:
           CARGO_INCREMENTAL: "0"
         run: cargo test --manifest-path src-tauri/Cargo.toml -- --test-threads=1
 
-      - name: Run shell module tests
-        env:
-          CARGO_BUILD_JOBS: "1"
-          CARGO_INCREMENTAL: "0"
-        run: 'cargo test --manifest-path src-tauri/Cargo.toml "shell::" -- --test-threads=1'
-
   frontend-typecheck:
     runs-on: ubuntu-latest
     container:
