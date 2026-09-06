@@ -186,7 +186,11 @@ pub fn verify_cert_fingerprint(expected: &str, der: &[u8]) -> Result<(), String>
 }
 
 /// Details handed back to the frontend so noVNC can connect to the local proxy.
-#[derive(Debug, Clone, Serialize)]
+///
+/// `Debug` is implemented manually (never derived) to redact `ticket` -- it
+/// doubles as the RFB password for the proxied VNC session, matching
+/// `VncProxyInfo`'s and `SshTunnelConfig`'s redaction pattern.
+#[derive(Clone, Serialize)]
 pub struct VncConsoleSession {
     /// Local websocket URL the noVNC client connects to.
     pub local_url: String,
@@ -194,6 +198,16 @@ pub struct VncConsoleSession {
     pub ticket: String,
     /// Bound local port (for diagnostics).
     pub local_port: u16,
+}
+
+impl std::fmt::Debug for VncConsoleSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VncConsoleSession")
+            .field("local_url", &self.local_url)
+            .field("ticket", &"<redacted>")
+            .field("local_port", &self.local_port)
+            .finish()
+    }
 }
 
 /// Start a local WebSocket proxy that bridges a single noVNC connection to the
