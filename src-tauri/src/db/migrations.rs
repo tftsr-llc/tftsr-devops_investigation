@@ -729,6 +729,40 @@ pub fn run_migrations(conn: &Connection) -> anyhow::Result<()> {
                 updated_at TEXT NOT NULL DEFAULT (datetime('now'))
             );",
         ),
+        (
+            // Optional, app-wide SSH jump/bastion host (singleton row, id always
+            // 1). Any SSH tunnel elsewhere in the app (DB tunnels, RDP/VNC
+            // tunnels) may optionally route through this host first. Secrets
+            // (password/private key data/passphrase) are AES-256-GCM-encrypted
+            // at rest via `crate::integrations::auth::encrypt_token`, matching
+            // the `audit_offload` pattern -- never stored in plaintext
+            // `AppSettings` JSON, which is a world-readable file on disk.
+            // `private_key_path` is a filesystem path, not a secret, and is
+            // stored in the clear (matches `SshTunnelConfig.private_key_path`).
+            "049_create_jump_server",
+            "CREATE TABLE IF NOT EXISTS jump_server (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                enabled INTEGER NOT NULL DEFAULT 0,
+                hostname TEXT NOT NULL DEFAULT '',
+                port INTEGER NOT NULL DEFAULT 22,
+                username TEXT NOT NULL DEFAULT '',
+                password_encrypted TEXT NOT NULL DEFAULT '',
+                private_key_path TEXT NOT NULL DEFAULT '',
+                private_key_data_encrypted TEXT NOT NULL DEFAULT '',
+                key_passphrase_encrypted TEXT NOT NULL DEFAULT '',
+                updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+            );",
+        ),
+        (
+            // Per-tunnel opt-in to piggyback on the global jump server
+            // (migration 049) instead of connecting directly to the tunnel's
+            // own configured SSH host. Defaults to 0 (off) so existing rows
+            // keep today's direct-connect behavior unless a user explicitly
+            // opts in from the UI.
+            "050_add_use_global_jump_server_columns",
+            "ALTER TABLE remote_connections ADD COLUMN use_global_jump_server INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE database_connections ADD COLUMN use_global_jump_server INTEGER NOT NULL DEFAULT 0;",
+        ),
     ];
 
     for (name, sql) in migrations {
@@ -752,6 +786,7 @@ pub fn run_migrations(conn: &Connection) -> anyhow::Result<()> {
                 || name.ends_with("_add_proxmox_username_column")
                 || name.ends_with("_add_database_ssh_tunnel_columns")
                 || name.ends_with("_add_database_ssh_credential_columns")
+                || name.ends_with("_add_use_global_jump_server_columns")
             {
                 // Use execute for ALTER TABLE (SQLite only allows one statement per command)
                 // Skip error if column already exists (SQLITE_ERROR with "duplicate column name")
@@ -820,6 +855,65 @@ mod tests {
         assert!(columns.contains(&"uploaded_at".to_string()));
         assert!(columns.contains(&"pii_warning_acknowledged".to_string()));
         assert!(columns.contains(&"is_paste".to_string()));
+    }
+
+    #[test]
+    fn test_create_jump_server_table() {
+        let conn = setup_test_db();
+
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='jump_server'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 1, "jump_server table should be created");
+
+        let mut stmt = conn.prepare("PRAGMA table_info(jump_server)").unwrap();
+        let columns: Vec<String> = stmt
+            .query_map([], |row| row.get::<_, String>(1))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+
+        for expected in [
+            "id",
+            "enabled",
+            "hostname",
+            "port",
+            "username",
+            "password_encrypted",
+            "private_key_path",
+            "private_key_data_encrypted",
+            "key_passphrase_encrypted",
+            "updated_at",
+        ] {
+            assert!(
+                columns.contains(&expected.to_string()),
+                "jump_server should have column {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_remote_connections_and_database_connections_have_use_jump_server_column() {
+        let conn = setup_test_db();
+
+        for table in ["remote_connections", "database_connections"] {
+            let mut stmt = conn
+                .prepare(&format!("PRAGMA table_info({table})"))
+                .unwrap();
+            let columns: Vec<String> = stmt
+                .query_map([], |row| row.get::<_, String>(1))
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
+            assert!(
+                columns.contains(&"use_global_jump_server".to_string()),
+                "{table} should have a use_global_jump_server column"
+            );
+        }
     }
 
     #[test]

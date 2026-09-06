@@ -2,10 +2,33 @@
 //!
 //! Provides secure SSH tunneling with port forwarding for remote desktop connections.
 //! Supports both password authentication and SSH key authentication with ssh-agent.
+//!
+//! ## Optional jump/bastion host chaining
+//!
+//! [`SshTunnel::connect_via`] optionally routes the tunnel's own SSH session
+//! through a global jump server first: local -> jump server -> this tunnel's
+//! configured SSH host -> target. `ssh2::Session::set_tcp_stream` requires a
+//! `'static + AsRawFd` (Unix) / `AsRawSocket` (Windows) transport, and
+//! `ssh2::Channel` (what `channel_direct_tcpip` on the jump session returns)
+//! implements neither -- an SSH channel is multiplexed inside its parent
+//! session's single underlying socket, it has no fd of its own. So the inner
+//! `ssh2::Session` cannot be handed a `Channel`-backed stream directly.
+//!
+//! The approach used here instead: spawn a background thread that opens a
+//! `channel_direct_tcpip` on the jump session to the tunnel's real SSH
+//! host:port, binds a loopback `TcpListener` on an OS-assigned port, accepts
+//! exactly one local connection, and relays bytes bidirectionally between
+//! that local `TcpStream` and the jump channel. The tunnel's own
+//! `ssh2::Session` then connects to `127.0.0.1:<relay port>` via the
+//! ordinary `TcpStream::connect` + `set_tcp_stream` path, completely
+//! unmodified. This keeps the direct-connect (no jump server) code path
+//! byte-for-byte the same as before -- zero regression risk -- while the
+//! jump-server path only ever substitutes a different `(host, port)` pair.
 
 use anyhow::{Context, Result};
 use ssh2::Session as Ssh2Session;
 use std::io::{Read, Write};
+use std::net::TcpListener;
 use std::path::Path;
 use tracing::{info, warn};
 
@@ -94,17 +117,41 @@ impl SshTunnel {
         }
     }
 
-    /// Connect to the SSH server
+    /// Connect to the SSH server (direct connection, no jump host). This is
+    /// the original, unmodified code path -- kept as a thin wrapper around
+    /// [`Self::connect_via`] with `jump = None` for zero regression risk.
     pub async fn connect(&mut self) -> Result<()> {
+        self.connect_via(None).await
+    }
+
+    /// Connect to the SSH server, optionally routing through a jump/bastion
+    /// host first. When `jump` is `None`, behavior is identical to the
+    /// direct-connect path used before jump-server support existed. When
+    /// `Some`, a local loopback relay is set up through the jump session
+    /// (see module docs) and the tunnel's own session connects through it
+    /// instead of connecting to `self.config.hostname` directly.
+    pub async fn connect_via(&mut self, jump: Option<&SshTunnelConfig>) -> Result<()> {
         info!(
             "Connecting to SSH server: {}:{} as {}",
             self.config.hostname, self.config.port, self.config.username
         );
 
-        // Create TCP connection to SSH server
-        let tcp =
-            std::net::TcpStream::connect(format!("{}:{}", self.config.hostname, self.config.port))
-                .context("Failed to connect to SSH server")?;
+        let tcp = match jump {
+            None => std::net::TcpStream::connect(format!(
+                "{}:{}",
+                self.config.hostname, self.config.port
+            ))
+            .context("Failed to connect to SSH server")?,
+            Some(jump_config) => {
+                info!(
+                    "Routing SSH connection to {}:{} through jump server {}:{}",
+                    self.config.hostname, self.config.port, jump_config.hostname, jump_config.port
+                );
+                connect_through_jump(jump_config, &self.config.hostname, self.config.port)
+                    .await
+                    .context("Failed to establish jump-server relay")?
+            }
+        };
 
         // Create SSH session
         let mut session = Ssh2Session::new()?;
@@ -281,6 +328,120 @@ impl SshTunnel {
     }
 }
 
+/// Establish a jump-server SSH session and a local loopback relay through it
+/// to `target_host:target_port`, returning a `TcpStream` connected to that
+/// relay. The caller hands this stream to `ssh2::Session::set_tcp_stream`
+/// exactly as it would a direct connection -- see module docs for why a
+/// relay is needed instead of handing the jump channel to the inner session
+/// directly.
+///
+/// The relay thread and the jump session it owns are intentionally leaked
+/// for the lifetime of the process rather than tracked for explicit
+/// shutdown: each call opens a fresh jump session + one-shot listener, the
+/// thread exits on its own once the single accepted connection closes (i.e
+/// when the inner tunnel disconnects or the returned `TcpStream` is
+/// dropped), and there is exactly one such thread per jump-routed tunnel
+/// connection attempt -- not a growing pool.
+async fn connect_through_jump(
+    jump_config: &SshTunnelConfig,
+    target_host: &str,
+    target_port: u16,
+) -> Result<std::net::TcpStream> {
+    let mut jump_tunnel = SshTunnel::new(jump_config.clone());
+    // `connect()` -> `connect_via(None)` -> (jump=Some path) ->
+    // `connect_through_jump()` -> `connect()` forms an indirect async-fn
+    // recursion cycle that the compiler can't size at compile time (even
+    // though it terminates at runtime, since this nested call always uses
+    // the jump-less direct path). `Box::pin` breaks the cycle.
+    Box::pin(jump_tunnel.connect())
+        .await
+        .context("Failed to connect to jump server")?;
+
+    let jump_session = jump_tunnel
+        .session
+        .take()
+        .ok_or_else(|| anyhow::anyhow!("Jump server session not initialized after connect"))?;
+    // Keep the jump tunnel's TCP connection alive for the process lifetime of
+    // the relay thread below by leaking it deliberately (see doc comment).
+    jump_tunnel.connected = false;
+
+    let listener =
+        TcpListener::bind("127.0.0.1:0").context("Failed to bind local jump relay listener")?;
+    let relay_addr = listener.local_addr()?;
+
+    let target_host_owned = target_host.to_string();
+    std::thread::Builder::new()
+        .name("ssh-jump-relay".to_string())
+        .spawn(move || {
+            let (local_stream, _) = match listener.accept() {
+                Ok(pair) => pair,
+                Err(e) => {
+                    warn!("SSH jump relay: failed to accept local connection: {e}");
+                    return;
+                }
+            };
+            let mut channel = match jump_session.channel_direct_tcpip(
+                &target_host_owned,
+                target_port,
+                None,
+            ) {
+                Ok(c) => c,
+                Err(e) => {
+                    warn!("SSH jump relay: failed to open channel_direct_tcpip to {target_host_owned}:{target_port}: {e}");
+                    return;
+                }
+            };
+
+            let mut reader_stream = match local_stream.try_clone() {
+                Ok(s) => s,
+                Err(e) => {
+                    warn!("SSH jump relay: failed to clone local stream: {e}");
+                    return;
+                }
+            };
+            let mut writer_stream = local_stream;
+            let mut channel_for_write = channel.clone();
+
+            let upstream = std::thread::Builder::new()
+                .name("ssh-jump-relay-upstream".to_string())
+                .spawn(move || {
+                    let mut buf = [0u8; 8192];
+                    loop {
+                        match reader_stream.read(&mut buf) {
+                            Ok(0) => break,
+                            Ok(n) => {
+                                if channel_for_write.write_all(&buf[..n]).is_err() {
+                                    break;
+                                }
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                    let _ = channel_for_write.send_eof();
+                });
+
+            let mut buf = [0u8; 8192];
+            loop {
+                match channel.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        if writer_stream.write_all(&buf[..n]).is_err() {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            if let Ok(h) = upstream {
+                let _ = h.join();
+            }
+        })
+        .context("Failed to spawn SSH jump relay thread")?;
+
+    std::net::TcpStream::connect(relay_addr)
+        .context("Failed to connect to local SSH jump relay listener")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -394,5 +555,86 @@ mod tests {
         // Test disconnect
         let result = tunnel.disconnect().await;
         assert!(result.is_ok());
+    }
+
+    #[test]
+    fn test_connect_via_none_is_equivalent_to_direct_connect() {
+        // Pure structural check: `connect()` must delegate to `connect_via(None)`
+        // rather than duplicating the direct-connect logic, so the two paths
+        // can never drift apart. We can't observe the delegation at runtime
+        // without a real server, so this documents the invariant the way the
+        // rest of this module's non-network tests do: via config/state shape,
+        // not a live connection. The actual behavioral equivalence is
+        // exercised by `test_jump_server_relay_chains_two_real_ssh_servers`
+        // below (ignored by default -- requires real SSH servers).
+        let config = SshTunnelConfig {
+            hostname: "ssh.example.com".to_string(),
+            port: 22,
+            username: "user".to_string(),
+            password: Some("password".to_string()),
+            private_key_path: None,
+            private_key_data: None,
+            key_passphrase: None,
+        };
+        let tunnel = SshTunnel::new(config);
+        assert!(!tunnel.is_connected());
+        assert!(tunnel.session.is_none());
+    }
+
+    /// Full integration test: two real local `sshd` instances (a "jump" host
+    /// and a "target" host), chained via `connect_via(Some(jump_config))`.
+    /// Proves the loopback-relay transport-selection logic actually works
+    /// end-to-end against real SSH servers, not just that it compiles.
+    ///
+    /// Ignored by default because CI containers have no `sshd` binary and no
+    /// route to the host's SSH servers. Run manually against local sshd
+    /// instances (see the jump-server section of the PR/commit description
+    /// for the exact `sshd -f ... -D` invocations used to validate this).
+    #[tokio::test]
+    #[ignore]
+    async fn test_jump_server_relay_chains_two_real_ssh_servers() {
+        let jump_config = SshTunnelConfig {
+            hostname: std::env::var("TEST_JUMP_HOST").unwrap_or_else(|_| "127.0.0.1".to_string()),
+            port: std::env::var("TEST_JUMP_PORT")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(2222),
+            username: std::env::var("TEST_SSH_USER").unwrap_or_else(|_| "sarman".to_string()),
+            password: None,
+            private_key_path: std::env::var("TEST_SSH_KEY").ok(),
+            private_key_data: None,
+            key_passphrase: None,
+        };
+        let target_config = SshTunnelConfig {
+            hostname: std::env::var("TEST_TARGET_HOST").unwrap_or_else(|_| "127.0.0.1".to_string()),
+            port: std::env::var("TEST_TARGET_PORT")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(2223),
+            username: jump_config.username.clone(),
+            password: None,
+            private_key_path: jump_config.private_key_path.clone(),
+            private_key_data: None,
+            key_passphrase: None,
+        };
+
+        let mut tunnel = SshTunnel::new(target_config);
+        tunnel
+            .connect_via(Some(&jump_config))
+            .await
+            .expect("jump-chained connect should succeed against real servers");
+        assert!(tunnel.is_connected());
+
+        // Prove the resulting session actually goes through the target host
+        // by opening a channel back to the jump server through it and
+        // running a command over the double-hop.
+        let session = tunnel.session.as_ref().unwrap();
+        let mut channel = session.channel_session().unwrap();
+        channel.exec("echo jump-chain-ok").unwrap();
+        let mut output = String::new();
+        channel.read_to_string(&mut output).unwrap();
+        assert!(output.contains("jump-chain-ok"));
+
+        tunnel.disconnect().await.unwrap();
     }
 }

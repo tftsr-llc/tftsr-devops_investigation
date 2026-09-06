@@ -262,6 +262,9 @@ pub fn run() {
             commands::database::establish_db_ssh_tunnel,
             commands::database::verify_db_ssh_tunnel,
             commands::database::get_db_ssh_config,
+            commands::jump_server::load_jump_server_config,
+            commands::jump_server::save_jump_server_config,
+            commands::jump_server::test_jump_server_connection,
             // Table browser
             commands::table_browser::browse_table_data,
             commands::table_browser::get_table_row_count,

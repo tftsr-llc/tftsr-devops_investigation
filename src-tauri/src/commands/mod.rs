@@ -10,6 +10,7 @@ pub mod db;
 pub mod docs;
 pub mod image;
 pub mod integrations;
+pub mod jump_server;
 pub mod kube;
 pub mod metrics;
 pub mod proxmox;
