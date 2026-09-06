@@ -48,6 +48,26 @@ pub enum SessionType {
     LocalTerminal,
 }
 
+impl SessionType {
+    /// Whether a session of this type is Kubernetes-scoped and therefore
+    /// requires `Entitlement::Kubernetes` to interact with.
+    ///
+    /// `Exec`/`Attach`/`Shell` all run `kubectl` (or pre-export KUBECONFIG)
+    /// against a licensed cluster and stay gated. `LocalTerminal` is a plain
+    /// OS terminal — deliberately ungated, matching
+    /// `commands::shell::start_local_terminal_session` — so the session
+    /// commands (`send_pty_stdin`, `resize_pty_session`,
+    /// `terminate_pty_session`) must not blanket-require the entitlement, or
+    /// an unentitled user could spawn a local shell they can neither type
+    /// into nor tear down (an orphaned child process).
+    pub fn requires_kubernetes_entitlement(self) -> bool {
+        match self {
+            SessionType::Exec | SessionType::Attach | SessionType::Shell => true,
+            SessionType::LocalTerminal => false,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub enum ControlCommand {
     Resize { rows: u16, cols: u16 },
@@ -477,6 +497,14 @@ mod tests {
             "spawn_local_terminal should produce a live session"
         );
         pty_session.kill().ok();
+    }
+
+    #[test]
+    fn test_only_k8s_scoped_session_types_require_the_entitlement() {
+        assert!(SessionType::Exec.requires_kubernetes_entitlement());
+        assert!(SessionType::Attach.requires_kubernetes_entitlement());
+        assert!(SessionType::Shell.requires_kubernetes_entitlement());
+        assert!(!SessionType::LocalTerminal.requires_kubernetes_entitlement());
     }
 
     #[test]

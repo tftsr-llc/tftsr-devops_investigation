@@ -529,6 +529,64 @@ pub async fn start_pty_shell_session(
     Ok(session_id)
 }
 
+/// Whether interacting with a PTY session of this type requires
+/// `Entitlement::Kubernetes`.
+///
+/// `send_pty_stdin` / `resize_pty_session` / `terminate_pty_session` /
+/// `list_pty_sessions` are shared between the Kubernetes-scoped sessions
+/// (`exec`/`attach`/`shell`) and the deliberately ungated local terminal
+/// (Feature 2), so a blanket entitlement check on those commands is wrong: it
+/// would let an unentitled user spawn a real local shell that they can then
+/// neither type into, resize, nor terminate — orphaning the child process,
+/// since `LocalTerminalTab` tears down via `terminate_pty_session` on unmount.
+///
+/// A session id that isn't registered needs no authorization: no Kubernetes
+/// resource is reachable through it, and the `SessionManager` returns its own
+/// "Session not found" error, which is what the caller should see.
+fn pty_session_needs_kubernetes(session_type: Option<crate::shell::SessionType>) -> bool {
+    matches!(session_type, Some(t) if t.requires_kubernetes_entitlement())
+}
+
+/// Pure core of the per-session entitlement decision, factored out so the
+/// full session-type × license-state matrix is unit-testable without a live
+/// Tauri `State`/`AppHandle`.
+fn require_for_pty_session(
+    license: &crate::licensing::LicenseState,
+    session_type: Option<crate::shell::SessionType>,
+    enforced: bool,
+) -> Result<(), String> {
+    if pty_session_needs_kubernetes(session_type) {
+        crate::licensing::guard::require_with(
+            license,
+            crate::licensing::guard::Entitlement::Kubernetes,
+            enforced,
+        )
+    } else {
+        Ok(())
+    }
+}
+
+/// Look the session up and apply [`require_for_pty_session`]'s decision
+/// against the live license state. Kubernetes-scoped sessions keep exactly the
+/// behavior they had before (`Entitlement::Kubernetes`, same error string).
+async fn guard_pty_session(state: &State<'_, AppState>, session_id: &str) -> Result<(), String> {
+    let session_type = state
+        .pty_sessions
+        .get_session(session_id)
+        .await
+        .map(|s| s.session_type);
+    if !pty_session_needs_kubernetes(session_type) {
+        // Ungated (local terminal, or an unknown id) — skip all licensing I/O.
+        return Ok(());
+    }
+    let enforced = crate::licensing::is_enforcement_enabled();
+    if !enforced {
+        return Ok(());
+    }
+    let license = crate::licensing::guard::current_state(state)?;
+    require_for_pty_session(&license, session_type, enforced)
+}
+
 /// Send stdin data to a PTY session
 #[tauri::command]
 pub async fn send_pty_stdin(
@@ -536,7 +594,7 @@ pub async fn send_pty_stdin(
     session_id: String,
     data: Vec<u8>,
 ) -> Result<(), String> {
-    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
+    guard_pty_session(&state, &session_id).await?;
     state
         .pty_sessions
         .send_stdin(&session_id, data)
@@ -552,7 +610,7 @@ pub async fn resize_pty_session(
     rows: u16,
     cols: u16,
 ) -> Result<(), String> {
-    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
+    guard_pty_session(&state, &session_id).await?;
     state
         .pty_sessions
         .resize_session(&session_id, rows, cols)
@@ -566,7 +624,7 @@ pub async fn terminate_pty_session(
     state: State<'_, AppState>,
     session_id: String,
 ) -> Result<(), String> {
-    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
+    guard_pty_session(&state, &session_id).await?;
     state
         .pty_sessions
         .terminate_session(&session_id)
@@ -575,13 +633,23 @@ pub async fn terminate_pty_session(
 }
 
 /// List all active PTY sessions
+///
+/// Filters rather than hard-fails: local-terminal sessions are always visible
+/// (that feature is ungated), while the Kubernetes-scoped ones
+/// (exec/attach/shell) only appear when the caller holds
+/// `Entitlement::Kubernetes`. An unentitled caller therefore still sees — and
+/// can manage — its own local terminals instead of getting the whole call
+/// rejected.
 #[tauri::command]
 pub async fn list_pty_sessions(state: State<'_, AppState>) -> Result<Vec<PtySessionInfo>, String> {
-    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
+    let k8s_entitled =
+        crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)
+            .is_ok();
     let sessions = state.pty_sessions.list_sessions().await;
 
     Ok(sessions
         .into_iter()
+        .filter(|s| k8s_entitled || !s.session_type.requires_kubernetes_entitlement())
         .map(|s| PtySessionInfo {
             id: s.id,
             cluster_id: s.cluster_id,
@@ -631,4 +699,119 @@ pub async fn start_local_terminal_session(
         .start_local_terminal_session(app, shell_choice, cwd)
         .await
         .map_err(|e| format!("Failed to start local terminal session: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::licensing::guard::Entitlement;
+    use crate::licensing::LicenseState;
+    use crate::shell::SessionType;
+
+    fn unlicensed() -> LicenseState {
+        LicenseState::Unlicensed
+    }
+
+    fn kube_licensed() -> LicenseState {
+        LicenseState::ValidOnline {
+            entitlements: vec!["KUBERNETES".to_string()],
+            machines_used: 1,
+            machines_max: Some(3),
+        }
+    }
+
+    /// The WARNING this fixes: on a license without KUBERNETES, the ungated
+    /// local terminal spawned fine but every command needed to *use* it
+    /// (stdin/resize/terminate) failed, orphaning the child process.
+    #[test]
+    fn unentitled_caller_may_drive_a_local_terminal_session() {
+        assert_eq!(
+            require_for_pty_session(&unlicensed(), Some(SessionType::LocalTerminal), true),
+            Ok(()),
+            "LocalTerminal must be usable without the KUBERNETES entitlement"
+        );
+    }
+
+    /// ...and this is NOT an entitlement bypass: the k8s-scoped session types
+    /// stay gated byte-for-byte as before.
+    #[test]
+    fn unentitled_caller_still_blocked_from_k8s_scoped_sessions() {
+        for st in [SessionType::Exec, SessionType::Attach, SessionType::Shell] {
+            assert_eq!(
+                require_for_pty_session(&unlicensed(), Some(st), true),
+                Err("ENTITLEMENT_REQUIRED:KUBERNETES".to_string()),
+                "{st:?} must remain gated on the KUBERNETES entitlement"
+            );
+        }
+    }
+
+    #[test]
+    fn entitled_caller_may_drive_every_session_type() {
+        for st in [
+            SessionType::Exec,
+            SessionType::Attach,
+            SessionType::Shell,
+            SessionType::LocalTerminal,
+        ] {
+            assert_eq!(
+                require_for_pty_session(&kube_licensed(), Some(st), true),
+                Ok(())
+            );
+        }
+    }
+
+    #[test]
+    fn enforcement_off_opens_every_session_type() {
+        for st in [
+            SessionType::Exec,
+            SessionType::Attach,
+            SessionType::Shell,
+            SessionType::LocalTerminal,
+        ] {
+            assert_eq!(
+                require_for_pty_session(&unlicensed(), Some(st), false),
+                Ok(())
+            );
+        }
+    }
+
+    /// An unknown session id isn't an authorization decision — let the
+    /// SessionManager report "Session not found" rather than masking it with
+    /// an entitlement error.
+    #[test]
+    fn unknown_session_is_not_gated() {
+        assert!(!pty_session_needs_kubernetes(None));
+        assert_eq!(require_for_pty_session(&unlicensed(), None, true), Ok(()));
+    }
+
+    /// `list_pty_sessions` filters instead of hard-failing: mirror its filter
+    /// predicate over a mixed set and assert an unentitled caller sees only
+    /// local terminals while an entitled one sees everything.
+    #[test]
+    fn list_filter_shows_local_terminals_to_unentitled_callers() {
+        let all = [
+            SessionType::Exec,
+            SessionType::Attach,
+            SessionType::Shell,
+            SessionType::LocalTerminal,
+        ];
+
+        // Same predicate `list_pty_sessions` applies.
+        let visible = |k8s_entitled: bool| -> Vec<SessionType> {
+            all.iter()
+                .copied()
+                .filter(|t| k8s_entitled || !t.requires_kubernetes_entitlement())
+                .collect()
+        };
+
+        assert_eq!(visible(false), vec![SessionType::LocalTerminal]);
+        assert_eq!(visible(true), all.to_vec());
+    }
+
+    /// Sanity-check the constant used by the guard so a rename of the
+    /// entitlement code can't silently un-gate exec/attach/shell.
+    #[test]
+    fn k8s_sessions_gate_on_the_kubernetes_code() {
+        assert_eq!(Entitlement::Kubernetes.code(), "KUBERNETES");
+    }
 }
