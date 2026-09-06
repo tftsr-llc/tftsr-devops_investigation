@@ -369,6 +369,11 @@ jobs:
     container:
       image: harbor.tftsr.com/tftsr/tftsr-linux-amd64:rust1.98-node22
     env:
+      # CARGO_HOME is pinned so the cache below targets the directory cargo
+      # actually writes to. This image inherits CARGO_HOME=/usr/local/cargo
+      # from rust:1.98-slim, so the ~/.cargo paths cached here previously did
+      # not exist and this step saved an empty entry without erroring.
+      CARGO_HOME: ${{ github.workspace }}/.cargo
       RELEASE_TAG: ${{ needs.autotag.outputs.release_tag }}
     steps:
       - name: Checkout
@@ -383,12 +388,12 @@ jobs:
         uses: actions/cache@v4
         with:
           path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-          key: ${{ runner.os }}-cargo-linux-amd64-${{ hashFiles('**/Cargo.lock') }}
+            ${{ github.workspace }}/.cargo/registry/index
+            ${{ github.workspace }}/.cargo/registry/cache
+            ${{ github.workspace }}/.cargo/git/db
+          key: linux-amd64-cargo-release-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-linux-amd64-
+            linux-amd64-cargo-release-
       - name: Cache npm
         uses: actions/cache@v4
         with:
@@ -468,6 +473,11 @@ jobs:
     container:
       image: harbor.tftsr.com/tftsr/tftsr-windows-cross:rust1.98-node22
     env:
+      # CARGO_HOME is pinned so the cache below targets the directory cargo
+      # actually writes to. This cross image also inherits
+      # CARGO_HOME=/usr/local/cargo from rust:1.98-slim, so the ~/.cargo
+      # paths cached here previously did not exist.
+      CARGO_HOME: ${{ github.workspace }}/.cargo
       RELEASE_TAG: ${{ needs.autotag.outputs.release_tag }}
     steps:
       - name: Checkout
@@ -482,12 +492,12 @@ jobs:
         uses: actions/cache@v4
         with:
           path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-          key: ${{ runner.os }}-cargo-windows-${{ hashFiles('**/Cargo.lock') }}
+            ${{ github.workspace }}/.cargo/registry/index
+            ${{ github.workspace }}/.cargo/registry/cache
+            ${{ github.workspace }}/.cargo/git/db
+          key: windows-amd64-cargo-release-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-windows-
+            windows-amd64-cargo-release-
       - name: Cache npm
         uses: actions/cache@v4
         with:
@@ -573,6 +583,11 @@ jobs:
     runs-on: macos-arm64
     timeout-minutes: 120
     env:
+      # CARGO_HOME is pinned for consistency with the container jobs. This is a
+      # non-container runner where the ~/.cargo default happened to be correct,
+      # but relying on an implicit $HOME path is exactly what silently broke
+      # the container jobs, so it is explicit here and the cache derives from it.
+      CARGO_HOME: ${{ github.workspace }}/.cargo
       RELEASE_TAG: ${{ needs.autotag.outputs.release_tag }}
     steps:
       - name: Checkout
@@ -587,19 +602,19 @@ jobs:
         uses: actions/cache@v4
         with:
           path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-          key: ${{ runner.os }}-cargo-macos-${{ hashFiles('**/Cargo.lock') }}
+            ${{ github.workspace }}/.cargo/registry/index
+            ${{ github.workspace }}/.cargo/registry/cache
+            ${{ github.workspace }}/.cargo/git/db
+          key: macos-arm64-cargo-release-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-macos-
+            macos-arm64-cargo-release-
       - name: Cache cargo target
         uses: actions/cache@v4
         with:
           path: src-tauri/target/aarch64-apple-darwin
-          key: ${{ runner.os }}-cargo-macos-target-${{ hashFiles('**/Cargo.lock') }}
+          key: macos-arm64-cargo-release-target-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-macos-target-
+            macos-arm64-cargo-release-target-
       - name: Cache npm
         uses: actions/cache@v4
         with:
@@ -708,6 +723,11 @@ jobs:
     container:
       image: harbor.tftsr.com/tftsr/tftsr-linux-arm64:rust1.98-node22
     env:
+      # CARGO_HOME is pinned so the cache below targets the directory cargo
+      # actually writes to. This image leaves CARGO_HOME unset (cargo falls
+      # back to ~/.cargo) while the other builder images use /usr/local/cargo;
+      # pinning it gives every job one consistent, cacheable location.
+      CARGO_HOME: ${{ github.workspace }}/.cargo
       RELEASE_TAG: ${{ needs.autotag.outputs.release_tag }}
     steps:
       - name: Checkout
@@ -722,12 +742,12 @@ jobs:
         uses: actions/cache@v4
         with:
           path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-          key: ${{ runner.os }}-cargo-arm64-${{ hashFiles('**/Cargo.lock') }}
+            ${{ github.workspace }}/.cargo/registry/index
+            ${{ github.workspace }}/.cargo/registry/cache
+            ${{ github.workspace }}/.cargo/git/db
+          key: linux-arm64-cargo-release-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-arm64-
+            linux-arm64-cargo-release-
       - name: Cache npm
         uses: actions/cache@v4
         with:
