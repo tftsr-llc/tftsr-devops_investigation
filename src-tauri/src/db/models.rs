@@ -693,6 +693,11 @@ pub struct RemoteConnection {
     pub quality: u32,
     pub auto_resize: bool,
     pub stretch_to_fill: bool,
+    // Opt-in to routing this connection's SSH tunnel through the app-wide
+    // global jump server (see `remote::jump_server`) instead of connecting
+    // directly to `ssh_hostname:ssh_port`. Mirrors the same-named column on
+    // `database_connections` -- see `should_use_jump_server`.
+    pub use_global_jump_server: bool,
     // Metadata
     pub created_at: String,
     pub updated_at: String,
@@ -733,6 +738,11 @@ pub struct NewRemoteConnection {
     pub quality: Option<u32>,
     pub auto_resize: bool,
     pub stretch_to_fill: bool,
+    /// Opt-in to routing this connection's SSH tunnel through the app-wide
+    /// global jump server. `None` defaults to "on" when a jump server is
+    /// configured and enabled -- see `remote::jump_server::should_use_jump_server`.
+    #[serde(default)]
+    pub use_global_jump_server: Option<bool>,
 }
 
 impl std::fmt::Debug for NewRemoteConnection {
@@ -765,6 +775,7 @@ impl std::fmt::Debug for NewRemoteConnection {
             .field("quality", &self.quality)
             .field("auto_resize", &self.auto_resize)
             .field("stretch_to_fill", &self.stretch_to_fill)
+            .field("use_global_jump_server", &self.use_global_jump_server)
             .finish()
     }
 }
@@ -793,6 +804,8 @@ pub struct RemoteConnectionUpdate {
     pub quality: Option<u32>,
     pub auto_resize: Option<bool>,
     pub stretch_to_fill: Option<bool>,
+    /// `Some(v)` sets the opt-in flag to `v`; `None` leaves it unchanged.
+    pub use_global_jump_server: Option<bool>,
 }
 
 /// Lightweight summary for listing remote connections
@@ -1089,6 +1102,7 @@ mod secret_redaction_tests {
             quality: None,
             auto_resize: true,
             stretch_to_fill: false,
+            use_global_jump_server: None,
         };
         let rendered = format!("{conn:?}");
         assert!(!rendered.contains("plaintext-rdp-pw"));

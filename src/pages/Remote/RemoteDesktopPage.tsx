@@ -56,10 +56,9 @@ interface ConnectionFormData {
   ssh_key_data: string;
   ssh_key_passphrase: string;
   // Opt-in to routing this connection's SSH tunnel through the app-wide
-  // global jump server (Settings > Global Jump Server). Purely a UI-level
-  // preference today -- not yet persisted to a backend column, so it isn't
-  // sent on save (see the App.tsx/tauriCommands.ts follow-up note). Kept
-  // separate from ssh_enabled so toggling SSH off/on doesn't lose it.
+  // global jump server (Settings > Global Jump Server). Persisted on both
+  // create and update -- see `use_global_jump_server` on `NewRemoteConnection`
+  // / `RemoteConnectionUpdate` in `lib/tauriCommands.ts`.
   use_global_jump_server: boolean;
   resolution: string;
   auto_resize: boolean;
@@ -571,6 +570,7 @@ export const RemoteDesktopPage: React.FC = () => {
       resolution: data.resolution,
       auto_resize: data.auto_resize,
       stretch_to_fill: data.stretch_to_fill,
+      use_global_jump_server: data.use_global_jump_server,
     };
     await addRemoteConnectionCmd(newConn);
     setShowAddDialog(false);
@@ -593,6 +593,7 @@ export const RemoteDesktopPage: React.FC = () => {
       resolution: data.resolution,
       auto_resize: data.auto_resize,
       stretch_to_fill: data.stretch_to_fill,
+      use_global_jump_server: data.use_global_jump_server,
     };
     await updateRemoteConnectionCmd(editTarget.id, update);
     setEditTarget(null);
@@ -683,6 +684,7 @@ export const RemoteDesktopPage: React.FC = () => {
         resolution: editTarget.resolution ?? '1920x1080',
         auto_resize: editTarget.auto_resize,
         stretch_to_fill: editTarget.stretch_to_fill,
+        use_global_jump_server: editTarget.use_global_jump_server,
       }
     : undefined;
 

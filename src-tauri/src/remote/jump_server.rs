@@ -78,6 +78,32 @@ impl JumpServerConfig {
     }
 }
 
+/// Decide whether an SSH tunnel opt-in flag (`use_global_jump_server` from
+/// `EstablishDbSshTunnelParams`, or the persisted `use_global_jump_server`
+/// column on `database_connections`/`remote_connections`) should actually
+/// route through the global jump server.
+///
+/// Pure branching logic, deliberately separated from any I/O so it can be
+/// unit-tested without a database or network:
+/// - `Some(false)` -> never use the jump server, even if one is configured.
+/// - `Some(true)` -> use it, but only if it's actually configured+enabled
+///   (a `true` opt-in with no usable jump server is a no-op, not an error).
+/// - `None` (caller expressed no preference) -> defaults to "on" when a
+///   jump server exists and is enabled, "off" otherwise, so newly-added
+///   opt-in call sites get jump-server routing for free once an admin sets
+///   one up, without a separate migration step.
+///
+/// `jump_server_available` is `is_configured() && enabled` computed by the
+/// caller (kept as a plain bool here to avoid pulling `JumpServerConfig`
+/// into every test case).
+pub fn should_use_jump_server(opt_in: Option<bool>, jump_server_available: bool) -> bool {
+    match opt_in {
+        Some(false) => false,
+        Some(true) => jump_server_available,
+        None => jump_server_available,
+    }
+}
+
 fn ensure_row(conn: &Connection) -> Result<()> {
     conn.execute(
         "INSERT INTO jump_server (id) VALUES (1) ON CONFLICT(id) DO NOTHING",

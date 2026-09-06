@@ -1687,6 +1687,10 @@ export interface RemoteConnection {
   quality: number;
   auto_resize: boolean;
   stretch_to_fill: boolean;
+  // Opt-in to routing this connection's SSH tunnel through the app-wide
+  // global jump server (Settings > Global Jump Server). See
+  // `should_use_jump_server` on the backend for the exact opt-in semantics.
+  use_global_jump_server: boolean;
   // Metadata
   created_at: string;
   updated_at: string;
@@ -1719,6 +1723,7 @@ export interface NewRemoteConnection {
   quality?: number;
   auto_resize: boolean;
   stretch_to_fill: boolean;
+  use_global_jump_server?: boolean;
 }
 
 export interface RemoteConnectionUpdate {
@@ -1743,6 +1748,7 @@ export interface RemoteConnectionUpdate {
   quality?: number;
   auto_resize?: boolean;
   stretch_to_fill?: boolean;
+  use_global_jump_server?: boolean;
 }
 
 export interface RemoteCredentials {

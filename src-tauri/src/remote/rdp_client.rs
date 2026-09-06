@@ -61,6 +61,12 @@ pub struct RdpConfig {
     pub bit_depth: u32,
     pub domain: Option<String>,
     pub ssh_config: Option<SshTunnelConfig>,
+    /// Global jump server to route the SSH tunnel through first, when the
+    /// connection has opted in (`use_global_jump_server`) and a jump server
+    /// is actually configured/enabled. `None` means connect directly to
+    /// `ssh_config`'s host with no jump hop -- same behavior as before this
+    /// field existed.
+    pub jump_config: Option<SshTunnelConfig>,
 }
 
 impl std::fmt::Debug for RdpConfig {
@@ -75,6 +81,7 @@ impl std::fmt::Debug for RdpConfig {
             .field("bit_depth", &self.bit_depth)
             .field("domain", &self.domain)
             .field("ssh_config", &self.ssh_config)
+            .field("jump_config", &self.jump_config)
             .finish()
     }
 }
@@ -216,7 +223,8 @@ impl RdpClientSession {
         );
 
         let (connection_result, mut framed) = if let Some(ssh_config) = &self.config.ssh_config {
-            self.connect_via_ssh_tunnel(ssh_config, &addr).await?
+            self.connect_via_ssh_tunnel(ssh_config, self.config.jump_config.as_ref(), &addr)
+                .await?
         } else {
             self.connect_direct(&addr).await?
         };
@@ -412,18 +420,26 @@ impl RdpClientSession {
     async fn connect_via_ssh_tunnel(
         &self,
         ssh_config: &SshTunnelConfig,
+        jump_config: Option<&SshTunnelConfig>,
         rdp_addr: &str,
     ) -> Result<(
         ConnectionResult,
         ironrdp_blocking::Framed<Box<dyn RdpStream>>,
     )> {
         info!(
-            "Connecting via SSH tunnel to {} (SSH: {}:{})",
-            rdp_addr, ssh_config.hostname, ssh_config.port
+            "Connecting via SSH tunnel to {} (SSH: {}:{}{})",
+            rdp_addr,
+            ssh_config.hostname,
+            ssh_config.port,
+            if jump_config.is_some() {
+                ", via global jump server"
+            } else {
+                ""
+            }
         );
 
         let mut ssh_tunnel = SshTunnel::new(ssh_config.clone());
-        ssh_tunnel.connect().await?;
+        ssh_tunnel.connect_via(jump_config).await?;
 
         let parts: Vec<&str> = rdp_addr.split(':').collect();
         if parts.len() != 2 {
@@ -844,6 +860,7 @@ mod tests {
             bit_depth: 32,
             domain: None,
             ssh_config: None,
+            jump_config: None,
         }
     }
 
@@ -918,6 +935,7 @@ mod tests {
             bit_depth: 32,
             domain: None,
             ssh_config: Some(ssh),
+            jump_config: None,
         };
         let sc = cfg.ssh_config.unwrap();
         assert_eq!(
@@ -939,6 +957,7 @@ mod tests {
             bit_depth: 32,
             domain: None,
             ssh_config: None,
+            jump_config: None,
         };
         let rendered = format!("{cfg:?}");
         assert!(!rendered.contains("plaintext-rdp-password"));

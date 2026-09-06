@@ -54,6 +54,7 @@ fn env_config() -> Option<RdpConfig> {
         bit_depth: 32,
         domain,
         ssh_config: None,
+        jump_config: None,
     })
 }
 
