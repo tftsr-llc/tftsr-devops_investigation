@@ -975,6 +975,10 @@ pub struct DatabaseConnection {
     pub ssh_port: Option<u16>,
     pub ssh_username: Option<String>,
     pub ssh_auth_method: Option<String>, // "password" or "key"
+    /// Opt-in to routing this connection's SSH tunnel through the app-wide
+    /// global jump server instead of connecting directly to `ssh_hostname`.
+    /// New connections default to `true`; see `should_use_jump_server`.
+    pub use_global_jump_server: bool,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -1009,6 +1013,7 @@ impl DatabaseConnection {
             ssh_port: None,
             ssh_username: None,
             ssh_auth_method: None,
+            use_global_jump_server: true,
             created_at: now.clone(),
             updated_at: now,
         }

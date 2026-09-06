@@ -63,11 +63,11 @@ export function ConnectionForm({ connection, onSubmit, onCancel, isLoading }: Co
     ssh_password: '',
     ssh_private_key: '',
     ssh_key_passphrase: '',
-    // The backend has no persisted per-connection value to read back yet
-    // (only the DB-tunnel-test IPC call accepts this flag) -- default to
-    // "on" every time the form opens, matching the backend's own default
-    // when the caller expresses no preference.
-    use_global_jump_server: true,
+    // Seed from the saved connection so editing an opted-out connection does
+    // not silently re-enable jump-server routing on save. Only genuinely new
+    // connections default to "on", matching the backend's default when the
+    // caller expresses no preference (`should_use_jump_server`).
+    use_global_jump_server: connection?.use_global_jump_server ?? true,
   });
 
   const [errors, setErrors] = useState<Record<string, string>>({});

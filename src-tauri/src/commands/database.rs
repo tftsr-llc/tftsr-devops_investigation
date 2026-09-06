@@ -481,6 +481,14 @@ pub async fn create_database_connection(
         } else {
             None
         },
+        // New connections opt in by default, matching
+        // `DatabaseConnection::new()` and the form's default for new
+        // connections. `establish_db_ssh_tunnel` later persists whatever the
+        // user actually chose. Note `should_use_jump_server(Some(true), ..)`
+        // and `should_use_jump_server(None, ..)` behave identically, so this
+        // is not a behavior change -- it just makes the value we return match
+        // what we persist.
+        use_global_jump_server: true,
         created_at: chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string(),
         updated_at: chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string(),
     };
@@ -498,13 +506,15 @@ pub async fn create_database_connection(
                 ssl_enabled, ssl_ca_cert_path, ssl_client_cert_path, ssl_client_key_path, connection_options,
                 ssh_enabled, ssh_hostname, ssh_port, ssh_username, ssh_auth_method,
                 ssh_password_encrypted, ssh_private_key_encrypted, ssh_key_passphrase_encrypted,
+                use_global_jump_server,
                 created_at, updated_at
             ) VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8,
                 ?9, ?10, ?11, ?12, ?13,
                 ?14, ?15, ?16, ?17, ?18,
                 ?19, ?20, ?21,
-                ?22, ?23
+                ?22,
+                ?23, ?24
             )",
             rusqlite::params![
                 connection.id,
@@ -528,6 +538,7 @@ pub async fn create_database_connection(
                 encrypted_ssh_password,
                 encrypted_ssh_private_key,
                 encrypted_ssh_key_passphrase,
+                if connection.use_global_jump_server { 1 } else { 0 },
                 connection.created_at,
                 connection.updated_at,
             ],
@@ -852,6 +863,60 @@ pub async fn delete_database_connection(
     Ok(())
 }
 
+/// Column list used to read full `DatabaseConnection` rows.
+///
+/// `use_global_jump_server` is deliberately appended **last** so the existing
+/// `row.get(0..=18)` indices in [`map_database_connection_row`] stay valid --
+/// reordering would silently mis-map every field without a compile error.
+const DATABASE_CONNECTION_SELECT_COLUMNS: &str = "SELECT id, name, db_type, host, port, database_name, username, ssl_enabled, ssl_ca_cert_path, ssl_client_cert_path, ssl_client_key_path, connection_options, ssh_enabled, ssh_hostname, ssh_port, ssh_username, ssh_auth_method, created_at, updated_at, use_global_jump_server
+             FROM database_connections";
+
+/// Map one row of [`DATABASE_CONNECTION_SELECT_COLUMNS`] to a
+/// [`DatabaseConnection`]. Extracted so the index mapping is unit-testable.
+fn map_database_connection_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<DatabaseConnection> {
+    Ok(DatabaseConnection {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        db_type: row.get(2)?,
+        host: row.get(3)?,
+        port: row.get::<_, i64>(4)? as u16,
+        database_name: row.get(5)?,
+        username: row.get(6)?,
+        ssl_enabled: row.get::<_, i64>(7)? != 0,
+        ssl_ca_cert_path: row.get(8)?,
+        ssl_client_cert_path: row.get(9)?,
+        ssl_client_key_path: row.get(10)?,
+        connection_options: row.get(11)?,
+        ssh_enabled: row.get::<_, i64>(12)? != 0,
+        ssh_hostname: row.get(13)?,
+        ssh_port: row.get::<_, Option<i64>>(14)?.map(|v| v as u16),
+        ssh_username: row.get(15)?,
+        ssh_auth_method: row.get(16)?,
+        created_at: row.get(17)?,
+        updated_at: row.get(18)?,
+        use_global_jump_server: row.get::<_, i64>(19)? != 0,
+    })
+}
+
+/// Read every stored database connection using the shared column list and
+/// row mapper. Separated from the Tauri command so it can be tested against
+/// a real migrated SQLite connection.
+fn query_database_connections(
+    db: &rusqlite::Connection,
+) -> Result<Vec<DatabaseConnection>, String> {
+    let mut stmt = db
+        .prepare(DATABASE_CONNECTION_SELECT_COLUMNS)
+        .map_err(|e| format!("Failed to prepare query: {}", e))?;
+
+    let connections = stmt
+        .query_map([], map_database_connection_row)
+        .map_err(|e| format!("Failed to query connections: {}", e))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("Failed to collect connections: {}", e))?;
+
+    Ok(connections)
+}
+
 /// List all database connections
 #[tauri::command]
 pub async fn list_database_connections(
@@ -863,42 +928,7 @@ pub async fn list_database_connections(
         .lock()
         .map_err(|e| format!("Failed to lock database: {}", e))?;
 
-    let mut stmt = db
-        .prepare(
-            "SELECT id, name, db_type, host, port, database_name, username, ssl_enabled, ssl_ca_cert_path, ssl_client_cert_path, ssl_client_key_path, connection_options, ssh_enabled, ssh_hostname, ssh_port, ssh_username, ssh_auth_method, created_at, updated_at
-             FROM database_connections",
-        )
-        .map_err(|e| format!("Failed to prepare query: {}", e))?;
-
-    let connections = stmt
-        .query_map([], |row| {
-            Ok(DatabaseConnection {
-                id: row.get(0)?,
-                name: row.get(1)?,
-                db_type: row.get(2)?,
-                host: row.get(3)?,
-                port: row.get::<_, i64>(4)? as u16,
-                database_name: row.get(5)?,
-                username: row.get(6)?,
-                ssl_enabled: row.get::<_, i64>(7)? != 0,
-                ssl_ca_cert_path: row.get(8)?,
-                ssl_client_cert_path: row.get(9)?,
-                ssl_client_key_path: row.get(10)?,
-                connection_options: row.get(11)?,
-                ssh_enabled: row.get::<_, i64>(12)? != 0,
-                ssh_hostname: row.get(13)?,
-                ssh_port: row.get::<_, Option<i64>>(14)?.map(|v| v as u16),
-                ssh_username: row.get(15)?,
-                ssh_auth_method: row.get(16)?,
-                created_at: row.get(17)?,
-                updated_at: row.get(18)?,
-            })
-        })
-        .map_err(|e| format!("Failed to query connections: {}", e))?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| format!("Failed to collect connections: {}", e))?;
-
-    Ok(connections)
+    query_database_connections(&db)
 }
 
 /// Test database connection
@@ -3196,5 +3226,84 @@ mod persist_db_ssh_tunnel_config_tests {
             persisted, 0,
             "use_global_jump_server should persist as 0/false"
         );
+    }
+}
+
+#[cfg(test)]
+mod list_database_connections_read_path_tests {
+    use super::query_database_connections;
+    use rusqlite::Connection;
+
+    fn setup_db() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::migrations::run_migrations(&conn).unwrap();
+        conn
+    }
+
+    fn insert_connection(conn: &Connection, id: &str, use_global_jump_server: i64) {
+        conn.execute(
+            "INSERT INTO database_connections (
+                id, name, db_type, host, port, database_name, username, encrypted_password,
+                ssl_enabled, ssh_enabled, ssh_hostname, ssh_port, ssh_username, ssh_auth_method,
+                use_global_jump_server, created_at, updated_at
+            ) VALUES (
+                ?1, ?2, 'postgresql', 'db.internal', 5432, 'app', 'app_user', 'enc',
+                0, 1, 'bastion.example.com', 22, 'jump', 'password',
+                ?3, '2026-01-01 00:00:00', '2026-01-02 00:00:00'
+            )",
+            rusqlite::params![id, format!("conn-{id}"), use_global_jump_server],
+        )
+        .unwrap();
+    }
+
+    /// Finding #5 regression test: the read path must return the persisted
+    /// `use_global_jump_server` value so the UI can seed its checkbox from it
+    /// instead of hard-coding "on".
+    #[test]
+    fn read_path_round_trips_use_global_jump_server() {
+        let conn = setup_db();
+        insert_connection(&conn, "opted-in", 1);
+        insert_connection(&conn, "opted-out", 0);
+
+        let connections = query_database_connections(&conn).unwrap();
+        assert_eq!(connections.len(), 2);
+
+        let opted_in = connections.iter().find(|c| c.id == "opted-in").unwrap();
+        let opted_out = connections.iter().find(|c| c.id == "opted-out").unwrap();
+
+        assert!(
+            opted_in.use_global_jump_server,
+            "stored 1 should read back as true"
+        );
+        assert!(
+            !opted_out.use_global_jump_server,
+            "stored 0 should read back as false"
+        );
+    }
+
+    /// Appending the new column to the SELECT must not shift any existing
+    /// `row.get(N)` index -- a shift would silently mis-map every field
+    /// without a compile error.
+    #[test]
+    fn read_path_does_not_shift_existing_column_indices() {
+        let conn = setup_db();
+        insert_connection(&conn, "indices", 0);
+
+        let c = &query_database_connections(&conn).unwrap()[0];
+        assert_eq!(c.id, "indices");
+        assert_eq!(c.name, "conn-indices");
+        assert_eq!(c.db_type, "postgresql");
+        assert_eq!(c.host, "db.internal");
+        assert_eq!(c.port, 5432);
+        assert_eq!(c.database_name.as_deref(), Some("app"));
+        assert_eq!(c.username, "app_user");
+        assert!(!c.ssl_enabled);
+        assert!(c.ssh_enabled);
+        assert_eq!(c.ssh_hostname.as_deref(), Some("bastion.example.com"));
+        assert_eq!(c.ssh_port, Some(22));
+        assert_eq!(c.ssh_username.as_deref(), Some("jump"));
+        assert_eq!(c.ssh_auth_method.as_deref(), Some("password"));
+        assert_eq!(c.created_at, "2026-01-01 00:00:00");
+        assert_eq!(c.updated_at, "2026-01-02 00:00:00");
     }
 }

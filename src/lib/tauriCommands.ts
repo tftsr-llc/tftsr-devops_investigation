@@ -1872,6 +1872,11 @@ export interface DatabaseConnection {
   ssh_port?: number;
   ssh_username?: string;
   ssh_auth_method?: 'password' | 'key';
+  // Opt-in to routing this connection's SSH tunnel through the app-wide
+  // global jump server. Returned by `list_database_connections`; the form
+  // seeds its checkbox from this and only defaults to `true` for new
+  // connections.
+  use_global_jump_server?: boolean;
   created_at: string;
   updated_at: string;
 }
