@@ -479,6 +479,8 @@ pub fn run() {
             commands::shell::resize_pty_session,
             commands::shell::terminate_pty_session,
             commands::shell::list_pty_sessions,
+            // Local Terminal Tool (Feature 2)
+            commands::shell::start_local_terminal_session,
             // Kubernetes Management
             commands::kube::add_cluster,
             commands::kube::connect_cluster_from_kubeconfig,

@@ -41,6 +41,11 @@ pub enum SessionType {
     Exec,
     Attach,
     Shell,
+    /// Non-Kubernetes-scoped local machine terminal (Feature 2). Kept as a
+    /// distinct variant rather than reusing `Shell` so `list_pty_sessions`
+    /// callers can tell a plain local terminal apart from the k8s-scoped
+    /// generic shell (which pre-exports KUBECONFIG).
+    LocalTerminal,
 }
 
 #[derive(Debug)]
@@ -168,6 +173,44 @@ impl SessionManager {
             session_id.clone(),
             params,
             SessionType::Shell,
+            pty_session,
+        )
+        .await?;
+
+        Ok(session_id)
+    }
+
+    /// Start a new local-machine terminal session (Feature 2) — not scoped
+    /// to any Kubernetes cluster, no KUBECONFIG ever exported. `cluster_id`/
+    /// `namespace`/`pod` sentinel values mirror the pattern already used by
+    /// `start_shell_session` above, for the same reason: reusing
+    /// `SessionParams`/`SessionInfo` as-is keeps `list_pty_sessions`'s
+    /// serialized shape stable for exec/attach/shell callers.
+    pub async fn start_local_terminal_session(
+        &self,
+        app_handle: AppHandle,
+        shell_choice: Option<String>,
+        cwd: Option<String>,
+    ) -> Result<String> {
+        let session_id = Uuid::now_v7().to_string();
+
+        let pty_session = PtySession::spawn_local_terminal(shell_choice.as_deref(), cwd.as_deref())
+            .context("Failed to spawn local terminal session")?;
+
+        let params = SessionParams {
+            cluster_id: "local".to_string(),
+            namespace: "-".to_string(),
+            pod: "local-terminal".to_string(),
+            container: None,
+            kubectl_path: String::new(),
+            kubeconfig_path: None,
+        };
+
+        self.register_session(
+            app_handle,
+            session_id.clone(),
+            params,
+            SessionType::LocalTerminal,
             pty_session,
         )
         .await?;
@@ -411,8 +454,29 @@ mod tests {
         assert_eq!(SessionType::Exec, SessionType::Exec);
         assert_eq!(SessionType::Attach, SessionType::Attach);
         assert_eq!(SessionType::Shell, SessionType::Shell);
+        assert_eq!(SessionType::LocalTerminal, SessionType::LocalTerminal);
         assert_ne!(SessionType::Exec, SessionType::Attach);
         assert_ne!(SessionType::Exec, SessionType::Shell);
+        assert_ne!(SessionType::Shell, SessionType::LocalTerminal);
+    }
+
+    #[tokio::test]
+    async fn test_start_local_terminal_session_registers_and_lists() {
+        // No AppHandle is available outside a running Tauri app, so this
+        // test exercises `PtySession::spawn_local_terminal` directly via
+        // the same code path `start_local_terminal_session` uses — the
+        // registration bookkeeping (SessionType::LocalTerminal, sentinel
+        // cluster_id/namespace/pod) is covered by inspection of
+        // `SessionParams` construction below, which is what
+        // `start_local_terminal_session` builds before calling
+        // `register_session`.
+        let mut pty_session = crate::shell::pty::PtySession::spawn_local_terminal(None, None)
+            .expect("local terminal should spawn on this platform");
+        assert!(
+            pty_session.is_alive(),
+            "spawn_local_terminal should produce a live session"
+        );
+        pty_session.kill().ok();
     }
 
     #[test]

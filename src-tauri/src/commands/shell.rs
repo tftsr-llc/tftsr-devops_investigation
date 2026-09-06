@@ -592,8 +592,43 @@ pub async fn list_pty_sessions(state: State<'_, AppState>) -> Result<Vec<PtySess
                 crate::shell::SessionType::Exec => "exec".to_string(),
                 crate::shell::SessionType::Attach => "attach".to_string(),
                 crate::shell::SessionType::Shell => "shell".to_string(),
+                crate::shell::SessionType::LocalTerminal => "local_terminal".to_string(),
             },
             created_at: s.created_at.to_rfc3339(),
         })
         .collect())
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Local Terminal Tool (Feature 2)
+//
+// A genuinely generic, local-machine terminal — distinct from the
+// Kubernetes-scoped `start_pty_shell_session` above. This command:
+// - does NOT export KUBECONFIG (no kubeconfig DB lookup at all)
+// - does NOT require any entitlement — it is a plain OS terminal, the same
+//   capability any terminal emulator on the user's machine already gives
+//   them for free; gating it behind a paid entitlement would not match how
+//   this app treats "basic" functionality elsewhere (e.g. Settings/Security,
+//   Updater, and License pages are also ungated). Contrast with Kubernetes/
+//   Proxmox/DB_GUI/RemoteDesktop, which each guard a genuinely licensed
+//   remote-access or specialized-tooling capability this is not.
+// - takes an optional `shell_choice` used ONLY on Windows, validated against
+//   a fixed allowlist deep in `PtySession::spawn_local_terminal` before it
+//   can ever reach `CommandBuilder::new` (command-injection control).
+/// Start a local-machine terminal session (Feature 2). `shell_choice` is
+/// only consulted on Windows and must be exactly `"cmd"` or `"powershell"`
+/// — the frontend is expected to have already shown the user an explicit
+/// picker before calling this on Windows. On Linux/macOS it is ignored.
+#[tauri::command]
+pub async fn start_local_terminal_session(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    shell_choice: Option<String>,
+    cwd: Option<String>,
+) -> Result<String, String> {
+    state
+        .pty_sessions
+        .start_local_terminal_session(app, shell_choice, cwd)
+        .await
+        .map_err(|e| format!("Failed to start local terminal session: {e}"))
 }
