@@ -332,7 +332,15 @@ mod tests {
 // ─── Database Connection Management ─────────────────────────────────────────
 
 /// Parameters for creating a database connection
-#[derive(Debug, Clone, Serialize, Deserialize)]
+///
+/// `Debug` is implemented manually (never derived) to redact secret material
+/// (`password`, `ssh_password`, `ssh_private_key`, `ssh_key_passphrase`) --
+/// this struct is the direct IPC deserialization target for
+/// `create_database_connection` and holds real plaintext credentials before
+/// they're ever encrypted, so an accidental `{:?}`/tracing log must never
+/// expose them. Matches `SshTunnelConfig`'s redaction pattern in
+/// `remote/ssh_tunnel.rs`.
+#[derive(Clone, Serialize, Deserialize)]
 pub struct CreateConnectionParams {
     pub name: String,
     pub db_type: String,
@@ -354,6 +362,40 @@ pub struct CreateConnectionParams {
     pub ssh_password: Option<String>,
     pub ssh_private_key: Option<String>,
     pub ssh_key_passphrase: Option<String>,
+}
+
+impl std::fmt::Debug for CreateConnectionParams {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let redacted_opt = |opt: &Option<String>| match opt {
+            Some(_) => "Some(<redacted>)",
+            None => "None",
+        };
+        f.debug_struct("CreateConnectionParams")
+            .field("name", &self.name)
+            .field("db_type", &self.db_type)
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("database_name", &self.database_name)
+            .field("username", &self.username)
+            .field("password", &"<redacted>")
+            .field("ssl_enabled", &self.ssl_enabled)
+            .field("ssl_ca_cert_path", &self.ssl_ca_cert_path)
+            .field("ssl_client_cert_path", &self.ssl_client_cert_path)
+            .field("ssl_client_key_path", &self.ssl_client_key_path)
+            .field("connection_options", &self.connection_options)
+            .field("ssh_enabled", &self.ssh_enabled)
+            .field("ssh_hostname", &self.ssh_hostname)
+            .field("ssh_port", &self.ssh_port)
+            .field("ssh_username", &self.ssh_username)
+            .field("ssh_auth_method", &self.ssh_auth_method)
+            .field("ssh_password", &redacted_opt(&self.ssh_password))
+            .field("ssh_private_key", &redacted_opt(&self.ssh_private_key))
+            .field(
+                "ssh_key_passphrase",
+                &redacted_opt(&self.ssh_key_passphrase),
+            )
+            .finish()
+    }
 }
 
 /// Create a new database connection
@@ -522,7 +564,11 @@ pub async fn create_database_connection(
 }
 
 /// Parameters for updating a database connection
-#[derive(Debug, Clone, Serialize, Deserialize)]
+///
+/// `Debug` is implemented manually (never derived) to redact secret material
+/// (`password`, `ssh_password`, `ssh_private_key`, `ssh_key_passphrase`) --
+/// same rationale as [`CreateConnectionParams`].
+#[derive(Clone, Serialize, Deserialize)]
 pub struct UpdateConnectionParams {
     pub id: String,
     pub name: Option<String>,
@@ -540,6 +586,36 @@ pub struct UpdateConnectionParams {
     pub ssh_password: Option<String>,
     pub ssh_private_key: Option<String>,
     pub ssh_key_passphrase: Option<String>,
+}
+
+impl std::fmt::Debug for UpdateConnectionParams {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let redacted_opt = |opt: &Option<String>| match opt {
+            Some(_) => "Some(<redacted>)",
+            None => "None",
+        };
+        f.debug_struct("UpdateConnectionParams")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("password", &redacted_opt(&self.password))
+            .field("ssl_enabled", &self.ssl_enabled)
+            .field("ssl_ca_cert_path", &self.ssl_ca_cert_path)
+            .field("ssl_client_cert_path", &self.ssl_client_cert_path)
+            .field("ssl_client_key_path", &self.ssl_client_key_path)
+            .field("connection_options", &self.connection_options)
+            .field("ssh_enabled", &self.ssh_enabled)
+            .field("ssh_hostname", &self.ssh_hostname)
+            .field("ssh_port", &self.ssh_port)
+            .field("ssh_username", &self.ssh_username)
+            .field("ssh_auth_method", &self.ssh_auth_method)
+            .field("ssh_password", &redacted_opt(&self.ssh_password))
+            .field("ssh_private_key", &redacted_opt(&self.ssh_private_key))
+            .field(
+                "ssh_key_passphrase",
+                &redacted_opt(&self.ssh_key_passphrase),
+            )
+            .finish()
+    }
 }
 
 /// Update an existing database connection
@@ -2040,7 +2116,11 @@ fn validate_data_type(value: &DataValue, expected_type: &str) -> bool {
 
 /// Setup SSH tunnel for a database connection
 /// Validates and configures SSH tunnel parameters (actual tunnel creation happens at connection time)
-#[derive(Debug, Clone, Serialize, Deserialize)]
+///
+/// `Debug` is implemented manually (never derived) to redact secret material
+/// (`ssh_password`, `ssh_private_key`, `ssh_key_passphrase`) -- same
+/// rationale as [`CreateConnectionParams`].
+#[derive(Clone, Serialize, Deserialize)]
 pub struct EstablishDbSshTunnelParams {
     pub connection_id: String,
     pub ssh_hostname: String,
@@ -2050,6 +2130,28 @@ pub struct EstablishDbSshTunnelParams {
     pub ssh_password: Option<String>,
     pub ssh_private_key: Option<String>,
     pub ssh_key_passphrase: Option<String>,
+}
+
+impl std::fmt::Debug for EstablishDbSshTunnelParams {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let redacted_opt = |opt: &Option<String>| match opt {
+            Some(_) => "Some(<redacted>)",
+            None => "None",
+        };
+        f.debug_struct("EstablishDbSshTunnelParams")
+            .field("connection_id", &self.connection_id)
+            .field("ssh_hostname", &self.ssh_hostname)
+            .field("ssh_port", &self.ssh_port)
+            .field("ssh_username", &self.ssh_username)
+            .field("ssh_auth_method", &self.ssh_auth_method)
+            .field("ssh_password", &redacted_opt(&self.ssh_password))
+            .field("ssh_private_key", &redacted_opt(&self.ssh_private_key))
+            .field(
+                "ssh_key_passphrase",
+                &redacted_opt(&self.ssh_key_passphrase),
+            )
+            .finish()
+    }
 }
 
 #[tauri::command]
@@ -2790,5 +2892,92 @@ mod explain_tests {
         let plan = parse_postgres_explain(raw).unwrap();
         assert_eq!(plan.node_type, "Hash Join");
         assert_eq!(plan.children.len(), 2);
+    }
+}
+
+#[cfg(test)]
+mod secret_redaction_tests {
+    use super::*;
+
+    #[test]
+    fn create_connection_params_debug_redacts_secrets() {
+        let params = CreateConnectionParams {
+            name: "prod-db".to_string(),
+            db_type: "postgres".to_string(),
+            host: "db.example.com".to_string(),
+            port: 5432,
+            database_name: None,
+            username: "app".to_string(),
+            password: "plaintext-db-pw".to_string(),
+            ssl_enabled: false,
+            ssl_ca_cert_path: None,
+            ssl_client_cert_path: None,
+            ssl_client_key_path: None,
+            connection_options: None,
+            ssh_enabled: Some(true),
+            ssh_hostname: Some("bastion.example.com".to_string()),
+            ssh_port: Some(22),
+            ssh_username: Some("jump".to_string()),
+            ssh_auth_method: Some("key".to_string()),
+            ssh_password: Some("plaintext-ssh-pw".to_string()),
+            ssh_private_key: Some("PRIVATE-KEY-BLOB".to_string()),
+            ssh_key_passphrase: Some("plaintext-passphrase".to_string()),
+        };
+        let rendered = format!("{params:?}");
+        assert!(!rendered.contains("plaintext-db-pw"));
+        assert!(!rendered.contains("plaintext-ssh-pw"));
+        assert!(!rendered.contains("PRIVATE-KEY-BLOB"));
+        assert!(!rendered.contains("plaintext-passphrase"));
+        assert!(rendered.contains("<redacted>"));
+        assert!(rendered.contains("db.example.com"));
+    }
+
+    #[test]
+    fn update_connection_params_debug_redacts_secrets() {
+        let params = UpdateConnectionParams {
+            id: "conn-1".to_string(),
+            name: None,
+            password: Some("plaintext-db-pw".to_string()),
+            ssl_enabled: None,
+            ssl_ca_cert_path: None,
+            ssl_client_cert_path: None,
+            ssl_client_key_path: None,
+            connection_options: None,
+            ssh_enabled: None,
+            ssh_hostname: None,
+            ssh_port: None,
+            ssh_username: None,
+            ssh_auth_method: None,
+            ssh_password: Some("plaintext-ssh-pw".to_string()),
+            ssh_private_key: Some("PRIVATE-KEY-BLOB".to_string()),
+            ssh_key_passphrase: Some("plaintext-passphrase".to_string()),
+        };
+        let rendered = format!("{params:?}");
+        assert!(!rendered.contains("plaintext-db-pw"));
+        assert!(!rendered.contains("plaintext-ssh-pw"));
+        assert!(!rendered.contains("PRIVATE-KEY-BLOB"));
+        assert!(!rendered.contains("plaintext-passphrase"));
+        assert!(rendered.contains("<redacted>"));
+        assert!(rendered.contains("conn-1"));
+    }
+
+    #[test]
+    fn establish_db_ssh_tunnel_params_debug_redacts_secrets() {
+        let params = EstablishDbSshTunnelParams {
+            connection_id: "conn-1".to_string(),
+            ssh_hostname: "bastion.example.com".to_string(),
+            ssh_port: 22,
+            ssh_username: "jump".to_string(),
+            ssh_auth_method: "password".to_string(),
+            ssh_password: Some("plaintext-ssh-pw".to_string()),
+            ssh_private_key: Some("PRIVATE-KEY-BLOB".to_string()),
+            ssh_key_passphrase: Some("plaintext-passphrase".to_string()),
+        };
+        let rendered = format!("{params:?}");
+        assert!(!rendered.contains("plaintext-ssh-pw"));
+        assert!(!rendered.contains("PRIVATE-KEY-BLOB"));
+        assert!(!rendered.contains("plaintext-passphrase"));
+        assert!(rendered.contains("<redacted>"));
+        assert!(rendered.contains("bastion.example.com"));
     }
 }
