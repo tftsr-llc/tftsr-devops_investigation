@@ -79,7 +79,10 @@ export function BottomPanel() {
       // not destroy the tab out from under the user's typing.
       if (e.ctrlKey && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "w") {
         const activeTab = tabs.find((t) => t.id === activeTabId);
-        if (activeTab?.type === BottomPanelTabType.TERMINAL) {
+        if (
+          activeTab?.type === BottomPanelTabType.TERMINAL ||
+          activeTab?.type === BottomPanelTabType.LOCAL_TERMINAL
+        ) {
           return;
         }
         e.preventDefault();

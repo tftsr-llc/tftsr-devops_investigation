@@ -68,13 +68,31 @@ export function LocalTerminalTab({ data, isWindows }: LocalTerminalTabProps) {
   const onResizeDisposableRef = useRef<IDisposable | null>(null);
 
   const startSession = React.useCallback(
-    async (term: XTerminal, choice: WindowsShellChoice | undefined) => {
+    async (
+      term: XTerminal,
+      choice: WindowsShellChoice | undefined,
+      cancelledRef: { current: boolean }
+    ) => {
       setError(null);
       try {
         term.reset();
         term.write("\r\n\x1b[1;32mStarting local terminal...\x1b[0m\r\n");
 
         const sid = await startLocalTerminalSessionCmd(choice, data?.cwd);
+
+        // The component may have unmounted (or this effect re-run) while
+        // startLocalTerminalSessionCmd was pending. If so, the cleanup
+        // function already ran with sessionIdRef.current still null and
+        // every unlisten*Ref still null, so it tore down nothing -- the
+        // spawned shell/PTY process would otherwise leak forever, and
+        // registering listeners below would attach them to an
+        // already-disposed terminal. Bail out immediately and terminate
+        // the now-orphaned session instead (WARNING #4 in the PR review).
+        if (cancelledRef.current) {
+          terminatePtySessionCmd(sid).catch(console.error);
+          return;
+        }
+
         sessionIdRef.current = sid;
 
         unlistenOutputRef.current = await listen<number[]>(
@@ -87,6 +105,18 @@ export function LocalTerminalTab({ data, isWindows }: LocalTerminalTabProps) {
         unlistenErrorRef.current = await listen<string>(`terminal-error-${sid}`, (event) => {
           term.write(`\r\n\x1b[1;31m[Error: ${event.payload}]\x1b[0m\r\n`);
         });
+
+        // The awaits above (listen registrations) are themselves further
+        // opportunities for the component to have unmounted in the
+        // meantime -- re-check and unwind everything just registered
+        // before wiring up input/resize handlers on a disposed terminal.
+        if (cancelledRef.current) {
+          unlistenOutputRef.current?.();
+          unlistenClosedRef.current?.();
+          unlistenErrorRef.current?.();
+          terminatePtySessionCmd(sid).catch(console.error);
+          return;
+        }
 
         onDataDisposableRef.current?.dispose();
         onResizeDisposableRef.current?.dispose();
@@ -102,6 +132,7 @@ export function LocalTerminalTab({ data, isWindows }: LocalTerminalTabProps) {
           });
         });
       } catch (err) {
+        if (cancelledRef.current) return;
         const msg = err instanceof Error ? err.message : String(err);
         setError(msg);
         term.write(`\r\n\x1b[1;31mFailed to start session: ${msg}\x1b[0m\r\n`);
@@ -133,9 +164,11 @@ export function LocalTerminalTab({ data, isWindows }: LocalTerminalTabProps) {
     xtermRef.current = term;
     fitAddonRef.current = fitAddon;
 
-    startSession(term, windowsDetected ? shellChoice ?? undefined : undefined);
+    const cancelledRef = { current: false };
+    startSession(term, windowsDetected ? shellChoice ?? undefined : undefined, cancelledRef);
 
     return () => {
+      cancelledRef.current = true;
       unlistenOutputRef.current?.();
       unlistenClosedRef.current?.();
       unlistenErrorRef.current?.();

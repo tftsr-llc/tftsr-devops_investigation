@@ -52,7 +52,7 @@ vi.mock("xterm-addon-web-links", () => {
   return { WebLinksAddon: FakeWebLinksAddon };
 });
 
-import { startLocalTerminalSessionCmd } from "@/lib/tauriCommands";
+import { startLocalTerminalSessionCmd, terminatePtySessionCmd } from "@/lib/tauriCommands";
 const mockStart = startLocalTerminalSessionCmd as unknown as ReturnType<typeof vi.fn>;
 
 describe("LocalTerminalTab", () => {
@@ -95,5 +95,32 @@ describe("LocalTerminalTab", () => {
     mockStart.mockRejectedValueOnce(new Error("spawn failed"));
     render(<LocalTerminalTab isWindows={false} />);
     await waitFor(() => expect(screen.getByText(/spawn failed/i)).toBeInTheDocument());
+  });
+
+  it("terminates the PTY session if unmounted while start is pending (WARNING #4 regression)", async () => {
+    // Simulate a slow-resolving startLocalTerminalSessionCmd so we can
+    // unmount before it settles.
+    let resolveStart: (sid: string) => void = () => {};
+    mockStart.mockImplementationOnce(
+      () =>
+        new Promise<string>((resolve) => {
+          resolveStart = resolve;
+        })
+    );
+
+    const { unmount } = render(<LocalTerminalTab isWindows={false} />);
+    await waitFor(() => expect(mockStart).toHaveBeenCalledTimes(1));
+
+    // Unmount before the pending start resolves -- the cleanup function
+    // runs now, while sessionIdRef.current is still null (start hasn't
+    // resolved yet), so historically nothing would tear down and the
+    // eventual sid would leak as an orphaned PTY process.
+    unmount();
+
+    // Now let the pending start resolve.
+    resolveStart("session-orphaned");
+    await waitFor(() =>
+      expect(terminatePtySessionCmd).toHaveBeenCalledWith("session-orphaned")
+    );
   });
 });
