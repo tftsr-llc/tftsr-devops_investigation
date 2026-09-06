@@ -2,7 +2,11 @@ import React from "react";
 import { describe, it, expect, vi } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { ConnectionForm, type ConnectionFormData } from "../../src/pages/Remote/RemoteDesktopPage";
+import {
+  ConnectionForm,
+  gateJumpServerFlag,
+  type ConnectionFormData,
+} from "../../src/pages/Remote/RemoteDesktopPage";
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn().mockResolvedValue(undefined),
@@ -30,20 +34,22 @@ describe("RemoteDesktop ConnectionForm SSH tunnel jump-server opt-in", () => {
 });
 
 describe("RemoteDesktop handleAdd/handleEdit gate the jump-server flag on ssh_enabled", () => {
-  // Mirrors the `data.ssh_enabled ? … : undefined` convention every other
+  // `gateJumpServerFlag` is the *production* helper exported from
+  // RemoteDesktopPage and used by both handleAdd and handleEdit -- it is
+  // deliberately imported rather than re-implemented here, so that a
+  // regression in the page-level mapping actually fails these tests.
+  // It mirrors the `data.ssh_enabled ? … : undefined` convention every other
   // SSH-scoped field in handleAdd/handleEdit already uses, so a connection
   // saved with the SSH tunnel switched off never persists a stale
   // use_global_jump_server: true.
-  const gate = (data: Pick<ConnectionFormData, "ssh_enabled" | "use_global_jump_server">) =>
-    data.ssh_enabled ? data.use_global_jump_server : false;
 
   it("keeps the user's choice while SSH is enabled", () => {
-    expect(gate({ ssh_enabled: true, use_global_jump_server: true })).toBe(true);
-    expect(gate({ ssh_enabled: true, use_global_jump_server: false })).toBe(false);
+    expect(gateJumpServerFlag({ ssh_enabled: true, use_global_jump_server: true })).toBe(true);
+    expect(gateJumpServerFlag({ ssh_enabled: true, use_global_jump_server: false })).toBe(false);
   });
 
   it("forces false when SSH is disabled, even though the form default is true", () => {
-    expect(gate({ ssh_enabled: false, use_global_jump_server: true })).toBe(false);
+    expect(gateJumpServerFlag({ ssh_enabled: false, use_global_jump_server: true })).toBe(false);
   });
 
   it("submits use_global_jump_server: false when the SSH tunnel is left off", async () => {
@@ -59,7 +65,8 @@ describe("RemoteDesktop handleAdd/handleEdit gate the jump-server flag on ssh_en
     const submitted = onSave.mock.calls[0][0] as ConnectionFormData;
     // The form itself still carries the default-on preference...
     expect(submitted.ssh_enabled).toBe(false);
+    expect(submitted.use_global_jump_server).toBe(true);
     // ...and the page-level mapping is what must zero it out.
-    expect(gate(submitted)).toBe(false);
+    expect(gateJumpServerFlag(submitted)).toBe(false);
   });
 });

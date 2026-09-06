@@ -86,6 +86,23 @@ const defaultForm = (): ConnectionFormData => ({
   stretch_to_fill: false,
 });
 
+/**
+ * Single source of truth for persisting `use_global_jump_server`.
+ *
+ * The form defaults the jump-server preference to `true`, but it is only
+ * meaningful when the SSH tunnel is enabled. Mirroring the
+ * `data.ssh_enabled ? … : undefined` convention every other SSH-scoped field
+ * in `handleAdd`/`handleEdit` uses, a connection saved with the SSH tunnel
+ * switched off must never persist a stale `use_global_jump_server: true`.
+ *
+ * Exported so tests exercise the production mapping rather than a copy of it.
+ */
+export function gateJumpServerFlag(
+  data: Pick<ConnectionFormData, 'ssh_enabled' | 'use_global_jump_server'>,
+): boolean {
+  return data.ssh_enabled ? data.use_global_jump_server : false;
+}
+
 const RESOLUTIONS = [
   '800x600', '1024x768', '1280x720', '1280x1024',
   '1366x768', '1440x900', '1600x900', '1920x1080',
@@ -570,7 +587,7 @@ export const RemoteDesktopPage: React.FC = () => {
       resolution: data.resolution,
       auto_resize: data.auto_resize,
       stretch_to_fill: data.stretch_to_fill,
-      use_global_jump_server: data.ssh_enabled ? data.use_global_jump_server : false,
+      use_global_jump_server: gateJumpServerFlag(data),
     };
     await addRemoteConnectionCmd(newConn);
     setShowAddDialog(false);
@@ -593,7 +610,7 @@ export const RemoteDesktopPage: React.FC = () => {
       resolution: data.resolution,
       auto_resize: data.auto_resize,
       stretch_to_fill: data.stretch_to_fill,
-      use_global_jump_server: data.ssh_enabled ? data.use_global_jump_server : false,
+      use_global_jump_server: gateJumpServerFlag(data),
     };
     await updateRemoteConnectionCmd(editTarget.id, update);
     setEditTarget(null);
