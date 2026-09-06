@@ -2,11 +2,23 @@ use serde::{Deserialize, Serialize};
 
 use super::{ConnectionResult, TicketResult};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// `Debug` is implemented manually (never derived) to redact `password` --
+/// matches `SshTunnelConfig`'s redaction pattern in `remote/ssh_tunnel.rs`.
+#[derive(Clone, Serialize, Deserialize)]
 pub struct ServiceNowConfig {
     pub instance_url: String,
     pub username: String,
     pub password: String,
+}
+
+impl std::fmt::Debug for ServiceNowConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ServiceNowConfig")
+            .field("instance_url", &self.instance_url)
+            .field("username", &self.username)
+            .field("password", &"<redacted>")
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -561,5 +573,18 @@ mod tests {
         let ticket = result.unwrap();
         assert_eq!(ticket.id, "abc123");
         assert_eq!(ticket.ticket_number, "INC0010001");
+    }
+
+    #[test]
+    fn servicenow_config_debug_redacts_password() {
+        let config = ServiceNowConfig {
+            instance_url: "https://acme.service-now.com".to_string(),
+            username: "svc_account".to_string(),
+            password: "plaintext-pw".to_string(),
+        };
+        let rendered = format!("{config:?}");
+        assert!(!rendered.contains("plaintext-pw"));
+        assert!(rendered.contains("<redacted>"));
+        assert!(rendered.contains("svc_account"));
     }
 }

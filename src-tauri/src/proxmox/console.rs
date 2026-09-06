@@ -16,7 +16,11 @@ use tokio_tungstenite::tungstenite::http::header::COOKIE;
 use tokio_tungstenite::tungstenite::Message;
 
 /// Information returned by the PVE `vncproxy` API.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+///
+/// `Debug` is implemented manually (never derived) to redact `ticket` -- it
+/// doubles as the RFB password for the proxied VNC session, matching
+/// `SshTunnelConfig`'s redaction pattern in `remote/ssh_tunnel.rs`.
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct VncProxyInfo {
     /// One-time VNC ticket — used by noVNC as the RFB password.
     pub ticket: String,
@@ -33,6 +37,22 @@ pub struct VncProxyInfo {
     /// `ticket` doubles as the password).
     #[serde(default)]
     pub password: Option<String>,
+}
+
+impl std::fmt::Debug for VncProxyInfo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let redacted = |opt: &Option<String>| match opt {
+            Some(_) => "Some(<redacted>)",
+            None => "None",
+        };
+        f.debug_struct("VncProxyInfo")
+            .field("ticket", &"<redacted>")
+            .field("port", &self.port)
+            .field("user", &self.user)
+            .field("upid", &self.upid)
+            .field("password", &redacted(&self.password))
+            .finish()
+    }
 }
 
 /// Parse the `vncproxy` response (the inner `data` object) into `VncProxyInfo`.
@@ -631,5 +651,21 @@ mod tests {
     #[test]
     fn test_verify_cert_fingerprint_empty_expected() {
         assert!(verify_cert_fingerprint("   ", b"anything").is_err());
+    }
+
+    #[test]
+    fn vnc_proxy_info_debug_redacts_ticket_and_password() {
+        let info = VncProxyInfo {
+            ticket: "plaintext-vnc-ticket".to_string(),
+            port: "5900".to_string(),
+            user: "root@pam".to_string(),
+            upid: "UPID:node:...".to_string(),
+            password: Some("plaintext-rfb-password".to_string()),
+        };
+        let rendered = format!("{info:?}");
+        assert!(!rendered.contains("plaintext-vnc-ticket"));
+        assert!(!rendered.contains("plaintext-rfb-password"));
+        assert!(rendered.contains("<redacted>"));
+        assert!(rendered.contains("5900"));
     }
 }

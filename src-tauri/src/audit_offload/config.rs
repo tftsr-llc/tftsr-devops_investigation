@@ -12,7 +12,12 @@ use rusqlite::{Connection, OptionalExtension};
 use crate::integrations::auth::{decrypt_token, encrypt_token};
 
 /// Runtime offload configuration (plaintext password, in memory only).
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// `Debug` is implemented manually (never derived) to redact `password` --
+/// matches `SshTunnelConfig`'s redaction pattern in `remote/ssh_tunnel.rs`.
+/// Use [`Self::redacted_target`] for a log/UI-safe summary of everything
+/// else.
+#[derive(Clone, PartialEq, Eq)]
 pub struct OffloadSettings {
     pub enabled: bool,
     pub host: String,
@@ -24,6 +29,23 @@ pub struct OffloadSettings {
     pub offload_audit: bool,
     pub offload_issues: bool,
     pub schema_name: String,
+}
+
+impl std::fmt::Debug for OffloadSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OffloadSettings")
+            .field("enabled", &self.enabled)
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("dbname", &self.dbname)
+            .field("username", &self.username)
+            .field("password", &"<redacted>")
+            .field("require_tls", &self.require_tls)
+            .field("offload_audit", &self.offload_audit)
+            .field("offload_issues", &self.offload_issues)
+            .field("schema_name", &self.schema_name)
+            .finish()
+    }
 }
 
 impl OffloadSettings {
@@ -310,5 +332,14 @@ mod tests {
         let t = s.redacted_target();
         assert!(t.contains("pg.acme.internal"));
         assert!(!t.contains("s3cr#t"));
+    }
+
+    #[test]
+    fn offload_settings_debug_redacts_password() {
+        let s = sample();
+        let rendered = format!("{s:?}");
+        assert!(!rendered.contains("s3cr#t"));
+        assert!(rendered.contains("<redacted>"));
+        assert!(rendered.contains("pg.acme.internal"));
     }
 }

@@ -56,7 +56,12 @@ struct ProxmoxEnvelope<T> {
 }
 
 /// Authentication response from Proxmox (inner `data` object).
-#[derive(Debug, Deserialize)]
+///
+/// `Debug` is implemented manually (never derived) to redact `ticket` and
+/// `csrf_prevention_token` -- the ticket is the actual session credential
+/// (`PVEAuthCookie=<ticket>`), matching `SshTunnelConfig`'s redaction
+/// pattern in `remote/ssh_tunnel.rs`.
+#[derive(Deserialize)]
 pub struct AuthResponse {
     /// Cookie value — `PVEAuthCookie=<ticket>`.
     pub ticket: String,
@@ -73,6 +78,26 @@ pub struct AuthResponse {
     /// Cluster name
     #[serde(default)]
     pub clustername: Option<String>,
+}
+
+impl std::fmt::Debug for AuthResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let redacted = |opt: &Option<String>| match opt {
+            Some(_) => "Some(<redacted>)",
+            None => "None",
+        };
+        f.debug_struct("AuthResponse")
+            .field("ticket", &"<redacted>")
+            .field("username", &self.username)
+            .field("expire", &self.expire)
+            .field(
+                "csrf_prevention_token",
+                &redacted(&self.csrf_prevention_token),
+            )
+            .field("cap", &self.cap)
+            .field("clustername", &self.clustername)
+            .finish()
+    }
 }
 
 /// API token for authentication
@@ -778,5 +803,22 @@ mod tests {
                 panic!("Failed to get VMs: {e}");
             }
         }
+    }
+
+    #[test]
+    fn auth_response_debug_redacts_ticket() {
+        let response = AuthResponse {
+            ticket: "PVE:root@pam:plaintext-ticket-value".to_string(),
+            username: "root@pam".to_string(),
+            expire: 7200,
+            csrf_prevention_token: Some("plaintext-csrf-token".to_string()),
+            cap: None,
+            clustername: None,
+        };
+        let rendered = format!("{response:?}");
+        assert!(!rendered.contains("plaintext-ticket-value"));
+        assert!(!rendered.contains("plaintext-csrf-token"));
+        assert!(rendered.contains("<redacted>"));
+        assert!(rendered.contains("root@pam"));
     }
 }

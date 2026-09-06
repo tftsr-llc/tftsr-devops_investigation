@@ -48,7 +48,9 @@ impl ironrdp::connector::sspi::network_client::NetworkClient for SimpleNetworkCl
 
 // ─── Public types ─────────────────────────────────────────────────────────────
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// `Debug` is implemented manually (never derived) to redact `password` --
+/// matches `SshTunnelConfig`'s redaction pattern in `remote/ssh_tunnel.rs`.
+#[derive(Clone, Serialize, Deserialize)]
 pub struct RdpConfig {
     pub host: String,
     pub port: u16,
@@ -59,6 +61,22 @@ pub struct RdpConfig {
     pub bit_depth: u32,
     pub domain: Option<String>,
     pub ssh_config: Option<SshTunnelConfig>,
+}
+
+impl std::fmt::Debug for RdpConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RdpConfig")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("username", &self.username)
+            .field("password", &"<redacted>")
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .field("bit_depth", &self.bit_depth)
+            .field("domain", &self.domain)
+            .field("ssh_config", &self.ssh_config)
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -907,5 +925,24 @@ mod tests {
             Some("/home/user/.ssh/id_ed25519".to_string())
         );
         assert!(sc.password.is_none());
+    }
+
+    #[test]
+    fn rdp_config_debug_redacts_password() {
+        let cfg = RdpConfig {
+            host: "192.168.1.10".to_string(),
+            port: 3389,
+            username: "win_user".to_string(),
+            password: "plaintext-rdp-password".to_string(),
+            width: 1920,
+            height: 1080,
+            bit_depth: 32,
+            domain: None,
+            ssh_config: None,
+        };
+        let rendered = format!("{cfg:?}");
+        assert!(!rendered.contains("plaintext-rdp-password"));
+        assert!(rendered.contains("<redacted>"));
+        assert!(rendered.contains("192.168.1.10"));
     }
 }
