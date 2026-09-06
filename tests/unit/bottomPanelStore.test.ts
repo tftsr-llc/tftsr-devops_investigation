@@ -104,10 +104,11 @@ describe("bottomPanelStore", () => {
       expect(useBottomPanelStore.getState().tabs).toHaveLength(1);
     });
 
-    it("supports all 6 tab types", () => {
+    it("supports all 7 tab types", () => {
       const types = [
         BottomPanelTabType.POD_LOGS,
         BottomPanelTabType.TERMINAL,
+        BottomPanelTabType.LOCAL_TERMINAL,
         BottomPanelTabType.EDIT_RESOURCE,
         BottomPanelTabType.CREATE_RESOURCE,
         BottomPanelTabType.INSTALL_CHART,
@@ -116,7 +117,7 @@ describe("bottomPanelStore", () => {
       for (const t of types) {
         useBottomPanelStore.getState().openTab({ type: t, title: t });
       }
-      expect(useBottomPanelStore.getState().tabs).toHaveLength(6);
+      expect(useBottomPanelStore.getState().tabs).toHaveLength(7);
     });
   });
 

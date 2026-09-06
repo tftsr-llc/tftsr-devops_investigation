@@ -1613,6 +1613,23 @@ export const terminatePtySessionCmd = (sessionId: string) =>
 
 export const listPtySessionsCmd = () => invoke<PtySessionInfo[]>("list_pty_sessions", {});
 
+// ─── Local Terminal Tool (Feature 2) ────────────────────────────────────────
+//
+// Generic, non-Kubernetes-scoped local-machine terminal. `shellChoice` is
+// only meaningful on Windows and must be exactly "cmd" or "powershell" (the
+// backend allowlists it); pass `undefined` on Linux/macOS.
+export type WindowsShellChoice = "cmd" | "powershell";
+
+export const startLocalTerminalSessionCmd = (
+  shellChoice?: WindowsShellChoice,
+  cwd?: string
+) =>
+  invoke<string>("start_local_terminal_session", {
+    shellChoice: shellChoice ?? null,
+    cwd: cwd ?? null,
+  });
+
+
 // ─── Metrics ─────────────────────────────────────────────────────────────────
 
 export interface ContainerMetrics {

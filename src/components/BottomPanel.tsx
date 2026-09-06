@@ -10,6 +10,7 @@ import {
 import { BottomPanelManager } from "./BottomPanelManager";
 import { LogsTab, type LogsTabData } from "./dock/LogsTab";
 import { TerminalTab, type TerminalTabData } from "./dock/TerminalTab";
+import { LocalTerminalTab, type LocalTerminalTabData } from "./dock/LocalTerminalTab";
 import { YamlEditorTab, type YamlEditorTabData } from "./dock/YamlEditorTab";
 import { cn } from "@/lib/utils";
 
@@ -176,6 +177,9 @@ function TabContent({ tab, onClose }: TabContentProps) {
 
     case BottomPanelTabType.TERMINAL:
       return <TerminalTab data={(tab.data ?? {}) as TerminalTabData} />;
+
+    case BottomPanelTabType.LOCAL_TERMINAL:
+      return <LocalTerminalTab data={(tab.data ?? {}) as LocalTerminalTabData} />;
 
     case BottomPanelTabType.EDIT_RESOURCE:
     case BottomPanelTabType.CREATE_RESOURCE:

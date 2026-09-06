@@ -18,6 +18,7 @@ import {
   Sun,
   Moon,
   Terminal,
+  SquareTerminal,
   FileCode,
   RefreshCw,
   Server,
@@ -30,6 +31,8 @@ import {
 import { Toaster } from "sonner";
 import { SidebarNav, type NavItem } from "@/components/SidebarNav";
 import { useSettingsStore } from "@/stores/settingsStore";
+import { useBottomPanelStore, BottomPanelTabType } from "@/stores/bottomPanelStore";
+import { BottomPanel } from "@/components/BottomPanel";
 import {
   getAppVersionCmd,
   loadAiProvidersCmd,
@@ -189,6 +192,15 @@ export default function App() {
     pii_enabled_patterns,
   } = useSettingsStore();
   const cleanupDone = useRef(false);
+  const openLocalTerminalTab = useBottomPanelStore((s) => s.openTab);
+  const handleNewLocalTerminal = React.useCallback(() => {
+    openLocalTerminalTab({
+      type: BottomPanelTabType.LOCAL_TERMINAL,
+      key: crypto.randomUUID(),
+      title: "Terminal",
+      data: {},
+    });
+  }, [openLocalTerminalTab]);
 
   useEffect(() => {
     getAppVersionCmd().then(setAppVersion).catch(() => {});
@@ -286,6 +298,22 @@ export default function App() {
               }
             />
 
+            {/* Local terminal — a plain, non-Kubernetes-scoped terminal on
+                the user's machine. Opened via the bottom dock panel, same
+                pattern as the k8s-scoped "New Terminal" entry point in
+                KubernetesPage, but available from every page since this
+                terminal has nothing to do with any cluster. */}
+            <button
+              type="button"
+              onClick={handleNewLocalTerminal}
+              aria-label="New local terminal"
+              title="New local terminal"
+              className="flex items-center gap-3 w-full px-3 py-2 rounded-md text-sm font-medium text-muted-foreground hover:bg-accent hover:text-accent-foreground transition-colors"
+            >
+              <SquareTerminal className="w-4 h-4 shrink-0" />
+              {!collapsed && <span>Terminal</span>}
+            </button>
+
             {/* Settings section */}
             <div className="pt-4">
               <SidebarNav
@@ -380,6 +408,7 @@ export default function App() {
           </RouteErrorBoundary>
         </main>
       </div>
+      <BottomPanel />
       <Toaster richColors position="top-right" />
     </>
   );
