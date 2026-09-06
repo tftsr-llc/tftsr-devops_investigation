@@ -2022,7 +2022,8 @@ export const establishDbSshTunnelCmd = (
   ssh_auth_method: 'password' | 'key',
   ssh_password?: string,
   ssh_private_key?: string,
-  ssh_key_passphrase?: string
+  ssh_key_passphrase?: string,
+  use_global_jump_server?: boolean
 ) =>
   invoke<ConnectionTestResult>("establish_db_ssh_tunnel", {
     params: {
@@ -2034,6 +2035,7 @@ export const establishDbSshTunnelCmd = (
       ssh_password,
       ssh_private_key,
       ssh_key_passphrase,
+      use_global_jump_server,
     },
   });
 

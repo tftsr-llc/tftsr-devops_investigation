@@ -2130,6 +2130,14 @@ pub struct EstablishDbSshTunnelParams {
     pub ssh_password: Option<String>,
     pub ssh_private_key: Option<String>,
     pub ssh_key_passphrase: Option<String>,
+    /// Opt-in to routing this tunnel's SSH session through the global jump
+    /// server (see `remote::jump_server`) instead of connecting directly to
+    /// `ssh_hostname:ssh_port`. `None` defaults to "on" when a jump server
+    /// is configured and enabled, "off" (no-op) otherwise -- see
+    /// [`should_use_jump_server`]. `Some(false)` always forces the direct
+    /// path regardless of jump server state.
+    #[serde(default)]
+    pub use_global_jump_server: Option<bool>,
 }
 
 impl std::fmt::Debug for EstablishDbSshTunnelParams {
@@ -2150,7 +2158,34 @@ impl std::fmt::Debug for EstablishDbSshTunnelParams {
                 "ssh_key_passphrase",
                 &redacted_opt(&self.ssh_key_passphrase),
             )
+            .field("use_global_jump_server", &self.use_global_jump_server)
             .finish()
+    }
+}
+
+/// Decide whether an SSH tunnel opt-in flag (`use_global_jump_server` from
+/// [`EstablishDbSshTunnelParams`], or the persisted `use_global_jump_server`
+/// column on `database_connections`/`remote_connections`) should actually
+/// route through the global jump server.
+///
+/// Pure branching logic, deliberately separated from any I/O so it can be
+/// unit-tested without a database or network:
+/// - `Some(false)` -> never use the jump server, even if one is configured.
+/// - `Some(true)` -> use it, but only if it's actually configured+enabled
+///   (a `true` opt-in with no usable jump server is a no-op, not an error).
+/// - `None` (caller expressed no preference) -> defaults to "on" when a
+///   jump server exists and is enabled, "off" otherwise, so newly-added
+///   opt-in call sites get jump-server routing for free once an admin sets
+///   one up, without a separate migration step.
+///
+/// `jump_server_available` is `is_configured() && enabled` computed by the
+/// caller (kept as a plain bool here to avoid pulling `JumpServerConfig`
+/// into every test case).
+fn should_use_jump_server(opt_in: Option<bool>, jump_server_available: bool) -> bool {
+    match opt_in {
+        Some(false) => false,
+        Some(true) => jump_server_available,
+        None => jump_server_available,
     }
 }
 
@@ -2169,6 +2204,7 @@ pub fn establish_db_ssh_tunnel(
         ssh_password,
         ssh_private_key,
         ssh_key_passphrase,
+        use_global_jump_server,
     } = params;
 
     let db = state
@@ -2237,7 +2273,49 @@ pub fn establish_db_ssh_tunnel(
     }
 
     let started = std::time::Instant::now();
-    if let Err(message) = test_ssh_connectivity(
+    let jump_server_cfg = crate::remote::jump_server::load(&db)
+        .map_err(|e| format!("Failed to load jump server config: {e}"))?;
+    let jump_server_available = jump_server_cfg
+        .as_ref()
+        .map(|c| c.enabled && c.is_configured())
+        .unwrap_or(false);
+    let use_jump_server = should_use_jump_server(use_global_jump_server, jump_server_available);
+
+    if use_jump_server {
+        // Routed through the global jump server: reuse the exact same
+        // connect_via/authenticate code path that RDP/VNC SSH tunnels use
+        // (remote::ssh_tunnel::SshTunnel), so jump-chaining behavior is
+        // identical everywhere it's offered in the app. This does not touch
+        // `test_ssh_connectivity` below, which remains the unmodified
+        // direct-connect path for opt-outs / no-jump-server.
+        let jump_cfg = jump_server_cfg
+            .as_ref()
+            .expect("use_jump_server implies jump_server_cfg is Some")
+            .to_ssh_tunnel_config();
+        let tunnel_config = crate::remote::ssh_tunnel::SshTunnelConfig {
+            hostname: ssh_hostname.clone(),
+            port: ssh_port,
+            username: ssh_username.clone(),
+            password: ssh_password.clone(),
+            private_key_path: None,
+            private_key_data: ssh_private_key.clone(),
+            key_passphrase: ssh_key_passphrase.clone(),
+        };
+        let mut tunnel = crate::remote::ssh_tunnel::SshTunnel::new(tunnel_config);
+        let connect_result = tauri::async_runtime::block_on(tunnel.connect_via(Some(&jump_cfg)));
+        match connect_result {
+            Ok(()) => {
+                tauri::async_runtime::block_on(tunnel.disconnect()).ok();
+            }
+            Err(e) => {
+                return Ok(ConnectionTestResult {
+                    success: false,
+                    message: format!("Connection via jump server failed: {e}"),
+                    latency_ms: Some(started.elapsed().as_millis() as u64),
+                });
+            }
+        }
+    } else if let Err(message) = test_ssh_connectivity(
         &ssh_hostname,
         ssh_port,
         &ssh_username,
@@ -2972,6 +3050,7 @@ mod secret_redaction_tests {
             ssh_password: Some("plaintext-ssh-pw".to_string()),
             ssh_private_key: Some("PRIVATE-KEY-BLOB".to_string()),
             ssh_key_passphrase: Some("plaintext-passphrase".to_string()),
+            use_global_jump_server: None,
         };
         let rendered = format!("{params:?}");
         assert!(!rendered.contains("plaintext-ssh-pw"));
@@ -2979,5 +3058,28 @@ mod secret_redaction_tests {
         assert!(!rendered.contains("plaintext-passphrase"));
         assert!(rendered.contains("<redacted>"));
         assert!(rendered.contains("bastion.example.com"));
+    }
+}
+
+#[cfg(test)]
+mod jump_server_routing_tests {
+    use super::should_use_jump_server;
+
+    #[test]
+    fn opt_out_never_uses_jump_server_even_if_available() {
+        assert!(!should_use_jump_server(Some(false), true));
+        assert!(!should_use_jump_server(Some(false), false));
+    }
+
+    #[test]
+    fn explicit_opt_in_uses_jump_server_only_when_available() {
+        assert!(should_use_jump_server(Some(true), true));
+        assert!(!should_use_jump_server(Some(true), false));
+    }
+
+    #[test]
+    fn no_preference_defaults_to_jump_server_availability() {
+        assert!(should_use_jump_server(None, true));
+        assert!(!should_use_jump_server(None, false));
     }
 }
