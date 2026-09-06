@@ -2292,14 +2292,32 @@ pub fn establish_db_ssh_tunnel(
             .as_ref()
             .expect("use_jump_server implies jump_server_cfg is Some")
             .to_ssh_tunnel_config();
+        // Gate password/key fields on `ssh_auth_method`, matching the direct
+        // path's `test_ssh_connectivity` match-arm gating below -- without
+        // this, a stale/leftover `ssh_private_key` (or password) not
+        // relevant to the selected auth method could get picked up by
+        // `SshTunnel::authenticate`'s "try key first" fallback and produce
+        // inconsistent auth behavior (SUGGESTION A in the PR review).
         let tunnel_config = crate::remote::ssh_tunnel::SshTunnelConfig {
             hostname: ssh_hostname.clone(),
             port: ssh_port,
             username: ssh_username.clone(),
-            password: ssh_password.clone(),
+            password: if ssh_auth_method == "password" {
+                ssh_password.clone()
+            } else {
+                None
+            },
             private_key_path: None,
-            private_key_data: ssh_private_key.clone(),
-            key_passphrase: ssh_key_passphrase.clone(),
+            private_key_data: if ssh_auth_method == "key" {
+                ssh_private_key.clone()
+            } else {
+                None
+            },
+            key_passphrase: if ssh_auth_method == "key" {
+                ssh_key_passphrase.clone()
+            } else {
+                None
+            },
         };
         let mut tunnel = crate::remote::ssh_tunnel::SshTunnel::new(tunnel_config);
         let connect_result = tauri::async_runtime::block_on(tunnel.connect_via(Some(&jump_cfg)));
@@ -2353,7 +2371,48 @@ pub fn establish_db_ssh_tunnel(
         None => None,
     };
 
-    // Update SSH configuration in database
+    // Persist SSH tunnel configuration, including `use_global_jump_server`
+    // (WARNING #1 in the PR review: previously this column was omitted from
+    // the UPDATE's SET clause entirely, so the persisted value never
+    // reflected the opt-in the checkbox validated against above).
+    persist_db_ssh_tunnel_config(
+        &db,
+        &connection_id,
+        &ssh_hostname,
+        ssh_port,
+        &ssh_username,
+        &ssh_auth_method,
+        ssh_password_encrypted.as_deref(),
+        ssh_private_key_encrypted.as_deref(),
+        ssh_key_passphrase_encrypted.as_deref(),
+        use_global_jump_server.unwrap_or(true),
+    )
+    .map_err(|e| format!("Failed to update SSH config: {}", e))?;
+
+    Ok(ConnectionTestResult {
+        success: true,
+        message: "SSH tunnel configuration validated and saved successfully".to_string(),
+        latency_ms: Some(started.elapsed().as_millis() as u64),
+    })
+}
+
+/// Persist the SSH tunnel fields (including the `use_global_jump_server`
+/// opt-in) for a database connection. Split out from
+/// [`establish_db_ssh_tunnel`] so it's unit-testable against a real
+/// migrated SQLite connection without needing a full `AppState`/`State`.
+#[allow(clippy::too_many_arguments)]
+fn persist_db_ssh_tunnel_config(
+    db: &rusqlite::Connection,
+    connection_id: &str,
+    ssh_hostname: &str,
+    ssh_port: u16,
+    ssh_username: &str,
+    ssh_auth_method: &str,
+    ssh_password_encrypted: Option<&str>,
+    ssh_private_key_encrypted: Option<&str>,
+    ssh_key_passphrase_encrypted: Option<&str>,
+    use_global_jump_server_value: bool,
+) -> Result<(), rusqlite::Error> {
     let update_query = "UPDATE database_connections 
         SET ssh_enabled = 1,
             ssh_hostname = ?2,
@@ -2363,29 +2422,25 @@ pub fn establish_db_ssh_tunnel(
             ssh_password_encrypted = ?6,
             ssh_private_key_encrypted = ?7,
             ssh_key_passphrase_encrypted = ?8,
+            use_global_jump_server = ?9,
             updated_at = datetime('now')
         WHERE id = ?1";
 
     db.execute(
         update_query,
         rusqlite::params![
-            &connection_id,
-            &ssh_hostname,
-            &ssh_port,
-            &ssh_username,
-            &ssh_auth_method,
-            &ssh_password_encrypted,
-            &ssh_private_key_encrypted,
-            &ssh_key_passphrase_encrypted
+            connection_id,
+            ssh_hostname,
+            ssh_port,
+            ssh_username,
+            ssh_auth_method,
+            ssh_password_encrypted,
+            ssh_private_key_encrypted,
+            ssh_key_passphrase_encrypted,
+            use_global_jump_server_value,
         ],
-    )
-    .map_err(|e| format!("Failed to update SSH config: {}", e))?;
-
-    Ok(ConnectionTestResult {
-        success: true,
-        message: "SSH tunnel configuration validated and saved successfully".to_string(),
-        latency_ms: Some(started.elapsed().as_millis() as u64),
-    })
+    )?;
+    Ok(())
 }
 
 fn test_ssh_connectivity(
@@ -3081,5 +3136,80 @@ mod jump_server_routing_tests {
     fn no_preference_defaults_to_jump_server_availability() {
         assert!(should_use_jump_server(None, true));
         assert!(!should_use_jump_server(None, false));
+    }
+}
+
+#[cfg(test)]
+mod persist_db_ssh_tunnel_config_tests {
+    use super::persist_db_ssh_tunnel_config;
+    use rusqlite::Connection;
+
+    fn setup_db_with_connection(id: &str) -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::migrations::run_migrations(&conn).unwrap();
+        conn.execute(
+            "INSERT INTO database_connections (id, name, db_type, host, port, username, encrypted_password)
+             VALUES (?1, 'test', 'postgresql', 'localhost', 5432, 'user', 'enc')",
+            [id],
+        )
+        .unwrap();
+        conn
+    }
+
+    /// WARNING #1 regression test: the persisted `use_global_jump_server`
+    /// column must reflect the value passed in, not silently stay at its
+    /// schema default of 0 because the UPDATE's SET clause omitted it.
+    #[test]
+    fn persists_use_global_jump_server_true() {
+        let conn = setup_db_with_connection("conn-1");
+        persist_db_ssh_tunnel_config(
+            &conn,
+            "conn-1",
+            "bastion.example.com",
+            22,
+            "jump",
+            "password",
+            None,
+            None,
+            None,
+            true,
+        )
+        .unwrap();
+
+        let persisted: i64 = conn
+            .query_row(
+                "SELECT use_global_jump_server FROM database_connections WHERE id = 'conn-1'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(persisted, 1, "use_global_jump_server should persist as 1/true");
+    }
+
+    #[test]
+    fn persists_use_global_jump_server_false() {
+        let conn = setup_db_with_connection("conn-2");
+        persist_db_ssh_tunnel_config(
+            &conn,
+            "conn-2",
+            "bastion.example.com",
+            22,
+            "jump",
+            "password",
+            None,
+            None,
+            None,
+            false,
+        )
+        .unwrap();
+
+        let persisted: i64 = conn
+            .query_row(
+                "SELECT use_global_jump_server FROM database_connections WHERE id = 'conn-2'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(persisted, 0, "use_global_jump_server should persist as 0/false");
     }
 }
