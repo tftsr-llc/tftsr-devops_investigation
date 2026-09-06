@@ -570,7 +570,7 @@ export const RemoteDesktopPage: React.FC = () => {
       resolution: data.resolution,
       auto_resize: data.auto_resize,
       stretch_to_fill: data.stretch_to_fill,
-      use_global_jump_server: data.use_global_jump_server,
+      use_global_jump_server: data.ssh_enabled ? data.use_global_jump_server : false,
     };
     await addRemoteConnectionCmd(newConn);
     setShowAddDialog(false);
@@ -593,7 +593,7 @@ export const RemoteDesktopPage: React.FC = () => {
       resolution: data.resolution,
       auto_resize: data.auto_resize,
       stretch_to_fill: data.stretch_to_fill,
-      use_global_jump_server: data.use_global_jump_server,
+      use_global_jump_server: data.ssh_enabled ? data.use_global_jump_server : false,
     };
     await updateRemoteConnectionCmd(editTarget.id, update);
     setEditTarget(null);

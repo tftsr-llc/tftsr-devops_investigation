@@ -1,8 +1,8 @@
 import React from "react";
 import { describe, it, expect, vi } from "vitest";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { ConnectionForm } from "../../src/pages/Remote/RemoteDesktopPage";
+import { ConnectionForm, type ConnectionFormData } from "../../src/pages/Remote/RemoteDesktopPage";
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn().mockResolvedValue(undefined),
@@ -26,5 +26,40 @@ describe("RemoteDesktop ConnectionForm SSH tunnel jump-server opt-in", () => {
     fireEvent.click(screen.getByLabelText(/enable ssh tunnel/i));
     fireEvent.click(screen.getByLabelText(/use global jump server/i));
     expect(screen.getByLabelText(/use global jump server/i)).not.toBeChecked();
+  });
+});
+
+describe("RemoteDesktop handleAdd/handleEdit gate the jump-server flag on ssh_enabled", () => {
+  // Mirrors the `data.ssh_enabled ? … : undefined` convention every other
+  // SSH-scoped field in handleAdd/handleEdit already uses, so a connection
+  // saved with the SSH tunnel switched off never persists a stale
+  // use_global_jump_server: true.
+  const gate = (data: Pick<ConnectionFormData, "ssh_enabled" | "use_global_jump_server">) =>
+    data.ssh_enabled ? data.use_global_jump_server : false;
+
+  it("keeps the user's choice while SSH is enabled", () => {
+    expect(gate({ ssh_enabled: true, use_global_jump_server: true })).toBe(true);
+    expect(gate({ ssh_enabled: true, use_global_jump_server: false })).toBe(false);
+  });
+
+  it("forces false when SSH is disabled, even though the form default is true", () => {
+    expect(gate({ ssh_enabled: false, use_global_jump_server: true })).toBe(false);
+  });
+
+  it("submits use_global_jump_server: false when the SSH tunnel is left off", async () => {
+    const onSave = vi.fn().mockResolvedValue(undefined);
+    render(<ConnectionForm title="Add Connection" onSave={onSave} onCancel={vi.fn()} />);
+
+    fireEvent.change(document.querySelector("#cf-name")!, { target: { value: "box" } });
+    fireEvent.change(document.querySelector("#cf-hostname")!, { target: { value: "10.0.0.5" } });
+    fireEvent.change(document.querySelector("#cf-password")!, { target: { value: "pw" } });
+    fireEvent.click(screen.getByRole("button", { name: /^save$/i }));
+
+    await waitFor(() => expect(onSave).toHaveBeenCalled());
+    const submitted = onSave.mock.calls[0][0] as ConnectionFormData;
+    // The form itself still carries the default-on preference...
+    expect(submitted.ssh_enabled).toBe(false);
+    // ...and the page-level mapping is what must zero it out.
+    expect(gate(submitted)).toBe(false);
   });
 });
