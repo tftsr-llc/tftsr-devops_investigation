@@ -212,16 +212,20 @@ jobs:
           # finish_reason=length with content, reasoning_content and
           # thinking_blocks all empty. That is exactly how run 6470 failed:
           # every batch HTTP 200 but "no usable text in any content field".
-          # Probed against the live endpoint:
-          #   no max_tokens -> finish=length, completion_tokens=4096, no text
-          #   max_tokens=16000/32000/64000/100000 -> finish=stop, full answer
-          #   max_tokens=200000 -> rejected, "exceeds the model limit of 128000"
-          # 32000 is chosen deliberately: reasoning on a real batch costs
-          # several thousand tokens before any prose, and a batch review body
-          # can run long, so 4096 is not survivable while 32000 leaves ~6x
-          # headroom over the largest observed successful completion. It stays
-          # far below the 128000 ceiling so a future prompt growth or a model
-          # swap with a smaller cap does not turn this into a hard 400.
+          # Probed against the live endpoint with a real 174KB review prompt
+          # (66640 prompt tokens):
+          #   no max_tokens    -> finish=length, completion_tokens=4096,
+          #                       content_len=0 reasoning_len=0 thinking_len=0
+          #   max_tokens=32000 -> finish=stop, completion_tokens=10095,
+          #                       content_len=2021 (complete review)
+          # Ceiling: 100000 accepted; 200000 rejected with
+          #   "maximum tokens ... exceeds the model limit of 128000".
+          # 32000 is chosen deliberately: a real batch needed 10095 completion
+          # tokens, most of it reasoning, so 4096 cannot work and 16000 leaves
+          # thin margin as diffs grow. 32000 gives ~3x headroom over measured
+          # usage while staying far below the 128000 hard ceiling, so future
+          # prompt growth or a model swap with a smaller cap does not turn this
+          # into a hard 400.
           LLM_MAX_TOKENS: "32000"
           PR_TITLE: ${{ github.event.pull_request.title }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
@@ -387,8 +391,39 @@ jobs:
             # Reading only .content misreports a valid 200 response as empty, so
             # fall back through every field and take the first non-blank one.
             BATCH_REVIEW=$(jq -r 'def ne: if type=="string" and test("\\S") then . else empty end; [ (.choices[0].message.content? | ne), (.choices[0].message.reasoning_content? | ne), ([.choices[0].message.thinking_blocks[]?.thinking? | ne] | join("\n\n") | ne), ([.choices[0].message.provider_specific_fields?.reasoningContentBlocks[]?.reasoningText?.text? | ne] | join("\n\n") | ne) ] | first // empty' /tmp/llm_response.json)
+
+            # OUTPUT TRUNCATION is its own failure mode, distinct from "the text
+            # arrived in an unexpected field". finish_reason=length means the
+            # model hit the output-token cap; with a reasoning model that can
+            # happen BEFORE it emits any visible prose, so the response looks
+            # identical to an empty one. Name it explicitly and print the cap in
+            # force, so nobody re-diagnoses this as a response-shape problem
+            # again (that was the wrong conclusion the first time round).
+            FINISH_REASON=$(jq -r '.choices[0].finish_reason // "?"' /tmp/llm_response.json 2>/dev/null || echo "?")
+            if [ "$FINISH_REASON" = "length" ]; then
+              echo "ERROR: Batch ${i} OUTPUT TRUNCATED — the model hit its output-token cap (max_tokens=${LLM_MAX_TOKENS}) before finishing."
+              if [ -z "$BATCH_REVIEW" ]; then
+                echo "       No visible text was produced at all: the whole ${LLM_MAX_TOKENS}-token budget went to internal reasoning."
+                echo "       This is NOT a response-shape/extraction problem — raise LLM_MAX_TOKENS (model ceiling is 128000) or shrink MAX_BATCH_BYTES so batches ask for less."
+              else
+                echo "       Partial review recovered (${#BATCH_REVIEW} chars); findings for this batch may be incomplete."
+                echo "       Raise LLM_MAX_TOKENS (model ceiling is 128000) if this recurs."
+              fi
+              # Deliberately NOT auto-retried with a smaller input. A silent
+              # re-split would review fewer files while still reporting the
+              # batch as successful, which hides coverage loss — worse than a
+              # loudly-labelled failure. With max_tokens=32000 against an
+              # observed 10095 completion tokens on a 174KB prompt there is ~3x
+              # headroom, and MAX_BATCH_BYTES already caps input at 400000, so
+              # truncation should mean "tune the cap", not "quietly review less".
+            fi
+
             if [ -z "$BATCH_REVIEW" ]; then
-              echo "ERROR: Batch ${i} response contained no usable text in any content field"
+              if [ "$FINISH_REASON" = "length" ]; then
+                echo "ERROR: Batch ${i} produced no review text because the output cap was hit (see above)"
+              else
+                echo "ERROR: Batch ${i} response contained no usable text in any content field"
+              fi
               # Diagnostics only — key NAMES, field lengths and finish_reason.
               # Never the raw body: it echoes reviewed source code and could
               # carry secrets. Same scrubbing rationale as the HTTP error path.
@@ -397,10 +432,15 @@ jobs:
                 || echo "(could not inspect response shape)"
               # Non-fatal: record the gap and keep reviewing the other batches.
               # The job only fails if EVERY batch came back empty (checked below).
+              if [ "$FINISH_REASON" = "length" ]; then
+                BATCH_NOTE="Review unavailable — the LLM hit its output-token cap (max_tokens=${LLM_MAX_TOKENS}) before producing any review text."
+              else
+                BATCH_NOTE="Review unavailable — LLM returned no usable text for this batch."
+              fi
               {
                 echo "## Batch ${i} of ${BATCH_COUNT}"
                 echo ""
-                echo "Review unavailable — LLM returned no usable text for this batch."
+                echo "$BATCH_NOTE"
                 echo ""
                 echo "---"
                 echo ""
