@@ -47,6 +47,10 @@ pub struct RdpSessionInternal {
     pub websocket_port: u16,
     pub websocket_token: String,
     pub ssh_config: Option<SshTunnelConfig>,
+    /// Global jump server to route the SSH tunnel through first, when the
+    /// connection opted in and a jump server is actually configured/enabled.
+    /// `None` when SSH is disabled or the connection didn't opt in.
+    pub jump_config: Option<SshTunnelConfig>,
     pub connected: bool,
     /// Sender end of the resize channel; present while the session is running.
     pub resize_tx: Option<tokio::sync::mpsc::Sender<ResizeRequest>>,
@@ -81,6 +85,15 @@ impl RdpManager {
     /// decrypted SSH credentials fetched from the credentials store before
     /// calling this method. All three may be `None` when SSH is disabled or
     /// no SSH credentials have been saved for the connection.
+    ///
+    /// `jump_config` is `Some` when the connection has opted in to routing
+    /// through the app-wide global jump server (`use_global_jump_server`)
+    /// AND a jump server is actually configured/enabled -- see
+    /// `remote::jump_server::should_use_jump_server`. The caller resolves
+    /// this before calling in, since it requires a DB lookup this method
+    /// deliberately doesn't perform (keeps this a pure session-state
+    /// constructor, consistent with the SSH credentials being pre-fetched
+    /// too).
     pub fn create_session(
         &self,
         connection: &RemoteConnection,
@@ -88,6 +101,7 @@ impl RdpManager {
         ssh_password: Option<String>,
         ssh_private_key: Option<String>,
         ssh_key_passphrase: Option<String>,
+        jump_config: Option<SshTunnelConfig>,
     ) -> Result<RdpSessionInternal> {
         let session_id = Uuid::now_v7().to_string();
 
@@ -102,6 +116,13 @@ impl RdpManager {
                 private_key_data: ssh_private_key,
                 key_passphrase: ssh_key_passphrase,
             })
+        } else {
+            None
+        };
+        // Jump-server routing only applies when there's an SSH tunnel to
+        // route in the first place.
+        let jump_config = if connection.ssh_enabled {
+            jump_config
         } else {
             None
         };
@@ -120,6 +141,7 @@ impl RdpManager {
             websocket_port,
             websocket_token: String::new(),
             ssh_config,
+            jump_config,
             connected: false,
             resize_tx: None,
         };
@@ -152,6 +174,7 @@ impl RdpManager {
             color_depth,
             _ssh_enabled,
             ssh_config,
+            jump_config,
         ) = {
             let sessions = self.sessions.lock().unwrap();
             let session = sessions
@@ -167,6 +190,7 @@ impl RdpManager {
                 session.color_depth,
                 session.ssh_config.is_some(),
                 session.ssh_config.clone(),
+                session.jump_config.clone(),
             )
         };
 
@@ -183,6 +207,7 @@ impl RdpManager {
             bit_depth: color_depth,
             domain: None,
             ssh_config: ssh_config.clone(),
+            jump_config: jump_config.clone(),
         };
 
         // Update diagnostics: connecting
@@ -532,13 +557,14 @@ mod tests {
             quality: 80,
             auto_resize: true,
             stretch_to_fill: false,
+            use_global_jump_server: true,
             created_at: "2024-01-01 00:00:00".to_string(),
             updated_at: "2024-01-01 00:00:00".to_string(),
             last_connected_at: None,
         };
 
         let session = manager
-            .create_session(&connection, "password123", None, None, None)
+            .create_session(&connection, "password123", None, None, None, None)
             .unwrap();
         assert_eq!(session.hostname, "192.168.1.100");
         assert_eq!(session.port, 3389);
@@ -575,13 +601,14 @@ mod tests {
             quality: 70,
             auto_resize: false,
             stretch_to_fill: false,
+            use_global_jump_server: true,
             created_at: "2024-01-01 00:00:00".to_string(),
             updated_at: "2024-01-01 00:00:00".to_string(),
             last_connected_at: None,
         };
 
         let session = manager
-            .create_session(&connection, "password123", None, None, None)
+            .create_session(&connection, "password123", None, None, None, None)
             .unwrap();
 
         // Start session
@@ -648,13 +675,14 @@ mod tests {
             quality: 80,
             auto_resize: true,
             stretch_to_fill: false,
+            use_global_jump_server: true,
             created_at: "2024-01-01 00:00:00".to_string(),
             updated_at: "2024-01-01 00:00:00".to_string(),
             last_connected_at: None,
         };
 
         let session = manager
-            .create_session(&connection, "password123", None, None, None)
+            .create_session(&connection, "password123", None, None, None, None)
             .unwrap();
         let session_id = session.id.clone();
 

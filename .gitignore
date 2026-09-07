@@ -37,3 +37,9 @@ plans/
 # Off-host archives (may contain unseal keys / secret material — never commit)
 .local-archive/
 .cargo-container-home/
+
+# npm cache dir created when containers run with an odd $HOME (e.g. podman
+# --userns=keep-id without a matching passwd entry falls back to HOME=/,
+# and npm's cache ends up at ./.npm instead of ~/.npm) — pure cache, never commit
+.npm/
+.bash_history

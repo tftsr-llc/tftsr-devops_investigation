@@ -49,12 +49,26 @@ pub fn session_id_from_path(path: &str) -> &str {
 }
 
 /// WebSocket session for a single client
-#[derive(Debug, Clone)]
+///
+/// `Debug` is implemented manually (never derived) to redact `auth_token`
+/// -- matches `SshTunnelConfig`'s redaction pattern in `remote/ssh_tunnel.rs`.
+#[derive(Clone)]
 pub struct WebSocketSession {
     pub session_id: String,
     pub rdp_session_id: String,
     pub auth_token: String,
     pub connected_at: u64,
+}
+
+impl std::fmt::Debug for WebSocketSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WebSocketSession")
+            .field("session_id", &self.session_id)
+            .field("rdp_session_id", &self.rdp_session_id)
+            .field("auth_token", &"<redacted>")
+            .field("connected_at", &self.connected_at)
+            .finish()
+    }
 }
 
 /// WebSocket server for RDP frame streaming
@@ -686,5 +700,19 @@ mod tests {
         // Verify session is removed
         let sessions_after = server.list_sessions().await;
         assert_eq!(sessions_after.len(), 0);
+    }
+
+    #[test]
+    fn websocket_session_debug_redacts_auth_token() {
+        let session = WebSocketSession {
+            session_id: "ws-session-1".to_string(),
+            rdp_session_id: "rdp-session-1".to_string(),
+            auth_token: "plaintext-auth-token".to_string(),
+            connected_at: 1234567890,
+        };
+        let rendered = format!("{session:?}");
+        assert!(!rendered.contains("plaintext-auth-token"));
+        assert!(rendered.contains("<redacted>"));
+        assert!(rendered.contains("ws-session-1"));
     }
 }

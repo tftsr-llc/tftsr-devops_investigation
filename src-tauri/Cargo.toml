@@ -85,13 +85,17 @@ flate2 = { version = "1", features = ["rust_backend"] }
 serde_yaml = "0.9"
 portable-pty = "0.8"
 ssh2 = { version = "0.9", features = ["vendored-openssl"] }
-# Using patched IronRDP fork with git dependencies to enable CI builds
-# Patch fixes RDP6 bitmap stride mismatch causing horizontal striping on DGX
-# Fork: https://github.com/armconsol/IronRDP.git
-# Branch: fix/rdp6-bitmap-stride-mismatch
-# Original PR: https://github.com/Devolutions/IronRDP/pull/1398
-# When upstream PR merges, revert to official crates.io releases
-ironrdp = { git = "https://github.com/armconsol/IronRDP.git", rev = "b0cac434a3d61bae55685e9ebd32172d9039d3f1", features = [
+# Switched back to upstream Devolutions/IronRDP@master (was pinned to a
+# personal fork, armconsol/IronRDP, to unblock CI on the RDP6 bitmap stride
+# mismatch bug). Upstream superseded and closed our fork's basis, PR #1398,
+# in favor of a more complete fix landed as PR #1486
+# (https://github.com/Devolutions/IronRDP/commit/80bb81b344dba0197aa7b870c685f398dc4bcaee,
+# "fix(session): preserve bitmap source stride") — merged into master
+# 2026-07-30. No tagged Rust crate releases exist upstream (git-dependency
+# only; only the npm/WASM package is tagged), so this pins to a specific
+# master commit rather than a semver version. Bump the rev here when picking
+# up newer upstream fixes.
+ironrdp = { git = "https://github.com/Devolutions/IronRDP.git", rev = "6897974688ffd5e6a588e417dc9ddf753b0beba3", features = [
     "svc",
     "cliprdr",
     "graphics",
@@ -100,21 +104,21 @@ ironrdp = { git = "https://github.com/armconsol/IronRDP.git", rev = "b0cac434a3d
     "session",
     "displaycontrol",
 ] }
-ironrdp-async = { git = "https://github.com/armconsol/IronRDP.git", rev = "b0cac434a3d61bae55685e9ebd32172d9039d3f1" }
-ironrdp-tokio = { git = "https://github.com/armconsol/IronRDP.git", rev = "b0cac434a3d61bae55685e9ebd32172d9039d3f1" }
-ironrdp-graphics = { git = "https://github.com/armconsol/IronRDP.git", rev = "b0cac434a3d61bae55685e9ebd32172d9039d3f1" }
-ironrdp-input = { git = "https://github.com/armconsol/IronRDP.git", rev = "b0cac434a3d61bae55685e9ebd32172d9039d3f1" }
-ironrdp-cliprdr = { git = "https://github.com/armconsol/IronRDP.git", rev = "b0cac434a3d61bae55685e9ebd32172d9039d3f1" }
-ironrdp-blocking = { git = "https://github.com/armconsol/IronRDP.git", rev = "b0cac434a3d61bae55685e9ebd32172d9039d3f1" }
+ironrdp-async = { git = "https://github.com/Devolutions/IronRDP.git", rev = "6897974688ffd5e6a588e417dc9ddf753b0beba3" }
+ironrdp-tokio = { git = "https://github.com/Devolutions/IronRDP.git", rev = "6897974688ffd5e6a588e417dc9ddf753b0beba3" }
+ironrdp-graphics = { git = "https://github.com/Devolutions/IronRDP.git", rev = "6897974688ffd5e6a588e417dc9ddf753b0beba3" }
+ironrdp-input = { git = "https://github.com/Devolutions/IronRDP.git", rev = "6897974688ffd5e6a588e417dc9ddf753b0beba3" }
+ironrdp-cliprdr = { git = "https://github.com/Devolutions/IronRDP.git", rev = "6897974688ffd5e6a588e417dc9ddf753b0beba3" }
+ironrdp-blocking = { git = "https://github.com/Devolutions/IronRDP.git", rev = "6897974688ffd5e6a588e417dc9ddf753b0beba3" }
 # ironrdp-session 0.10 (bundled by ironrdp 0.16) is required to render slow-path
 # graphics/pointer updates that xrdp-style servers send — older releases abort
 # the session with "unhandled PDU: Update PDU", leaving a black screen. This
 # generation raises the MSRV to 1.89; the PR test gate runs on nightly and the
 # release builder images are pinned to a matching Rust in .docker/.
-ironrdp-tls = { git = "https://github.com/armconsol/IronRDP.git", rev = "b0cac434a3d61bae55685e9ebd32172d9039d3f1", features = ["rustls"] }
-ironrdp-pdu = { git = "https://github.com/armconsol/IronRDP.git", rev = "b0cac434a3d61bae55685e9ebd32172d9039d3f1" }
-ironrdp-svc = { git = "https://github.com/armconsol/IronRDP.git", rev = "b0cac434a3d61bae55685e9ebd32172d9039d3f1" }
-x509-cert = { version = "0.2", features = ["std"] }
+ironrdp-tls = { git = "https://github.com/Devolutions/IronRDP.git", rev = "6897974688ffd5e6a588e417dc9ddf753b0beba3", features = ["rustls"] }
+ironrdp-pdu = { git = "https://github.com/Devolutions/IronRDP.git", rev = "6897974688ffd5e6a588e417dc9ddf753b0beba3" }
+ironrdp-svc = { git = "https://github.com/Devolutions/IronRDP.git", rev = "6897974688ffd5e6a588e417dc9ddf753b0beba3" }
+x509-cert = { version = "0.3", features = ["std"] }
 tokio-rustls = "0.26"
 rustls = { version = "0.23", features = ["aws_lc_rs"] }
 sspi = "0.21"

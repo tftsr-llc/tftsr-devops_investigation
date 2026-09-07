@@ -95,7 +95,8 @@ export function ConnectionManager() {
       data.ssh_auth_method || 'password',
       data.ssh_auth_method === 'password' ? data.ssh_password : undefined,
       data.ssh_auth_method === 'key' ? data.ssh_private_key : undefined,
-      data.ssh_auth_method === 'key' ? data.ssh_key_passphrase : undefined
+      data.ssh_auth_method === 'key' ? data.ssh_key_passphrase : undefined,
+      data.use_global_jump_server
     );
 
     if (!result.success) {

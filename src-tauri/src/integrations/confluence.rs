@@ -2,10 +2,21 @@ use serde::{Deserialize, Serialize};
 
 use super::{ConnectionResult, PublishResult};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// `Debug` is implemented manually (never derived) to redact `access_token`
+/// -- matches `SshTunnelConfig`'s redaction pattern in `remote/ssh_tunnel.rs`.
+#[derive(Clone, Serialize, Deserialize)]
 pub struct ConfluenceConfig {
     pub base_url: String,
     pub access_token: String,
+}
+
+impl std::fmt::Debug for ConfluenceConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConfluenceConfig")
+            .field("base_url", &self.base_url)
+            .field("access_token", &"<redacted>")
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -459,5 +470,17 @@ mod tests {
         assert!(result.is_ok());
         let publish = result.unwrap();
         assert_eq!(publish.id, "789");
+    }
+
+    #[test]
+    fn confluence_config_debug_redacts_access_token() {
+        let config = ConfluenceConfig {
+            base_url: "https://acme.atlassian.net/wiki".to_string(),
+            access_token: "plaintext-token".to_string(),
+        };
+        let rendered = format!("{config:?}");
+        assert!(!rendered.contains("plaintext-token"));
+        assert!(rendered.contains("<redacted>"));
+        assert!(rendered.contains("acme.atlassian.net"));
     }
 }
