@@ -140,6 +140,102 @@ print("truncation_prints_cap", 0 if "max_tokens=${LLM_MAX_TOKENS}" in run else 1
 PY
 while read -r name result; do guard "$name" "$result"; done < "$WORKDIR/guards.txt"
 
+# --- truncation must never post as a clean APPROVE ----------------------------
+# The aggregate verdict is grep-derived from the returned text. A batch cut off
+# by finish_reason=length loses its trailing "**Verdict**" line, so it matches
+# neither "REQUEST CHANGES" nor "APPROVE WITH COMMENTS" and contributes nothing
+# — leaving OVERALL_VERDICT at its initial "APPROVE". A review that never
+# finished would then be posted as an approval. These cases actually EXECUTE the
+# workflow's analyze block against fixtures with curl stubbed out, so they fail
+# if the verdict-forcing logic or the banner is removed.
+echo ""
+echo "pr-review.yml truncation verdict policy (replayed run block):"
+
+python3 - "$WORKFLOW" "$WORKDIR/analyze.sh" "$WORKDIR/sandbox" <<'PY'
+import sys, yaml
+workflow, out, sandbox = sys.argv[1], sys.argv[2], sys.argv[3]
+doc = yaml.safe_load(open(workflow))
+steps = [s for j in doc["jobs"].values() for s in j.get("steps", [])
+         if "BATCH_REVIEW=$(jq" in str(s.get("run", ""))]
+if len(steps) != 1:
+    sys.exit(f"expected exactly 1 analyze step, found {len(steps)}")
+# Redirect the step's absolute /tmp paths into a sandbox so the replay cannot
+# clobber a real run's files, and drop the inter-batch sleep.
+body = steps[0]["run"].replace("/tmp/", sandbox + "/").replace("sleep 2", ":")
+open(out, "w").write(body)
+PY
+
+replay_truncated() { # fixture -> writes $WORKDIR/sandbox/pr_review.txt, echoes verdict
+  local fixture="$1" batch_count="$2"
+  rm -rf "$WORKDIR/sandbox" "$WORKDIR/bin"
+  mkdir -p "$WORKDIR/sandbox" "$WORKDIR/bin"
+  # curl stub: honour -o <path>, drop the fixture there, report HTTP 200.
+  {
+    echo '#!/usr/bin/env bash'
+    echo 'out=""; while [ $# -gt 0 ]; do [ "$1" = "-o" ] && { out="$2"; shift; }; shift; done'
+    printf 'cp %q "$out"\n' "$WORKDIR/$fixture"
+    echo 'printf 200'
+  } > "$WORKDIR/bin/curl"
+  chmod +x "$WORKDIR/bin/curl"
+  : > "$WORKDIR/sandbox/pr_files.txt"
+  : > "$WORKDIR/sandbox/pr_comments.txt"
+  echo "index" > "$WORKDIR/sandbox/codebase_index.txt"
+  local n
+  for n in $(seq 1 "$batch_count"); do
+    echo "file contents" > "$WORKDIR/sandbox/pr_batch_$(printf '%03d' "$n").txt"
+  done
+  PATH="$WORKDIR/bin:$PATH" \
+  LITELLM_URL="http://stub" LITELLM_API_KEY="stub" LLM_MAX_TOKENS="32000" \
+  PR_TITLE="t" PR_NUMBER="0" PR_BODY="b" BATCH_COUNT="$batch_count" \
+    bash "$WORKDIR/analyze.sh" >"$WORKDIR/replay.log" 2>&1 || true
+}
+
+# Assertions on the replayed review body. Wrapped so a non-match records a FAIL
+# instead of aborting the script under `set -e` — a guard that can only ever be
+# reached on success is not a guard.
+present() { # name pattern  (grep -E on $REVIEW)
+  local name="$1" pat="$2"
+  if grep -Eqi -- "$pat" <<<"$REVIEW"; then guard "$name" 0; else guard "$name" 1; fi
+}
+absent() { # name pattern
+  local name="$1" pat="$2"
+  if grep -Eqi -- "$pat" <<<"$REVIEW"; then guard "$name" 1; else guard "$name" 0; fi
+}
+
+# 1 batch, truncated with partial text that never reached its **Verdict** line.
+replay_truncated truncated_partial.json 1
+REVIEW="$(cat "$WORKDIR/sandbox/pr_review.txt" 2>/dev/null || true)"
+present "truncated-partial-text-kept"     "PARTIAL_TEXT"
+present "truncation-banner-in-body"       "OUTPUT TRUNCATED"
+present "truncated-verdict-not-clean"     "APPROVE WITH COMMENTS"
+
+# Multi-batch: this is where the silent downgrade was actually observable — the
+# aggregate footer prints "**Overall Verdict**: APPROVE" for a review that was
+# cut off mid-sentence. Assert the footer is no longer a bare approval and that
+# the truncated batch is counted.
+replay_truncated truncated_partial.json 2
+REVIEW="$(cat "$WORKDIR/sandbox/pr_review.txt" 2>/dev/null || true)"
+absent  "truncated-not-bare-approve"      '^\*\*Overall Verdict\*\*: APPROVE$'
+present "truncated-count-in-footer"       "2 truncated"
+
+# A REQUEST CHANGES that did survive truncation must NOT be softened.
+cat > "$WORKDIR/truncated_request_changes.json" <<'EOF'
+{"choices":[{"finish_reason":"length","message":{"role":"assistant","content":"PARTIAL_TEXT REQUEST CHANGES","reasoning_content":null,"thinking_blocks":[],"provider_specific_fields":null}}]}
+EOF
+replay_truncated truncated_request_changes.json 1
+REVIEW="$(cat "$WORKDIR/sandbox/pr_review.txt" 2>/dev/null || true)"
+present "truncation-never-softens-verdict" "REQUEST CHANGES"
+
+# Control: a clean, complete APPROVE must still be reported as a clean APPROVE —
+# otherwise the guards above would pass simply because nothing can ever approve.
+cat > "$WORKDIR/clean_approve.json" <<'EOF'
+{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"No findings.\n**Verdict**: APPROVE","reasoning_content":null,"thinking_blocks":[],"provider_specific_fields":null}}]}
+EOF
+replay_truncated clean_approve.json 2
+REVIEW="$(cat "$WORKDIR/sandbox/pr_review.txt" 2>/dev/null || true)"
+present "clean-approve-still-clean"       '^\*\*Overall Verdict\*\*: APPROVE$'
+absent  "clean-approve-has-no-banner"     "OUTPUT TRUNCATED"
+
 if [ "$FAILURES" -ne 0 ]; then
   echo "FAILED: $FAILURES case(s)"
   exit 1

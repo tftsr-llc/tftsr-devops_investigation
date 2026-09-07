@@ -238,10 +238,14 @@ jobs:
           OVERALL_VERDICT="APPROVE"
           BATCH_SUCCESS=0
           BATCH_FAILED=0
+          BATCH_TRUNCATED=0
 
           for i in $(seq 1 "$BATCH_COUNT"); do
             BATCH_FILE="/tmp/pr_batch_$(printf '%03d' $i).txt"
             [ -f "$BATCH_FILE" ] || continue
+            # Reset per-batch state: under `set -u` an unset banner from a
+            # previous iteration would either leak or abort the job.
+            TRUNCATION_BANNER=""
 
             # Build the prompt for this batch
             {
@@ -408,6 +412,33 @@ jobs:
               else
                 echo "       Partial review recovered (${#BATCH_REVIEW} chars); findings for this batch may be incomplete."
                 echo "       Raise LLM_MAX_TOKENS (model ceiling is 128000) if this recurs."
+                # VERDICT POLICY ON TRUNCATION — why this is not just a log line:
+                # the aggregate verdict is derived by grepping the returned text
+                # for "REQUEST CHANGES" / "APPROVE WITH COMMENTS". A truncated
+                # reply is cut off at an arbitrary point, and the "**Verdict**"
+                # line is the LAST thing the prompt asks for — so a batch that
+                # was about to say REQUEST CHANGES contributes NOTHING to
+                # aggregation and OVERALL_VERDICT silently stays at its initial
+                # "APPROVE". A review that never finished would then be posted
+                # as a clean approval, with the only trace in job logs nobody
+                # reads. That is exactly the "coverage loss hidden behind green"
+                # failure this workflow refuses to accept elsewhere.
+                #
+                # Policy: truncation makes a clean APPROVE unreachable. We
+                # floor the aggregate at "APPROVE WITH COMMENTS" (never
+                # downgrading a REQUEST CHANGES already recorded by another
+                # batch) rather than forcing REQUEST CHANGES, because we do not
+                # know what the missing text said — asserting blocking findings
+                # we never saw would be its own fabrication. "APPROVE WITH
+                # COMMENTS" is the honest signal: not clean, needs human eyes.
+                # The banner below carries the same warning into the POSTED
+                # review body so the incompleteness is visible to reviewers,
+                # not only to whoever opens the job log.
+                BATCH_TRUNCATED=$((BATCH_TRUNCATED + 1))
+                TRUNCATION_BANNER="> **:warning: INCOMPLETE REVIEW — OUTPUT TRUNCATED.** The model hit its output-token cap (max_tokens=${LLM_MAX_TOKENS}) partway through this batch, so the text below is cut off and its findings and verdict are incomplete. Absence of findings here does NOT mean this batch is clean. Treat this batch as unreviewed and re-run or review it manually."
+                if [ "$OVERALL_VERDICT" = "APPROVE" ]; then
+                  OVERALL_VERDICT="APPROVE WITH COMMENTS"
+                fi
               fi
               # Deliberately NOT auto-retried with a smaller input. A silent
               # re-split would review fewer files while still reporting the
@@ -460,11 +491,21 @@ jobs:
             fi
 
             if [ "$BATCH_COUNT" -eq 1 ]; then
-              echo "$BATCH_REVIEW" >> /tmp/pr_all_findings.txt
+              {
+                if [ -n "$TRUNCATION_BANNER" ]; then
+                  echo "$TRUNCATION_BANNER"
+                  echo ""
+                fi
+                echo "$BATCH_REVIEW"
+              } >> /tmp/pr_all_findings.txt
             else
               {
                 echo "## Batch ${i} of ${BATCH_COUNT}"
                 echo ""
+                if [ -n "$TRUNCATION_BANNER" ]; then
+                  echo "$TRUNCATION_BANNER"
+                  echo ""
+                fi
                 echo "$BATCH_REVIEW"
                 echo ""
                 echo "---"
@@ -484,9 +525,23 @@ jobs:
           # Assemble final review
           if [ "$BATCH_COUNT" -eq 1 ]; then
             cp /tmp/pr_all_findings.txt /tmp/pr_review.txt
+            # A single truncated batch has no aggregate footer of its own, and
+            # its own "**Verdict**" line was cut off — so state the forced
+            # verdict explicitly rather than letting a headless review read as
+            # an approval.
+            if [ "$BATCH_TRUNCATED" -gt 0 ]; then
+              {
+                echo ""
+                echo "---"
+                echo ""
+                echo "**Overall Verdict**: ${OVERALL_VERDICT}"
+                echo ""
+                echo "_Output was truncated, so this review is incomplete and cannot be a clean APPROVE._"
+              } >> /tmp/pr_review.txt
+            fi
           else
             {
-              echo "_This PR was reviewed in ${BATCH_COUNT} batches (${BATCH_FAILED} batch(es) failed)._"
+              echo "_This PR was reviewed in ${BATCH_COUNT} batches (${BATCH_FAILED} batch(es) failed, ${BATCH_TRUNCATED} truncated)._"
               echo ""
               cat /tmp/pr_all_findings.txt
               echo "---"
@@ -494,6 +549,9 @@ jobs:
               echo "**Overall Verdict**: ${OVERALL_VERDICT}"
               echo ""
               echo "_Overall verdict reflects the most critical finding across all batches._"
+              if [ "$BATCH_TRUNCATED" -gt 0 ]; then
+                echo "_${BATCH_TRUNCATED} batch(es) were truncated mid-review, so the verdict cannot be a clean APPROVE — see the truncation warnings above._"
+              fi
             } > /tmp/pr_review.txt
           fi
 
