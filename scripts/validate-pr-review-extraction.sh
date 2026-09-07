@@ -80,8 +80,13 @@ EOF
 echo '{}' > "$WORKDIR/malformed.json"
 
 FAILURES=0
+# Counted by the helpers below so the summary line cannot drift from reality
+# when cases are added or removed.
+CHECKS=0
+GUARDS=0
 check() { # name fixture expected
   local name="$1" fixture="$2" expected="$3" got
+  CHECKS=$((CHECKS + 1))
   got="$(jq -r -f "$WORKDIR/extract.jq" "$WORKDIR/$fixture" 2>/dev/null || true)"
   if [ "$got" = "$expected" ]; then
     printf '  PASS  %-24s -> %s\n' "$name" "${got:-<empty>}"
@@ -110,6 +115,7 @@ check "truncated-partial"      truncated_partial.json "PARTIAL_TEXT"
 echo ""
 echo "pr-review.yml request/diagnostic guards:"
 guard() { # name test-result
+  GUARDS=$((GUARDS + 1))
   if [ "$2" = "0" ]; then
     printf '  PASS  %s\n' "$1"
   else
@@ -138,4 +144,4 @@ if [ "$FAILURES" -ne 0 ]; then
   echo "FAILED: $FAILURES case(s)"
   exit 1
 fi
-echo "All 8 extraction cases and 4 request guards passed."
+echo "All ${CHECKS} extraction cases and ${GUARDS} request guards passed."
