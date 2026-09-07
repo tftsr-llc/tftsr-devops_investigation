@@ -165,22 +165,34 @@ body = steps[0]["run"].replace("/tmp/", sandbox + "/").replace("sleep 2", ":")
 open(out, "w").write(body)
 PY
 
-replay_truncated() { # fixture -> writes $WORKDIR/sandbox/pr_review.txt, echoes verdict
-  local fixture="$1" batch_count="$2"
+replay_fixtures() { # fixture... (one per batch, in order) -> writes $WORKDIR/sandbox/pr_review.txt
+  local batch_count=$#
   rm -rf "$WORKDIR/sandbox" "$WORKDIR/bin"
   mkdir -p "$WORKDIR/sandbox" "$WORKDIR/bin"
-  # curl stub: honour -o <path>, drop the fixture there, report HTTP 200.
+  # curl stub: honour -o <path>, drop the Nth fixture there on the Nth call
+  # (one call per batch), report HTTP 200. Per-batch fixtures matter because the
+  # interesting truncation cases are MIXED — one batch truncates while the
+  # others return clean text, which is what lets a lost batch hide behind an
+  # otherwise-green aggregate verdict.
   {
     echo '#!/usr/bin/env bash'
     echo 'out=""; while [ $# -gt 0 ]; do [ "$1" = "-o" ] && { out="$2"; shift; }; shift; done'
-    printf 'cp %q "$out"\n' "$WORKDIR/$fixture"
+    printf 'c=%q\n' "$WORKDIR/bin/.callcount"
+    echo 'n=$(( $(cat "$c" 2>/dev/null || echo 0) + 1 )); printf %s "$n" > "$c"'
+    echo 'case "$n" in'
+    local n=0 f
+    for f in "$@"; do
+      n=$((n + 1))
+      printf '  %d) cp %q "$out" ;;\n' "$n" "$WORKDIR/$f"
+    done
+    printf '  *) cp %q "$out" ;;\n' "$WORKDIR/$1"
+    echo 'esac'
     echo 'printf 200'
   } > "$WORKDIR/bin/curl"
   chmod +x "$WORKDIR/bin/curl"
   : > "$WORKDIR/sandbox/pr_files.txt"
   : > "$WORKDIR/sandbox/pr_comments.txt"
   echo "index" > "$WORKDIR/sandbox/codebase_index.txt"
-  local n
   for n in $(seq 1 "$batch_count"); do
     echo "file contents" > "$WORKDIR/sandbox/pr_batch_$(printf '%03d' "$n").txt"
   done
@@ -188,6 +200,12 @@ replay_truncated() { # fixture -> writes $WORKDIR/sandbox/pr_review.txt, echoes 
   LITELLM_URL="http://stub" LITELLM_API_KEY="stub" LLM_MAX_TOKENS="32000" \
   PR_TITLE="t" PR_NUMBER="0" PR_BODY="b" BATCH_COUNT="$batch_count" \
     bash "$WORKDIR/analyze.sh" >"$WORKDIR/replay.log" 2>&1 || true
+}
+
+replay_truncated() { # fixture batch_count -> same fixture for every batch
+  local fixture="$1" batch_count="$2" args=() n
+  for n in $(seq 1 "$batch_count"); do args+=("$fixture"); done
+  replay_fixtures "${args[@]}"
 }
 
 # Assertions on the replayed review body. Wrapped so a non-match records a FAIL
@@ -235,6 +253,27 @@ replay_truncated clean_approve.json 2
 REVIEW="$(cat "$WORKDIR/sandbox/pr_review.txt" 2>/dev/null || true)"
 present "clean-approve-still-clean"       '^\*\*Overall Verdict\*\*: APPROVE$'
 absent  "clean-approve-has-no-banner"     "OUTPUT TRUNCATED"
+
+# ZERO-TEXT truncation — the shape production run 6470 actually hit. The model
+# burned the whole output budget on internal reasoning and returned
+# finish_reason=length with every text field empty, so the batch lands in the
+# empty-text arm. Originally the truncated counter and the verdict floor lived
+# ONLY in the partial-text arm, so this — the case where the batch is lost
+# entirely — was recorded as a plain failure: the footer said "0 truncated" and
+# the aggregate verdict stayed a clean APPROVE. Mixed batches are what make it
+# observable (an all-empty run aborts the job with "All batches failed"), so
+# replay batch 1 truncated-empty and batch 2 clean, and assert the lost batch
+# cannot hide behind the clean one.
+replay_fixtures truncated_empty.json clean_approve.json
+REVIEW="$(cat "$WORKDIR/sandbox/pr_review.txt" 2>/dev/null || true)"
+absent  "zerotext-trunc-not-bare-approve"  '^\*\*Overall Verdict\*\*: APPROVE$'
+present "zerotext-trunc-verdict-floored"   '^\*\*Overall Verdict\*\*: APPROVE WITH COMMENTS$'
+present "zerotext-trunc-counted"           '1 truncated'
+absent  "zerotext-trunc-not-zero-counted"  '0 truncated'
+present "zerotext-trunc-footer-explains"   'truncated mid-review'
+# BATCH_FAILED accounting is unchanged by the floor: a zero-text batch is still
+# a failed batch, it is now ALSO a counted truncated one.
+present "zerotext-trunc-still-failed"      '1 batch\(es\) failed'
 
 if [ "$FAILURES" -ne 0 ]; then
   echo "FAILED: $FAILURES case(s)"

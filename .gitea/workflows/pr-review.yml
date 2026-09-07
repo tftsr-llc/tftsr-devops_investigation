@@ -406,39 +406,53 @@ jobs:
             FINISH_REASON=$(jq -r '.choices[0].finish_reason // "?"' /tmp/llm_response.json 2>/dev/null || echo "?")
             if [ "$FINISH_REASON" = "length" ]; then
               echo "ERROR: Batch ${i} OUTPUT TRUNCATED — the model hit its output-token cap (max_tokens=${LLM_MAX_TOKENS}) before finishing."
+              # VERDICT POLICY ON TRUNCATION — why this is not just a log line:
+              # the aggregate verdict is derived by grepping the returned text
+              # for "REQUEST CHANGES" / "APPROVE WITH COMMENTS". A truncated
+              # reply is cut off at an arbitrary point, and the "**Verdict**"
+              # line is the LAST thing the prompt asks for — so a batch that
+              # was about to say REQUEST CHANGES contributes NOTHING to
+              # aggregation and OVERALL_VERDICT silently stays at its initial
+              # "APPROVE". A review that never finished would then be posted
+              # as a clean approval, with the only trace in job logs nobody
+              # reads. That is exactly the "coverage loss hidden behind green"
+              # failure this workflow refuses to accept elsewhere.
+              #
+              # Policy: truncation makes a clean APPROVE unreachable. We floor
+              # the aggregate at "APPROVE WITH COMMENTS" (never downgrading a
+              # REQUEST CHANGES already recorded by another batch) rather than
+              # forcing REQUEST CHANGES, because we do not know what the
+              # missing text said — asserting blocking findings we never saw
+              # would be its own fabrication. "APPROVE WITH COMMENTS" is the
+              # honest signal: not clean, needs human eyes.
+              #
+              # The count and the floor are applied HERE, before the
+              # empty/partial split, so they apply to BOTH truncation shapes.
+              # Truncation with ZERO visible text (the shape production run
+              # 6470 actually hit) is the worst case, not the mild one: it
+              # loses the batch entirely. When that landed inside the
+              # partial-text arm only, such a batch was counted as merely
+              # "failed", the footer reported "0 truncated", and the verdict
+              # stayed a clean APPROVE — the exact silent-approval outcome this
+              # policy exists to prevent. BATCH_SUCCESS/BATCH_FAILED
+              # accounting is deliberately untouched below: a zero-text batch
+              # is still a failed batch, it is now also a counted truncated one.
+              BATCH_TRUNCATED=$((BATCH_TRUNCATED + 1))
+              if [ "$OVERALL_VERDICT" = "APPROVE" ]; then
+                OVERALL_VERDICT="APPROVE WITH COMMENTS"
+              fi
               if [ -z "$BATCH_REVIEW" ]; then
                 echo "       No visible text was produced at all: the whole ${LLM_MAX_TOKENS}-token budget went to internal reasoning."
                 echo "       This is NOT a response-shape/extraction problem — raise LLM_MAX_TOKENS (model ceiling is 128000) or shrink MAX_BATCH_BYTES so batches ask for less."
+                # No banner here: there is no batch body to attach it to. The
+                # empty-text path below emits its own BATCH_NOTE naming the cap.
               else
                 echo "       Partial review recovered (${#BATCH_REVIEW} chars); findings for this batch may be incomplete."
                 echo "       Raise LLM_MAX_TOKENS (model ceiling is 128000) if this recurs."
-                # VERDICT POLICY ON TRUNCATION — why this is not just a log line:
-                # the aggregate verdict is derived by grepping the returned text
-                # for "REQUEST CHANGES" / "APPROVE WITH COMMENTS". A truncated
-                # reply is cut off at an arbitrary point, and the "**Verdict**"
-                # line is the LAST thing the prompt asks for — so a batch that
-                # was about to say REQUEST CHANGES contributes NOTHING to
-                # aggregation and OVERALL_VERDICT silently stays at its initial
-                # "APPROVE". A review that never finished would then be posted
-                # as a clean approval, with the only trace in job logs nobody
-                # reads. That is exactly the "coverage loss hidden behind green"
-                # failure this workflow refuses to accept elsewhere.
-                #
-                # Policy: truncation makes a clean APPROVE unreachable. We
-                # floor the aggregate at "APPROVE WITH COMMENTS" (never
-                # downgrading a REQUEST CHANGES already recorded by another
-                # batch) rather than forcing REQUEST CHANGES, because we do not
-                # know what the missing text said — asserting blocking findings
-                # we never saw would be its own fabrication. "APPROVE WITH
-                # COMMENTS" is the honest signal: not clean, needs human eyes.
-                # The banner below carries the same warning into the POSTED
-                # review body so the incompleteness is visible to reviewers,
-                # not only to whoever opens the job log.
-                BATCH_TRUNCATED=$((BATCH_TRUNCATED + 1))
+                # The banner carries the same warning into the POSTED review
+                # body so the incompleteness is visible to reviewers, not only
+                # to whoever opens the job log.
                 TRUNCATION_BANNER="> **:warning: INCOMPLETE REVIEW — OUTPUT TRUNCATED.** The model hit its output-token cap (max_tokens=${LLM_MAX_TOKENS}) partway through this batch, so the text below is cut off and its findings and verdict are incomplete. Absence of findings here does NOT mean this batch is clean. Treat this batch as unreviewed and re-run or review it manually."
-                if [ "$OVERALL_VERDICT" = "APPROVE" ]; then
-                  OVERALL_VERDICT="APPROVE WITH COMMENTS"
-                fi
               fi
               # Deliberately NOT auto-retried with a smaller input. A silent
               # re-split would review fewer files while still reporting the
