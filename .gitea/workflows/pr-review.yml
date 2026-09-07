@@ -205,6 +205,24 @@ jobs:
         env:
           LITELLM_URL: https://llm.tftsr.com/v1
           LITELLM_API_KEY: ${{ secrets.OLLAMA_API_KEY }}
+          # Explicit output-token budget. MUST be sent: when max_tokens is
+          # omitted the LiteLLM gateway silently applies its own 4096 default,
+          # and bedrock-opus-5 is reasoning-enabled — on the ~170KB review
+          # prompts it spends the entire 4096 on internal reasoning and returns
+          # finish_reason=length with content, reasoning_content and
+          # thinking_blocks all empty. That is exactly how run 6470 failed:
+          # every batch HTTP 200 but "no usable text in any content field".
+          # Probed against the live endpoint:
+          #   no max_tokens -> finish=length, completion_tokens=4096, no text
+          #   max_tokens=16000/32000/64000/100000 -> finish=stop, full answer
+          #   max_tokens=200000 -> rejected, "exceeds the model limit of 128000"
+          # 32000 is chosen deliberately: reasoning on a real batch costs
+          # several thousand tokens before any prose, and a batch review body
+          # can run long, so 4096 is not survivable while 32000 leaves ~6x
+          # headroom over the largest observed successful completion. It stays
+          # far below the 128000 ceiling so a future prompt growth or a model
+          # swap with a smaller cap does not turn this into a hard 400.
+          LLM_MAX_TOKENS: "32000"
           PR_TITLE: ${{ github.event.pull_request.title }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_BODY: ${{ github.event.pull_request.body }}
@@ -310,8 +328,9 @@ jobs:
 
             jq -cn \
               --arg model "bedrock-opus-5" \
+              --argjson max_tokens "${LLM_MAX_TOKENS}" \
               --rawfile content /tmp/prompt_batch.txt \
-              '{model: $model, messages: [{role: "user", content: $content}], stream: false}' \
+              '{model: $model, messages: [{role: "user", content: $content}], stream: false, max_tokens: $max_tokens}' \
               > /tmp/body.json
 
             echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] PR #${PR_NUMBER} - Batch ${i}/${BATCH_COUNT} ($(wc -c < /tmp/body.json) bytes)..."
