@@ -361,9 +361,31 @@ jobs:
               continue
             fi
 
-            BATCH_REVIEW=$(jq -r '.choices[0].message.content // empty' /tmp/llm_response.json)
+            # Extract the reply text. bedrock-opus-5 is reasoning-enabled: the
+            # assistant text may arrive in .content, in .reasoning_content, or in
+            # .thinking_blocks[].thinking (and Bedrock also mirrors it under
+            # provider_specific_fields.reasoningContentBlocks[].reasoningText.text).
+            # Reading only .content misreports a valid 200 response as empty, so
+            # fall back through every field and take the first non-blank one.
+            BATCH_REVIEW=$(jq -r 'def ne: if type=="string" and test("\\S") then . else empty end; [ (.choices[0].message.content? | ne), (.choices[0].message.reasoning_content? | ne), ([.choices[0].message.thinking_blocks[]?.thinking? | ne] | join("\n\n") | ne), ([.choices[0].message.provider_specific_fields?.reasoningContentBlocks[]?.reasoningText?.text? | ne] | join("\n\n") | ne) ] | first // empty' /tmp/llm_response.json)
             if [ -z "$BATCH_REVIEW" ]; then
-              echo "ERROR: Empty content in batch ${i} response"
+              echo "ERROR: Batch ${i} response contained no usable text in any content field"
+              # Diagnostics only — key NAMES, field lengths and finish_reason.
+              # Never the raw body: it echoes reviewed source code and could
+              # carry secrets. Same scrubbing rationale as the HTTP error path.
+              jq -r '{finish_reason: (.choices[0].finish_reason // "?"), top_keys: (keys? // [] | join(",")), message_keys: (.choices[0].message? | if type=="object" then keys|join(",") else "<none>" end), content_len: ((.choices[0].message.content? // "") | tostring | length), reasoning_len: ((.choices[0].message.reasoning_content? // "") | tostring | length), thinking_blocks: ((.choices[0].message.thinking_blocks? // []) | length), thinking_len: ([(.choices[0].message.thinking_blocks[]?.thinking? // "") | length] | add // 0)} | to_entries | map("\(.key)=\(.value)") | join(" ")' \
+                /tmp/llm_response.json 2>/dev/null \
+                || echo "(could not inspect response shape)"
+              # Non-fatal: record the gap and keep reviewing the other batches.
+              # The job only fails if EVERY batch came back empty (checked below).
+              {
+                echo "## Batch ${i} of ${BATCH_COUNT}"
+                echo ""
+                echo "Review unavailable — LLM returned no usable text for this batch."
+                echo ""
+                echo "---"
+                echo ""
+              } >> /tmp/pr_all_findings.txt
               BATCH_FAILED=$((BATCH_FAILED + 1))
               continue
             fi
