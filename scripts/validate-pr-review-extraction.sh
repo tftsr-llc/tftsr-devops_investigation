@@ -390,6 +390,28 @@ REVIEW="$(cat "$WORKDIR/sandbox/pr_review.txt" 2>/dev/null || true)"
 present "bold-indented-variant-detected" '^\*\*Overall Verdict\*\*: APPROVE WITH COMMENTS$'
 absent  "bold-indented-not-plain-approve" '^\*\*Overall Verdict\*\*: APPROVE$'
 
+# (d2) HEADING / BLOCKQUOTE PREFIXES — models also render the verdict as an ATX
+# heading (`### **Verdict**: X`) or quote it (`> **Verdict**: X`). The original
+# head only tolerated whitespace and a list bullet, so both shapes voted for
+# nothing and the aggregate silently stayed APPROVE — the same silent-approval
+# miss as (b) and (e). `[#>]*` in VERDICT_RE_HEAD closes it. `Overall Verdict`
+# still cannot match even when quoted, so the footer cannot feed itself back in.
+cat > "$WORKDIR/heading_rc.json" <<'EOF'
+{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"WARNING: schema break.\n### **Verdict**: REQUEST CHANGES","reasoning_content":null,"thinking_blocks":[],"provider_specific_fields":null}}]}
+EOF
+replay_truncated heading_rc.json 2
+REVIEW="$(cat "$WORKDIR/sandbox/pr_review.txt" 2>/dev/null || true)"
+present "heading-verdict-votes" '^\*\*Overall Verdict\*\*: REQUEST CHANGES$'
+absent  "heading-verdict-not-approve" '^\*\*Overall Verdict\*\*: APPROVE$'
+
+cat > "$WORKDIR/quoted_rc.json" <<'EOF'
+{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"WARNING: schema break.\n> **Verdict**: REQUEST CHANGES","reasoning_content":null,"thinking_blocks":[],"provider_specific_fields":null}}]}
+EOF
+replay_truncated quoted_rc.json 2
+REVIEW="$(cat "$WORKDIR/sandbox/pr_review.txt" 2>/dev/null || true)"
+present "quoted-verdict-votes" '^\*\*Overall Verdict\*\*: REQUEST CHANGES$'
+absent  "quoted-verdict-not-approve" '^\*\*Overall Verdict\*\*: APPROVE$'
+
 # (e) TRAILING RATIONALE — the regression PR #242's own anchoring introduced.
 # The first tail was '[*_`".[:space:]]*$', which tolerated only emphasis chars,
 # a quote, a period and whitespace after the verdict VALUE. Models routinely

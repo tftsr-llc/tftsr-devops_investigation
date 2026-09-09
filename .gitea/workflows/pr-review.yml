@@ -289,7 +289,16 @@ jobs:
           #     must begin with a NON-ALPHANUMERIC character. That is what keeps
           #     "APPROVE" from matching an APPROVE-prefixed WORD while still
           #     allowing "— ...", "(...)" and ", ..." continuations.
-          VERDICT_RE_HEAD='^[[:space:]]*[-*+]?[[:space:]]*[*_]*Verdict[*_]*[[:space:]]*:[*_`"[:space:]]*'
+          #   - `[#>]*` absorbs ATX-heading and blockquote markers: models
+          #     routinely render the verdict as `### **Verdict**: X` or quote it
+          #     as `> **Verdict**: X`. Without it those lines vote for nothing
+          #     and the aggregate silently stays APPROVE — the same
+          #     silent-approval miss as the over-tight tail above. Safe for the
+          #     same reason: the `Verdict` label and the full-line anchors are
+          #     unchanged, so prose still cannot vote and `Overall Verdict`
+          #     (even quoted as `> Overall Verdict:`) still cannot match, so the
+          #     footer cannot feed itself back in. It can only raise, never lower.
+          VERDICT_RE_HEAD='^[[:space:]]*[#>]*[[:space:]]*[-*+]?[[:space:]]*[*_]*Verdict[*_]*[[:space:]]*:[*_`"[:space:]]*'
           VERDICT_RE_TAIL='([^[:alnum:]].*)?$'
           BATCH_SUCCESS=0
           BATCH_FAILED=0
