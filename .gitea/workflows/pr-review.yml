@@ -236,6 +236,48 @@ jobs:
           CHANGED_FILES=$(tr '\n' ' ' < /tmp/pr_files.txt)
           > /tmp/pr_all_findings.txt
           OVERALL_VERDICT="APPROVE"
+
+          # VERDICT PARSING — line-anchored on the STRUCTURED verdict line, never
+          # a phrase search over the review body.
+          #
+          # This used to be `grep -q "REQUEST CHANGES"` against the whole batch
+          # text. That reads any mention of the phrase as a vote, so a PR whose
+          # code, docs, tests or review prose merely DISCUSSES the phrase gets
+          # escalated. PR #242 hit exactly this: both batches ended in
+          # "**Verdict**: APPROVE", zero WARNINGs, 0 failed and 0 truncated
+          # batches, yet the posted aggregate was REQUEST CHANGES — purely
+          # because the review talked about the string "REQUEST CHANGES". A
+          # review signal that fires on its own vocabulary is noise, and it is
+          # the mirror image of the false-APPROVE the truncation floor exists to
+          # prevent: both make the verdict stop meaning anything.
+          #
+          # So parse only what the prompt actually asks the model to emit (see
+          # the OUTPUT FORMAT block below): a line reading
+          #   **Verdict**: APPROVE | APPROVE WITH COMMENTS | REQUEST CHANGES
+          # Requirements this pattern is built for:
+          #   - FULL-LINE anchoring (^...$) so a phrase inside a sentence, a
+          #     bullet of prose, or a quoted rule can never vote.
+          #   - Tolerant of leading whitespace/bullets: the prompt's own example
+          #     is indented three spaces, and models copy that indentation or
+          #     prefix it with "- ".
+          #   - Tolerant of the "**Verdict:** X" bold variant, of a wholly
+          #     unemphasised "Verdict: X", and of emphasis or a trailing period
+          #     around the value, because those are the shapes models actually
+          #     produce. Being generous HERE is safe (still full-line anchored)
+          #     and matters: a missed genuine REQUEST CHANGES line would
+          #     recreate the silent-approval bug, which is the strictly worse
+          #     direction to err in. The label itself is still required, so
+          #     "**Overall Verdict**: X" (the aggregate footer this workflow
+          #     writes) does NOT match and cannot feed itself back in.
+          # Fenced code blocks are stripped before matching, so a review that
+          # quotes an example verdict line (as any review OF this workflow will)
+          # cannot vote with it either.
+          # Matching is per batch, against that batch's own $BATCH_REVIEW text —
+          # not against the accumulated /tmp/pr_all_findings.txt — so the
+          # "## Batch N of M" headers, banners and footers the aggregation adds
+          # around each batch cannot interfere with the anchoring.
+          VERDICT_RE_HEAD='^[[:space:]]*[-*+]?[[:space:]]*[*_]*Verdict[*_]*[[:space:]]*:[*_`"[:space:]]*'
+          VERDICT_RE_TAIL='[*_`".[:space:]]*$'
           BATCH_SUCCESS=0
           BATCH_FAILED=0
           BATCH_TRUNCATED=0
@@ -497,10 +539,33 @@ jobs:
             echo "Batch ${i} review length: ${#BATCH_REVIEW} chars"
             BATCH_SUCCESS=$((BATCH_SUCCESS + 1))
 
-            # Track harshest verdict across batches
-            if echo "$BATCH_REVIEW" | grep -q "REQUEST CHANGES"; then
+            # Track harshest verdict across batches.
+            #
+            # Strip fenced code blocks first: a review OF this workflow (or of
+            # any docs/tests that document the verdict vocabulary) will quote
+            # example verdict lines, and a quoted example must not cast a vote.
+            # Everything else is left byte-for-byte so the ^...$ anchors below
+            # see the model's real line structure.
+            FENCE_RE='^[[:space:]]*(```|~~~)'
+            BATCH_VERDICT_TEXT=$(
+              in_fence=0
+              while IFS= read -r vline; do
+                if [[ "$vline" =~ $FENCE_RE ]]; then
+                  in_fence=$((1 - in_fence))
+                  continue
+                fi
+                if [ "$in_fence" -eq 0 ]; then
+                  printf '%s\n' "$vline"
+                fi
+              done <<< "$BATCH_REVIEW"
+              :
+            )
+            if printf '%s\n' "$BATCH_VERDICT_TEXT" \
+                 | grep -Eqi -- "${VERDICT_RE_HEAD}REQUEST[[:space:]]+CHANGES${VERDICT_RE_TAIL}"; then
               OVERALL_VERDICT="REQUEST CHANGES"
-            elif echo "$BATCH_REVIEW" | grep -q "APPROVE WITH COMMENTS" && [ "$OVERALL_VERDICT" != "REQUEST CHANGES" ]; then
+            elif printf '%s\n' "$BATCH_VERDICT_TEXT" \
+                   | grep -Eqi -- "${VERDICT_RE_HEAD}APPROVE[[:space:]]+WITH[[:space:]]+COMMENTS${VERDICT_RE_TAIL}" \
+                 && [ "$OVERALL_VERDICT" != "REQUEST CHANGES" ]; then
               OVERALL_VERDICT="APPROVE WITH COMMENTS"
             fi
 
