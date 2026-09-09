@@ -219,9 +219,9 @@ jobs:
             ${{ github.workspace }}/.cargo/registry/index
             ${{ github.workspace }}/.cargo/registry/cache
             ${{ github.workspace }}/.cargo/git/db
-          key: linux-amd64-cargo-release-${{ hashFiles('**/Cargo.lock') }}
+          key: linux-amd64-cargo-registry-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
-            linux-amd64-cargo-release-
+            linux-amd64-cargo-registry-
       - name: Cache npm
         uses: actions/cache@v4
         with:
@@ -318,9 +318,9 @@ jobs:
             ${{ github.workspace }}/.cargo/registry/index
             ${{ github.workspace }}/.cargo/registry/cache
             ${{ github.workspace }}/.cargo/git/db
-          key: windows-amd64-cargo-release-${{ hashFiles('**/Cargo.lock') }}
+          key: windows-amd64-cargo-registry-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
-            windows-amd64-cargo-release-
+            windows-amd64-cargo-registry-
       - name: Cache npm
         uses: actions/cache@v4
         with:
@@ -420,16 +420,16 @@ jobs:
             ${{ github.workspace }}/.cargo/registry/index
             ${{ github.workspace }}/.cargo/registry/cache
             ${{ github.workspace }}/.cargo/git/db
-          key: macos-arm64-cargo-release-${{ hashFiles('**/Cargo.lock') }}
+          key: macos-arm64-cargo-registry-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
-            macos-arm64-cargo-release-
+            macos-arm64-cargo-registry-
       - name: Cache cargo target
         uses: actions/cache@v4
         with:
           path: src-tauri/target/aarch64-apple-darwin
-          key: macos-arm64-cargo-release-target-${{ hashFiles('**/Cargo.lock') }}
+          key: macos-arm64-cargo-target-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
-            macos-arm64-cargo-release-target-
+            macos-arm64-cargo-target-
       - name: Cache npm
         uses: actions/cache@v4
         with:
@@ -585,9 +585,9 @@ jobs:
             ${{ github.workspace }}/.cargo/registry/index
             ${{ github.workspace }}/.cargo/registry/cache
             ${{ github.workspace }}/.cargo/git/db
-          key: linux-arm64-cargo-release-${{ hashFiles('**/Cargo.lock') }}
+          key: linux-arm64-cargo-registry-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
-            linux-arm64-cargo-release-
+            linux-arm64-cargo-registry-
       - name: Cache npm
         uses: actions/cache@v4
         with:
