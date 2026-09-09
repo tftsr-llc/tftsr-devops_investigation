@@ -42,6 +42,23 @@
 #   - make the truncation floor unconditional (remove the
 #     `[ "$OVERALL_VERDICT" = "APPROVE" ]` test)
 #     -> xbatch-trunc-{keeps-request-changes,no-soften-to-awc} FAIL (2)
+#   - revert VERDICT_RE_TAIL to the original '[*_`".[:space:]]*$' (emphasis,
+#     quote, period and whitespace only — no trailing rationale)
+#     -> rc-trailing-{dash,paren,comma}-{votes,not-approve},
+#        awc-trailing-dash-{votes,not-approve},
+#        xbatch-monotonic-{rc-then-approve,not-softened,approve-then-rc,
+#        order-independent,awc-kept,awc-not-approve} FAIL (14). This is the
+#        silent-approval direction again: a genuine "**Verdict**: REQUEST
+#        CHANGES — three blockers" voted for NOTHING and posted as APPROVE.
+#   - add a bare-`APPROVE` arm to the aggregation (after the AWC arm)
+#     -> zerotext-trunc-{not-bare-approve,verdict-floored},
+#        xbatch-monotonic-{rc-then-approve,not-softened,awc-kept,
+#        awc-not-approve} FAIL (6). Aggregation must stay ESCALATE-ONLY.
+#   - add that bare-`APPROVE` arm BEFORE the AWC arm instead
+#     -> the same 6 plus bold-indented-{variant-detected,not-plain-approve} and
+#        awc-trailing-dash-{votes,not-approve} FAIL (10) — because under the
+#        separator-gated tail a bare "APPROVE" pattern also matches
+#        "APPROVE WITH COMMENTS", so check ORDER is load-bearing.
 #
 # Assertions MUST go through the present()/absent() wrappers. A bare `grep`
 # under `set -e` aborts the script before `guard` can record a FAIL, which is
@@ -372,6 +389,81 @@ replay_truncated bold_indented_awc.json 2
 REVIEW="$(cat "$WORKDIR/sandbox/pr_review.txt" 2>/dev/null || true)"
 present "bold-indented-variant-detected" '^\*\*Overall Verdict\*\*: APPROVE WITH COMMENTS$'
 absent  "bold-indented-not-plain-approve" '^\*\*Overall Verdict\*\*: APPROVE$'
+
+# (e) TRAILING RATIONALE — the regression PR #242's own anchoring introduced.
+# The first tail was '[*_`".[:space:]]*$', which tolerated only emphasis chars,
+# a quote, a period and whitespace after the verdict VALUE. Models routinely
+# append a reason on the same line ("— three blockers below", "(see BLOCKER 1)",
+# ", blocking on the schema"), and every one of those genuine BLOCKING lines
+# failed the full-line match, voted for nothing, and left the aggregate at its
+# initial clean "APPROVE". The tail is now permissive but SEPARATOR-GATED:
+# '([^[:alnum:]].*)?$' — trailing text must start with a non-alphanumeric, which
+# is what still keeps APPROVE-prefixed words from matching. Guards (a) and (c)
+# above re-confirm prose and fenced quotes still cannot vote under the looser
+# tail, and the "**Overall Verdict**" footer still cannot feed itself back in
+# (the label is part of the HEAD, unchanged).
+cat > "$WORKDIR/rc_trailing_dash.json" <<'EOF'
+{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"CRITICAL: unbounded allocation.\n**Verdict**: REQUEST CHANGES — three blockers below","reasoning_content":null,"thinking_blocks":[],"provider_specific_fields":null}}]}
+EOF
+replay_truncated rc_trailing_dash.json 2
+REVIEW="$(cat "$WORKDIR/sandbox/pr_review.txt" 2>/dev/null || true)"
+present "rc-trailing-dash-votes"        '^\*\*Overall Verdict\*\*: REQUEST CHANGES$'
+absent  "rc-trailing-dash-not-approve"  '^\*\*Overall Verdict\*\*: APPROVE$'
+
+cat > "$WORKDIR/rc_trailing_paren.json" <<'EOF'
+{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"CRITICAL: schema drift.\n**Verdict**: REQUEST CHANGES (see BLOCKER 1)","reasoning_content":null,"thinking_blocks":[],"provider_specific_fields":null}}]}
+EOF
+replay_truncated rc_trailing_paren.json 2
+REVIEW="$(cat "$WORKDIR/sandbox/pr_review.txt" 2>/dev/null || true)"
+present "rc-trailing-paren-votes"       '^\*\*Overall Verdict\*\*: REQUEST CHANGES$'
+absent  "rc-trailing-paren-not-approve" '^\*\*Overall Verdict\*\*: APPROVE$'
+
+cat > "$WORKDIR/rc_trailing_comma.json" <<'EOF'
+{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"CRITICAL: missing bound.\n**Verdict**: REQUEST CHANGES, blocking on the schema","reasoning_content":null,"thinking_blocks":[],"provider_specific_fields":null}}]}
+EOF
+replay_truncated rc_trailing_comma.json 2
+REVIEW="$(cat "$WORKDIR/sandbox/pr_review.txt" 2>/dev/null || true)"
+present "rc-trailing-comma-votes"       '^\*\*Overall Verdict\*\*: REQUEST CHANGES$'
+absent  "rc-trailing-comma-not-approve" '^\*\*Overall Verdict\*\*: APPROVE$'
+
+# AWC with trailing rationale must land on APPROVE WITH COMMENTS, not a bare
+# APPROVE. This also exercises the check ORDER: under the permissive tail a bare
+# "APPROVE" pattern matches this line too, so an APPROVE arm placed before the
+# AWC arm (or added at all) would report it as a clean approval.
+cat > "$WORKDIR/awc_trailing_dash.json" <<'EOF'
+{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"WARNING: naming nit.\n**Verdict**: APPROVE WITH COMMENTS — minor nits","reasoning_content":null,"thinking_blocks":[],"provider_specific_fields":null}}]}
+EOF
+replay_truncated awc_trailing_dash.json 2
+REVIEW="$(cat "$WORKDIR/sandbox/pr_review.txt" 2>/dev/null || true)"
+present "awc-trailing-dash-votes"       '^\*\*Overall Verdict\*\*: APPROVE WITH COMMENTS$'
+absent  "awc-trailing-dash-not-approve" '^\*\*Overall Verdict\*\*: APPROVE$'
+
+# (f) CROSS-BATCH MONOTONICITY — harshest wins, a later plain APPROVE can never
+# soften it. This is the invariant the permissive tail makes fragile: because a
+# bare-APPROVE pattern now also matches "APPROVE WITH COMMENTS", the obvious
+# "fix" of adding an explicit APPROVE arm would both mis-classify AWC lines and
+# make the aggregate depend on batch order. The workflow keeps aggregation
+# ESCALATE-ONLY (no bare-APPROVE assignment at all), and these two replays pin
+# it in BOTH orders so the guard cannot pass by accident of ordering.
+cat > "$WORKDIR/plain_approve_only.json" <<'EOF'
+{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"No findings in this batch.\n**Verdict**: APPROVE","reasoning_content":null,"thinking_blocks":[],"provider_specific_fields":null}}]}
+EOF
+# batch 1 blocks (with trailing rationale), batch 2 approves -> must stay blocked
+replay_fixtures rc_trailing_dash.json plain_approve_only.json
+REVIEW="$(cat "$WORKDIR/sandbox/pr_review.txt" 2>/dev/null || true)"
+present "xbatch-monotonic-rc-then-approve"  '^\*\*Overall Verdict\*\*: REQUEST CHANGES$'
+absent  "xbatch-monotonic-not-softened"     '^\*\*Overall Verdict\*\*: APPROVE$'
+absent  "xbatch-monotonic-not-softened-awc" '^\*\*Overall Verdict\*\*: APPROVE WITH COMMENTS$'
+# reverse order: batch 1 approves, batch 2 blocks -> same aggregate
+replay_fixtures plain_approve_only.json rc_trailing_dash.json
+REVIEW="$(cat "$WORKDIR/sandbox/pr_review.txt" 2>/dev/null || true)"
+present "xbatch-monotonic-approve-then-rc"  '^\*\*Overall Verdict\*\*: REQUEST CHANGES$'
+absent  "xbatch-monotonic-order-independent" '^\*\*Overall Verdict\*\*: APPROVE$'
+# AWC must likewise survive a following plain APPROVE.
+replay_fixtures awc_trailing_dash.json plain_approve_only.json
+REVIEW="$(cat "$WORKDIR/sandbox/pr_review.txt" 2>/dev/null || true)"
+present "xbatch-monotonic-awc-kept"         '^\*\*Overall Verdict\*\*: APPROVE WITH COMMENTS$'
+absent  "xbatch-monotonic-awc-not-approve"  '^\*\*Overall Verdict\*\*: APPROVE$'
 
 if [ "$FAILURES" -ne 0 ]; then
   echo "FAILED: $FAILURES case(s)"

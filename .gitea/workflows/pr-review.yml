@@ -276,8 +276,21 @@ jobs:
           # not against the accumulated /tmp/pr_all_findings.txt — so the
           # "## Batch N of M" headers, banners and footers the aggregation adds
           # around each batch cannot interfere with the anchoring.
+          # TAIL: the verdict VALUE may be followed by trailing rationale, which
+          #     models routinely emit: "**Verdict**: REQUEST CHANGES — three
+          #     blockers below", "... (see BLOCKER 1)", "..., blocking on the
+          #     schema". The original tail only tolerated emphasis chars, a
+          #     quote, a period and whitespace, so every one of those genuine
+          #     BLOCKING lines failed the full-line match, contributed NOTHING to
+          #     aggregation, and left OVERALL_VERDICT at its initial "APPROVE" —
+          #     i.e. the anchoring fix itself reintroduced the silent-approval
+          #     bug for exactly the reviews that must not be silently approved.
+          #     So the tail is permissive, but SEPARATOR-GATED: any trailing text
+          #     must begin with a NON-ALPHANUMERIC character. That is what keeps
+          #     "APPROVE" from matching an APPROVE-prefixed WORD while still
+          #     allowing "— ...", "(...)" and ", ..." continuations.
           VERDICT_RE_HEAD='^[[:space:]]*[-*+]?[[:space:]]*[*_]*Verdict[*_]*[[:space:]]*:[*_`"[:space:]]*'
-          VERDICT_RE_TAIL='[*_`".[:space:]]*$'
+          VERDICT_RE_TAIL='([^[:alnum:]].*)?$'
           BATCH_SUCCESS=0
           BATCH_FAILED=0
           BATCH_TRUNCATED=0
@@ -560,6 +573,19 @@ jobs:
               done <<< "$BATCH_REVIEW"
               :
             )
+            # Check ORDER is load-bearing, and so is the absence of a
+            # bare-APPROVE branch. With the separator-gated tail, a bare
+            # "APPROVE" pattern also matches "APPROVE WITH COMMENTS" (the
+            # " WITH COMMENTS" is now legal trailing text), so the checks run
+            # harshest-first: REQUEST CHANGES, then APPROVE WITH COMMENTS. There
+            # is deliberately NO `elif ... APPROVE -> OVERALL_VERDICT=APPROVE`
+            # arm: OVERALL_VERDICT starts at "APPROVE" and this block only ever
+            # ESCALATES it, so aggregation is monotonic — a later batch saying
+            # plain APPROVE can never soften a REQUEST CHANGES (or an AWC)
+            # already recorded by an earlier batch. Do not add a bare-APPROVE
+            # assignment here; it would make the review's verdict depend on
+            # batch order. Pinned by the xbatch-monotonic-* guards in
+            # scripts/validate-pr-review-extraction.sh.
             if printf '%s\n' "$BATCH_VERDICT_TEXT" \
                  | grep -Eqi -- "${VERDICT_RE_HEAD}REQUEST[[:space:]]+CHANGES${VERDICT_RE_TAIL}"; then
               OVERALL_VERDICT="REQUEST CHANGES"
