@@ -237,12 +237,29 @@ absent  "truncated-not-bare-approve"      '^\*\*Overall Verdict\*\*: APPROVE$'
 present "truncated-count-in-footer"       "2 truncated"
 
 # A REQUEST CHANGES that did survive truncation must NOT be softened.
+#
+# The assertion is anchored to the aggregate FOOTER line, not to the phrase
+# anywhere in $REVIEW. Asserting the bare phrase made this guard vacuous: the
+# fixture's own body contains "REQUEST CHANGES", so `present` matched the
+# echoed batch text and passed no matter what the aggregation decided — it
+# could not fail even with the floor logic deleted.
 cat > "$WORKDIR/truncated_request_changes.json" <<'EOF'
-{"choices":[{"finish_reason":"length","message":{"role":"assistant","content":"PARTIAL_TEXT REQUEST CHANGES","reasoning_content":null,"thinking_blocks":[],"provider_specific_fields":null}}]}
+{"choices":[{"finish_reason":"length","message":{"role":"assistant","content":"PARTIAL_TEXT\n**Verdict**: REQUEST CHANGES","reasoning_content":null,"thinking_blocks":[],"provider_specific_fields":null}}]}
 EOF
 replay_truncated truncated_request_changes.json 1
 REVIEW="$(cat "$WORKDIR/sandbox/pr_review.txt" 2>/dev/null || true)"
-present "truncation-never-softens-verdict" "REQUEST CHANGES"
+present "truncation-never-softens-verdict" '^\*\*Overall Verdict\*\*: REQUEST CHANGES$'
+absent  "truncation-not-softened-to-awc"  '^\*\*Overall Verdict\*\*: APPROVE WITH COMMENTS$'
+
+# The cross-batch shape is what the floor's "$OVERALL_VERDICT" = "APPROVE"
+# condition actually guards: batch 1 lands a real REQUEST CHANGES, batch 2 then
+# truncates. Within a single batch the floor runs BEFORE the verdict match, so
+# the match wins regardless; only here can an unconditional floor overwrite a
+# blocking verdict recorded by an EARLIER batch and silently soften the review.
+replay_fixtures truncated_request_changes.json truncated_partial.json
+REVIEW="$(cat "$WORKDIR/sandbox/pr_review.txt" 2>/dev/null || true)"
+present "xbatch-trunc-keeps-request-changes" '^\*\*Overall Verdict\*\*: REQUEST CHANGES$'
+absent  "xbatch-trunc-no-soften-to-awc"      '^\*\*Overall Verdict\*\*: APPROVE WITH COMMENTS$'
 
 # Control: a clean, complete APPROVE must still be reported as a clean APPROVE —
 # otherwise the guards above would pass simply because nothing can ever approve.
@@ -274,6 +291,63 @@ present "zerotext-trunc-footer-explains"   'truncated mid-review'
 # BATCH_FAILED accounting is unchanged by the floor: a zero-text batch is still
 # a failed batch, it is now ALSO a counted truncated one.
 present "zerotext-trunc-still-failed"      '1 batch\(es\) failed'
+
+# --- verdict must come from the anchored **Verdict** line, not a phrase grep ---
+# The aggregate used to be `grep -q "REQUEST CHANGES"` over each batch's whole
+# body, so any MENTION of the phrase voted. PR #242 hit it: both batches ended
+# in "**Verdict**: APPROVE", 0 WARNINGs, 0 failed, 0 truncated — and the posted
+# aggregate was REQUEST CHANGES, because the review discussed the string. These
+# cases pin both directions: prose/quotes must not vote, and a genuine anchored
+# line must still vote. The second direction is the one that matters most — an
+# over-tightened pattern that never matches would silently recreate the
+# false-APPROVE bug the truncation floor exists to prevent, and would do it
+# while every other guard here stayed green.
+echo ""
+echo "pr-review.yml verdict anchoring (replayed run block):"
+
+# (a) The phrase in ORDINARY PROSE must not vote. The real verdict is APPROVE.
+cat > "$WORKDIR/prose_mentions_rc.json" <<'EOF'
+{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"The old code grepped the body, so we should not force REQUEST CHANGES here.\nNothing blocking found.\n**Verdict**: APPROVE","reasoning_content":null,"thinking_blocks":[],"provider_specific_fields":null}}]}
+EOF
+replay_truncated prose_mentions_rc.json 2
+REVIEW="$(cat "$WORKDIR/sandbox/pr_review.txt" 2>/dev/null || true)"
+present "prose-mention-body-kept"        'we should not force REQUEST CHANGES here'
+present "prose-mention-does-not-vote"    '^\*\*Overall Verdict\*\*: APPROVE$'
+absent  "prose-mention-not-escalated"    '^\*\*Overall Verdict\*\*: REQUEST CHANGES$'
+
+# (b) THE CRITICAL DIRECTION: a genuine anchored REQUEST CHANGES line must still
+# vote. If the pattern is tightened until it stops matching real model output,
+# every blocking review silently posts as a clean APPROVE.
+cat > "$WORKDIR/real_request_changes.json" <<'EOF'
+{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"CRITICAL: unbounded allocation.\n**Verdict**: REQUEST CHANGES","reasoning_content":null,"thinking_blocks":[],"provider_specific_fields":null}}]}
+EOF
+replay_truncated real_request_changes.json 2
+REVIEW="$(cat "$WORKDIR/sandbox/pr_review.txt" 2>/dev/null || true)"
+present "real-verdict-line-still-votes"  '^\*\*Overall Verdict\*\*: REQUEST CHANGES$'
+absent  "real-verdict-not-false-approve" '^\*\*Overall Verdict\*\*: APPROVE$'
+
+# (c) A verdict line QUOTED inside a fenced code block must not vote. Any review
+# OF this workflow (or of the docs/tests naming the vocabulary) quotes one.
+cat > "$WORKDIR/fenced_verdict.json" <<'EOF'
+{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"The workflow documents this shape:\n\n```\n**Verdict**: REQUEST CHANGES\n```\n\nThat example is illustrative only.\n**Verdict**: APPROVE","reasoning_content":null,"thinking_blocks":[],"provider_specific_fields":null}}]}
+EOF
+replay_truncated fenced_verdict.json 2
+REVIEW="$(cat "$WORKDIR/sandbox/pr_review.txt" 2>/dev/null || true)"
+present "fenced-quote-body-kept"         '```'
+present "fenced-quote-does-not-vote"     '^\*\*Overall Verdict\*\*: APPROVE$'
+absent  "fenced-quote-not-escalated"     '^\*\*Overall Verdict\*\*: REQUEST CHANGES$'
+
+# (d) Shape tolerance: the "**Verdict:** X" bold variant, indented the way the
+# prompt's own example is, must still be detected. The prompt emits its example
+# indented three spaces and models copy that, so intolerance here is the same
+# silent-approval failure as (b).
+cat > "$WORKDIR/bold_indented_awc.json" <<'EOF'
+{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"WARNING: naming nit.\n   **Verdict:** APPROVE WITH COMMENTS","reasoning_content":null,"thinking_blocks":[],"provider_specific_fields":null}}]}
+EOF
+replay_truncated bold_indented_awc.json 2
+REVIEW="$(cat "$WORKDIR/sandbox/pr_review.txt" 2>/dev/null || true)"
+present "bold-indented-variant-detected" '^\*\*Overall Verdict\*\*: APPROVE WITH COMMENTS$'
+absent  "bold-indented-not-plain-approve" '^\*\*Overall Verdict\*\*: APPROVE$'
 
 if [ "$FAILURES" -ne 0 ]; then
   echo "FAILED: $FAILURES case(s)"
