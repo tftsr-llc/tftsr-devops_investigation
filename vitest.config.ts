@@ -46,6 +46,18 @@ export default defineConfig({
     },
   },
   resolve: {
-    alias: { "@": path.resolve(__dirname, "./src") },
+    alias: {
+      "@": path.resolve(__dirname, "./src"),
+      // monaco-editor's package.json exposes only a "module" field and no
+      // "exports"/"main", so Vite's SSR/node resolver used by Vitest cannot
+      // resolve the bare specifier and any test that transitively imports
+      // MonacoSQLEditor fails with "Failed to resolve import monaco-editor".
+      // Point the bare specifier at the real ESM entry so App-level render
+      // tests (which pull in the Database pages) can load.
+      "monaco-editor": path.resolve(
+        __dirname,
+        "./node_modules/monaco-editor/esm/vs/editor/editor.api.js"
+      ),
+    },
   },
 });
