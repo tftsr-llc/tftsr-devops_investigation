@@ -391,7 +391,7 @@ jobs:
             ${{ github.workspace }}/.cargo/registry/index
             ${{ github.workspace }}/.cargo/registry/cache
             ${{ github.workspace }}/.cargo/git/db
-          key: linux-amd64-cargo-registry-${{ hashFiles('**/Cargo.lock') }}
+          key: linux-amd64-cargo-registry-${{ hashFiles('src-tauri/Cargo.lock') }}
           restore-keys: |
             linux-amd64-cargo-registry-
       - name: Cache npm
@@ -495,7 +495,7 @@ jobs:
             ${{ github.workspace }}/.cargo/registry/index
             ${{ github.workspace }}/.cargo/registry/cache
             ${{ github.workspace }}/.cargo/git/db
-          key: windows-amd64-cargo-registry-${{ hashFiles('**/Cargo.lock') }}
+          key: windows-amd64-cargo-registry-${{ hashFiles('src-tauri/Cargo.lock') }}
           restore-keys: |
             windows-amd64-cargo-registry-
       - name: Cache npm
@@ -605,14 +605,21 @@ jobs:
             ${{ github.workspace }}/.cargo/registry/index
             ${{ github.workspace }}/.cargo/registry/cache
             ${{ github.workspace }}/.cargo/git/db
-          key: macos-arm64-cargo-registry-${{ hashFiles('**/Cargo.lock') }}
+          # Hash ONLY the project lockfile -- never a `**/Cargo.lock` glob.
+          # CARGO_HOME now lives inside the workspace (${{ github.workspace }}/.cargo),
+          # and hashFiles' `**` matches dot-directories, so a glob would hash the
+          # restored registry's own vendored lockfiles ($CARGO_HOME/registry/src/**
+          # holds hundreds of them). The key would then change on every run of this
+          # persistent runner -- the cache poisoning its own key -- and exact hits
+          # would stop. src-tauri/Cargo.lock is the only real lockfile in this repo.
+          key: macos-arm64-cargo-registry-${{ hashFiles('src-tauri/Cargo.lock') }}
           restore-keys: |
             macos-arm64-cargo-registry-
       - name: Cache cargo target
         uses: actions/cache@v4
         with:
           path: src-tauri/target/aarch64-apple-darwin
-          key: macos-arm64-cargo-target-${{ hashFiles('**/Cargo.lock') }}
+          key: macos-arm64-cargo-target-${{ hashFiles('src-tauri/Cargo.lock') }}
           restore-keys: |
             macos-arm64-cargo-target-
       - name: Cache npm
@@ -745,7 +752,7 @@ jobs:
             ${{ github.workspace }}/.cargo/registry/index
             ${{ github.workspace }}/.cargo/registry/cache
             ${{ github.workspace }}/.cargo/git/db
-          key: linux-arm64-cargo-registry-${{ hashFiles('**/Cargo.lock') }}
+          key: linux-arm64-cargo-registry-${{ hashFiles('src-tauri/Cargo.lock') }}
           restore-keys: |
             linux-arm64-cargo-registry-
       - name: Cache npm
