@@ -56,8 +56,12 @@ describe("TeamPage", () => {
     render(<TeamPage />);
     await waitFor(() => expect(screen.getByText(/Sharing is off/i)).toBeInTheDocument());
     expect(screen.getByRole("button", { name: /Turn on/i })).toBeInTheDocument();
-    // Own fingerprint shown truncated.
-    expect(screen.getByText("aabbccddeeff")).toBeInTheDocument();
+    // Own fingerprint shown truncated. Awaited rather than asserted
+    // synchronously: the "Sharing is off" text above renders from the initial
+    // state, so that waitFor can resolve while the status fetch supplying the
+    // fingerprint is still in flight -- on a loaded CI runner this raced and
+    // the assertion saw the "—" placeholder instead.
+    expect(await screen.findByText("aabbccddeeff")).toBeInTheDocument();
   });
 
   it("enables sharing when Turn on is clicked", async () => {

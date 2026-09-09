@@ -32,7 +32,6 @@ import {
 import { Toaster } from "sonner";
 import { SidebarNav, type NavItem } from "@/components/SidebarNav";
 import { useSettingsStore } from "@/stores/settingsStore";
-import { useBottomPanelStore, BottomPanelTabType } from "@/stores/bottomPanelStore";
 import { BottomPanel } from "@/components/BottomPanel";
 import {
   getAppVersionCmd,
@@ -52,6 +51,7 @@ import Postmortem from "@/pages/Postmortem";
 import History from "@/pages/History";
 import RemoteDesktopPage from "@/pages/Remote/RemoteDesktopPage";
 import { RemoteDesktopPage as RemoteDesktopPageAlt } from "@/pages/RemoteDesktop/RemoteDesktopPage";
+import TerminalPage from "@/pages/Terminal/TerminalPage";
 import AIProviders from "@/pages/Settings/AIProviders";
 import Ollama from "@/pages/Settings/Ollama";
 import Integrations from "@/pages/Settings/Integrations";
@@ -157,6 +157,10 @@ const navItems: NavItem[] = [
         ],
       },
       { id: "remote-desktop", to: "/remote-desktop", icon: Server, label: "Remote Desktop", entitlement: ENTITLEMENTS.REMOTE_DESKTOP },
+      // No `entitlement`: a generic OS shell is unlicensed by design, matching
+      // the Rust guard which permits SessionType::LocalTerminal without the
+      // KUBERNETES entitlement. See pages/Terminal/TerminalPage.
+      { id: "terminal", to: "/terminal", icon: SquareTerminal, label: "Terminal" },
     ],
   },
   { id: "history", to: "/history", icon: Clock, label: "History" },
@@ -195,15 +199,6 @@ export default function App() {
     pii_enabled_patterns,
   } = useSettingsStore();
   const cleanupDone = useRef(false);
-  const openLocalTerminalTab = useBottomPanelStore((s) => s.openTab);
-  const handleNewLocalTerminal = React.useCallback(() => {
-    openLocalTerminalTab({
-      type: BottomPanelTabType.LOCAL_TERMINAL,
-      key: crypto.randomUUID(),
-      title: "Terminal",
-      data: {},
-    });
-  }, [openLocalTerminalTab]);
 
   useEffect(() => {
     getAppVersionCmd().then(setAppVersion).catch(() => {});
@@ -270,9 +265,24 @@ export default function App() {
   return (
     <>
       <ShellApprovalModal />
-      <div className="grid h-screen" style={{ gridTemplateColumns: collapsed ? "64px 1fr" : "240px 1fr" }}>
+      {/* The app shell owns the viewport height and stacks the routed content
+          grid above the bottom dock panel.
+
+          This wrapper is the fix for the reported "clicking Terminal does
+          nothing" bug. Previously the grid itself carried `h-screen` and
+          `<BottomPanel />` was rendered as a sibling *after* it, so the panel
+          was laid out starting at exactly y == viewport height — entirely
+          below the fold — while `html`/`body` kept their default
+          `overflow: visible` and no element in the chrome offered a scrollbar.
+          Measured in a real browser on the broken build: viewport 437px, panel
+          rect top=437 bottom=757 height=320, display:flex, visibility:visible,
+          containing a fully rendered 284px terminal that was unreachable.
+          Both children now share one h-screen flex column, so the grid shrinks
+          to make room for the panel instead of pushing it off-screen. */}
+      <div data-testid="app-shell" className="flex h-screen flex-col overflow-hidden">
+      <div data-testid="app-shell-grid" className="grid min-h-0 flex-1" style={{ gridTemplateColumns: collapsed ? "64px 1fr" : "240px 1fr" }}>
         {/* Sidebar */}
-        <aside className="bg-card border-r flex flex-col h-screen overflow-y-auto">
+        <aside className="bg-card border-r flex flex-col h-full overflow-y-auto">
           {/* Logo */}
           <div className="flex items-center justify-between px-4 py-4 border-b">
             {!collapsed && (
@@ -300,22 +310,6 @@ export default function App() {
                 )
               }
             />
-
-            {/* Local terminal — a plain, non-Kubernetes-scoped terminal on
-                the user's machine. Opened via the bottom dock panel, same
-                pattern as the k8s-scoped "New Terminal" entry point in
-                KubernetesPage, but available from every page since this
-                terminal has nothing to do with any cluster. */}
-            <button
-              type="button"
-              onClick={handleNewLocalTerminal}
-              aria-label="New local terminal"
-              title="New local terminal"
-              className="flex items-center gap-3 w-full px-3 py-2 rounded-md text-sm font-medium text-muted-foreground hover:bg-accent hover:text-accent-foreground transition-colors"
-            >
-              <SquareTerminal className="w-4 h-4 shrink-0" />
-              {!collapsed && <span>Terminal</span>}
-            </button>
 
             {/* Settings section */}
             <div className="pt-4">
@@ -348,7 +342,7 @@ export default function App() {
         </aside>
 
         {/* Main content */}
-        <main className="overflow-y-auto bg-background">
+        <main className="min-h-0 overflow-y-auto bg-background">
           <EntitlementErrorHandler />
           <LicenseBanner />
           <RouteErrorBoundary>
@@ -377,6 +371,10 @@ export default function App() {
           <Route path="/proxmox/network" element={<RequireEntitlement code={ENTITLEMENTS.PROXMOX}><ProxmoxNetworkPage /></RequireEntitlement>} />
           <Route path="/proxmox/firewall" element={<RequireEntitlement code={ENTITLEMENTS.PROXMOX}><ProxmoxFirewallPage /></RequireEntitlement>} />
           <Route path="/remote-desktop" element={<RequireEntitlement code={ENTITLEMENTS.REMOTE_DESKTOP}><RemoteDesktopPage /></RequireEntitlement>} />
+            {/* Intentionally ungated — see TerminalPage's doc comment: the Rust
+                guard permits SessionType::LocalTerminal without an entitlement,
+                so wrapping this route would contradict the backend. */}
+            <Route path="/terminal" element={<TerminalPage />} />
           <Route path="/proxmox/acl" element={<RequireEntitlement code={ENTITLEMENTS.PROXMOX}><ProxmoxACLPage /></RequireEntitlement>} />
           <Route path="/proxmox/backup" element={<RequireEntitlement code={ENTITLEMENTS.PROXMOX}><ProxmoxBackupPage /></RequireEntitlement>} />
           <Route path="/proxmox/ceph" element={<RequireEntitlement code={ENTITLEMENTS.PROXMOX}><ProxmoxCephPage /></RequireEntitlement>} />
@@ -412,7 +410,10 @@ export default function App() {
           </RouteErrorBoundary>
         </main>
       </div>
+      {/* Inside the shell (see the app-shell comment above) so it occupies real
+          on-screen space instead of being laid out past the bottom edge. */}
       <BottomPanel />
+      </div>
       <Toaster richColors position="top-right" />
     </>
   );
