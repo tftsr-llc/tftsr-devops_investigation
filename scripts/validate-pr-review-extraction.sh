@@ -22,6 +22,30 @@
 # drift — and runs it against offline fixtures. No network, no API key.
 #
 # Usage: scripts/validate-pr-review-extraction.sh
+#
+# NON-VACUITY: every guard below has been checked by reverting its fix and
+# confirming it FAILS. Recorded so the next change to this file can re-run the
+# same reverts instead of re-deriving them:
+#   - restore the old `grep -q "REQUEST CHANGES"` whole-body phrase search
+#     -> prose-mention-{does-not-vote,not-escalated},
+#        fenced-quote-{does-not-vote,not-escalated} FAIL (4)
+#   - tighten VERDICT_RE_HEAD to '^\*\*Verdict\*\*: ' (drop leading-whitespace,
+#     bullet and bold-variant tolerance)
+#     -> bold-indented-{variant-detected,not-plain-approve} FAIL (2)
+#   - tighten VERDICT_RE_HEAD to something that never matches
+#     -> 8 FAIL, including real-verdict-line-still-votes and
+#        real-verdict-not-false-approve. This is the DANGEROUS direction: an
+#        over-tight pattern silently posts every blocking review as a clean
+#        APPROVE, so it must be caught, not just the over-loose one.
+#   - drop the code-fence stripping and match raw $BATCH_REVIEW
+#     -> fenced-quote-{does-not-vote,not-escalated} FAIL (2)
+#   - make the truncation floor unconditional (remove the
+#     `[ "$OVERALL_VERDICT" = "APPROVE" ]` test)
+#     -> xbatch-trunc-{keeps-request-changes,no-soften-to-awc} FAIL (2)
+#
+# Assertions MUST go through the present()/absent() wrappers. A bare `grep`
+# under `set -e` aborts the script before `guard` can record a FAIL, which is
+# how two guards here once passed falsely.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
