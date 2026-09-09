@@ -369,6 +369,11 @@ jobs:
     container:
       image: harbor.tftsr.com/tftsr/tftsr-linux-amd64:rust1.98-node22
     env:
+      # CARGO_HOME is pinned so the cache below targets the directory cargo
+      # actually writes to. This image inherits CARGO_HOME=/usr/local/cargo
+      # from rust:1.98-slim, so the ~/.cargo paths cached here previously did
+      # not exist and this step saved an empty entry without erroring.
+      CARGO_HOME: ${{ github.workspace }}/.cargo
       RELEASE_TAG: ${{ needs.autotag.outputs.release_tag }}
     steps:
       - name: Checkout
@@ -383,12 +388,12 @@ jobs:
         uses: actions/cache@v4
         with:
           path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-          key: ${{ runner.os }}-cargo-linux-amd64-${{ hashFiles('**/Cargo.lock') }}
+            ${{ github.workspace }}/.cargo/registry/index
+            ${{ github.workspace }}/.cargo/registry/cache
+            ${{ github.workspace }}/.cargo/git/db
+          key: linux-amd64-cargo-registry-${{ hashFiles('src-tauri/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-linux-amd64-
+            linux-amd64-cargo-registry-
       - name: Cache npm
         uses: actions/cache@v4
         with:
@@ -399,14 +404,6 @@ jobs:
       - name: Install libsodium
         run: |
           apt-get update && apt-get install -y libsodium-dev pkg-config
-      - name: Clone IronRDP patch
-        run: |
-          # Clone from our fork until upstream PR #1398 merges
-          # https://github.com/Devolutions/IronRDP/pull/1398
-          # Using branch ref (not commit hash) to get latest Copilot review fixes
-          # TODO: Revert to upstream crates.io version once PR merges
-          git clone --depth=1 --branch=fix/rdp6-bitmap-stride-mismatch https://github.com/armconsol/IronRDP.git /tmp/ironrdp-patch
-          echo "IronRDP patch cloned from armconsol/IronRDP fix branch"
       - name: Build
         env:
           APPIMAGE_EXTRACT_AND_RUN: "1"
@@ -476,6 +473,11 @@ jobs:
     container:
       image: harbor.tftsr.com/tftsr/tftsr-windows-cross:rust1.98-node22
     env:
+      # CARGO_HOME is pinned so the cache below targets the directory cargo
+      # actually writes to. This cross image also inherits
+      # CARGO_HOME=/usr/local/cargo from rust:1.98-slim, so the ~/.cargo
+      # paths cached here previously did not exist.
+      CARGO_HOME: ${{ github.workspace }}/.cargo
       RELEASE_TAG: ${{ needs.autotag.outputs.release_tag }}
     steps:
       - name: Checkout
@@ -490,12 +492,12 @@ jobs:
         uses: actions/cache@v4
         with:
           path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-          key: ${{ runner.os }}-cargo-windows-${{ hashFiles('**/Cargo.lock') }}
+            ${{ github.workspace }}/.cargo/registry/index
+            ${{ github.workspace }}/.cargo/registry/cache
+            ${{ github.workspace }}/.cargo/git/db
+          key: windows-amd64-cargo-registry-${{ hashFiles('src-tauri/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-windows-
+            windows-amd64-cargo-registry-
       - name: Cache npm
         uses: actions/cache@v4
         with:
@@ -506,14 +508,6 @@ jobs:
       - name: Install libsodium
         run: |
           apt-get update && apt-get install -y libsodium-dev pkg-config
-      - name: Clone IronRDP patch
-        run: |
-          # Clone from our fork until upstream PR #1398 merges
-          # https://github.com/Devolutions/IronRDP/pull/1398
-          # Using branch ref (not commit hash) to get latest Copilot review fixes
-          # TODO: Revert to upstream crates.io version once PR merges
-          git clone --depth=1 --branch=fix/rdp6-bitmap-stride-mismatch https://github.com/armconsol/IronRDP.git /tmp/ironrdp-patch
-          echo "IronRDP patch cloned from armconsol/IronRDP fix branch"
       - name: Install npm dependencies
         run: |
           npm ci --legacy-peer-deps
@@ -589,6 +583,11 @@ jobs:
     runs-on: macos-arm64
     timeout-minutes: 120
     env:
+      # CARGO_HOME is pinned for consistency with the container jobs. This is a
+      # non-container runner where the ~/.cargo default happened to be correct,
+      # but relying on an implicit $HOME path is exactly what silently broke
+      # the container jobs, so it is explicit here and the cache derives from it.
+      CARGO_HOME: ${{ github.workspace }}/.cargo
       RELEASE_TAG: ${{ needs.autotag.outputs.release_tag }}
     steps:
       - name: Checkout
@@ -603,19 +602,26 @@ jobs:
         uses: actions/cache@v4
         with:
           path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-          key: ${{ runner.os }}-cargo-macos-${{ hashFiles('**/Cargo.lock') }}
+            ${{ github.workspace }}/.cargo/registry/index
+            ${{ github.workspace }}/.cargo/registry/cache
+            ${{ github.workspace }}/.cargo/git/db
+          # Hash ONLY the project lockfile -- never a `**/Cargo.lock` glob.
+          # CARGO_HOME now lives inside the workspace (${{ github.workspace }}/.cargo),
+          # and hashFiles' `**` matches dot-directories, so a glob would hash the
+          # restored registry's own vendored lockfiles ($CARGO_HOME/registry/src/**
+          # holds hundreds of them). The key would then change on every run of this
+          # persistent runner -- the cache poisoning its own key -- and exact hits
+          # would stop. src-tauri/Cargo.lock is the only real lockfile in this repo.
+          key: macos-arm64-cargo-registry-${{ hashFiles('src-tauri/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-macos-
+            macos-arm64-cargo-registry-
       - name: Cache cargo target
         uses: actions/cache@v4
         with:
           path: src-tauri/target/aarch64-apple-darwin
-          key: ${{ runner.os }}-cargo-macos-target-${{ hashFiles('**/Cargo.lock') }}
+          key: macos-arm64-cargo-target-${{ hashFiles('src-tauri/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-macos-target-
+            macos-arm64-cargo-target-
       - name: Cache npm
         uses: actions/cache@v4
         with:
@@ -623,19 +629,6 @@ jobs:
           key: ${{ runner.os }}-npm-${{ hashFiles('**/package-lock.json') }}
           restore-keys: |
             ${{ runner.os }}-npm-
-      - name: Clean up previous IronRDP patch
-        run: |
-          # macOS runners are persistent, so clean up from previous builds
-          rm -rf /tmp/ironrdp-patch
-          echo "Cleaned up /tmp/ironrdp-patch"
-      - name: Clone IronRDP patch
-        run: |
-          # Clone from our fork until upstream PR #1398 merges
-          # https://github.com/Devolutions/IronRDP/pull/1398
-          # Using branch ref (not commit hash) to get latest Copilot review fixes
-          # TODO: Revert to upstream crates.io version once PR merges
-          git clone --depth=1 --branch=fix/rdp6-bitmap-stride-mismatch https://github.com/armconsol/IronRDP.git /tmp/ironrdp-patch
-          echo "IronRDP patch cloned from armconsol/IronRDP fix branch"
       - name: Build
         env:
           MACOSX_DEPLOYMENT_TARGET: "11.0"
@@ -737,6 +730,11 @@ jobs:
     container:
       image: harbor.tftsr.com/tftsr/tftsr-linux-arm64:rust1.98-node22
     env:
+      # CARGO_HOME is pinned so the cache below targets the directory cargo
+      # actually writes to. This image leaves CARGO_HOME unset (cargo falls
+      # back to ~/.cargo) while the other builder images use /usr/local/cargo;
+      # pinning it gives every job one consistent, cacheable location.
+      CARGO_HOME: ${{ github.workspace }}/.cargo
       RELEASE_TAG: ${{ needs.autotag.outputs.release_tag }}
     steps:
       - name: Checkout
@@ -751,12 +749,12 @@ jobs:
         uses: actions/cache@v4
         with:
           path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-          key: ${{ runner.os }}-cargo-arm64-${{ hashFiles('**/Cargo.lock') }}
+            ${{ github.workspace }}/.cargo/registry/index
+            ${{ github.workspace }}/.cargo/registry/cache
+            ${{ github.workspace }}/.cargo/git/db
+          key: linux-arm64-cargo-registry-${{ hashFiles('src-tauri/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-arm64-
+            linux-arm64-cargo-registry-
       - name: Cache npm
         uses: actions/cache@v4
         with:
@@ -767,14 +765,6 @@ jobs:
       - name: Install libsodium
         run: |
           apt-get update && apt-get install -y libsodium-dev pkg-config libssl-dev
-      - name: Clone IronRDP patch
-        run: |
-          # Clone from our fork until upstream PR #1398 merges
-          # https://github.com/Devolutions/IronRDP/pull/1398
-          # Using branch ref (not commit hash) to get latest Copilot review fixes
-          # TODO: Revert to upstream crates.io version once PR merges
-          git clone --depth=1 --branch=fix/rdp6-bitmap-stride-mismatch https://github.com/armconsol/IronRDP.git /tmp/ironrdp-patch
-          echo "IronRDP patch cloned from armconsol/IronRDP fix branch"
       - name: Report memory limits before build
         run: |
           echo "--- cgroup memory limit (bytes) ---"

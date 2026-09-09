@@ -8,6 +8,14 @@ jobs:
     runs-on: linux-amd64
     container:
       image: harbor.tftsr.com/tftsr/tftsr-linux-amd64:rust1.98-node22
+    env:
+      # Pin CARGO_HOME instead of trusting the image's value. Verified by running
+      # the job images directly: tftsr-linux-amd64 and tftsr-windows-cross both
+      # inherit CARGO_HOME=/usr/local/cargo from `rust:1.98-slim`, while
+      # tftsr-linux-arm64 leaves it unset (so cargo defaults to ~/.cargo). The
+      # images disagree, so any hard-coded cache path is a silent no-op on at
+      # least one of them. Pinning it here makes the cached path image-independent.
+      CARGO_HOME: ${{ github.workspace }}/.cargo
     steps:
       - name: Checkout
         env:
@@ -29,6 +37,22 @@ jobs:
             echo "Fetched fallback ref: master"
           fi
           git checkout FETCH_HEAD
+      # fmt only needs the crates index/sources to resolve a lockfile -- it never
+      # compiles anything, so target/ is neither saved NOR restorable here: this
+      # job's key namespace (`linux-amd64-cargo-fmt-`) is disjoint from the build
+      # jobs' (`linux-amd64-cargo-build-`), so a cold fmt key can never restore a
+      # multi-GB target/ archive it would not use.
+      # $CARGO_HOME/bin is excluded from all Rust caches in this file so a restored
+      # cache can never clobber the toolchain baked into the container image.
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ github.workspace }}/.cargo/registry
+            ${{ github.workspace }}/.cargo/git
+          key: linux-amd64-cargo-fmt-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: |
+            linux-amd64-cargo-fmt-
       - name: Install dependencies with retry
         run: |
           for i in 1 2 3; do
@@ -42,14 +66,6 @@ jobs:
           exit 1
       - name: Update version from Git
         run: node scripts/update-version.mjs
-      - name: Clone IronRDP patch
-        run: |
-          # Clone from our fork until upstream PR #1398 merges
-          # https://github.com/Devolutions/IronRDP/pull/1398
-          # Using branch ref (not commit hash) to get latest Copilot review fixes
-          # TODO: Revert to upstream crates.io version once PR merges
-          git clone --depth=1 --branch=fix/rdp6-bitmap-stride-mismatch https://github.com/armconsol/IronRDP.git /tmp/ironrdp-patch
-          echo "IronRDP patch cloned from armconsol/IronRDP fix branch"
       - run: cargo generate-lockfile --manifest-path src-tauri/Cargo.toml
       - run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
 
@@ -57,6 +73,9 @@ jobs:
     runs-on: linux-amd64
     container:
       image: harbor.tftsr.com/tftsr/tftsr-linux-amd64:rust1.98-node22
+    env:
+      # See rust-fmt-check for why CARGO_HOME is pinned rather than inherited.
+      CARGO_HOME: ${{ github.workspace }}/.cargo
     steps:
       - name: Checkout
         env:
@@ -78,14 +97,22 @@ jobs:
             echo "Fetched fallback ref: master"
           fi
           git checkout FETCH_HEAD
-      - name: Clone IronRDP patch
-        run: |
-          # Clone from our fork until upstream PR #1398 merges
-          # https://github.com/Devolutions/IronRDP/pull/1398
-          # Using branch ref (not commit hash) to get latest Copilot review fixes
-          # TODO: Revert to upstream crates.io version once PR merges
-          git clone --depth=1 --branch=fix/rdp6-bitmap-stride-mismatch https://github.com/armconsol/IronRDP.git /tmp/ironrdp-patch
-          echo "IronRDP patch cloned from armconsol/IronRDP fix branch"
+      # Shares the `linux-amd64-cargo-build-` restore prefix with rust-tests so
+      # whichever job saves first warms the other's dependency builds. Keys are
+      # distinct per job (-clippy / -tests suffix) on purpose: these two jobs run
+      # in parallel (no `needs:`), so a single shared key would have them race to
+      # save the same entry. See PR description for the full rationale.
+      - name: Cache cargo registry and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ github.workspace }}/.cargo/registry
+            ${{ github.workspace }}/.cargo/git
+            src-tauri/target
+          key: linux-amd64-cargo-build-clippy-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: |
+            linux-amd64-cargo-build-clippy-
+            linux-amd64-cargo-build-
       - run: cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings
 
   rust-tests:
@@ -93,6 +120,9 @@ jobs:
     timeout-minutes: 90
     container:
       image: harbor.tftsr.com/tftsr/tftsr-linux-amd64:rust1.98-node22
+    env:
+      # See rust-fmt-check for why CARGO_HOME is pinned rather than inherited.
+      CARGO_HOME: ${{ github.workspace }}/.cargo
     steps:
       - name: Checkout
         env:
@@ -114,14 +144,23 @@ jobs:
             echo "Fetched fallback ref: master"
           fi
           git checkout FETCH_HEAD
-      - name: Clone IronRDP patch
-        run: |
-          # Clone from our fork until upstream PR #1398 merges
-          # https://github.com/Devolutions/IronRDP/pull/1398
-          # Using branch ref (not commit hash) to get latest Copilot review fixes
-          # TODO: Revert to upstream crates.io version once PR merges
-          git clone --depth=1 --branch=fix/rdp6-bitmap-stride-mismatch https://github.com/armconsol/IronRDP.git /tmp/ironrdp-patch
-          echo "IronRDP patch cloned from armconsol/IronRDP fix branch"
+      # Mirror of rust-clippy's cache. The shared `linux-amd64-cargo-build-`
+      # restore prefix means a warm clippy cache seeds this job's dependency
+      # artifacts (and vice versa, whichever finishes first). Note clippy and
+      # test do NOT share final-crate artifacts -- clippy compiles via a
+      # different rustc wrapper and its metadata hashes differ -- so the win
+      # here is on the ~700 dependency crates, not on the tftsr crate itself.
+      - name: Cache cargo registry and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ github.workspace }}/.cargo/registry
+            ${{ github.workspace }}/.cargo/git
+            src-tauri/target
+          key: linux-amd64-cargo-build-tests-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: |
+            linux-amd64-cargo-build-tests-
+            linux-amd64-cargo-build-
       - name: Run rust tests
         env:
           # CI's DinD runner container caps memory at 2GiB shared across every
@@ -150,12 +189,6 @@ jobs:
           CARGO_BUILD_JOBS: "1"
           CARGO_INCREMENTAL: "0"
         run: cargo test --manifest-path src-tauri/Cargo.toml -- --test-threads=1
-
-      - name: Run shell module tests
-        env:
-          CARGO_BUILD_JOBS: "1"
-          CARGO_INCREMENTAL: "0"
-        run: 'cargo test --manifest-path src-tauri/Cargo.toml "shell::" -- --test-threads=1'
 
   frontend-typecheck:
     runs-on: ubuntu-latest
