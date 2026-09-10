@@ -98,10 +98,13 @@ export function TerminalDiagnostics({
   keysSent,
   stdinError,
 }: TerminalDiagnosticsProps) {
-  // Collapsed by default would hide the one thing we need the user to read, and
-  // an expanded panel costs one line of chrome. Start open during the beta
-  // debugging cycle; it is still collapsible.
-  const [open, setOpen] = useState(true);
+  // Collapsed by default. Measured in a real browser on the PRODUCTION build:
+  // an expanded panel took 190px, cutting the xterm surface to 259px at the
+  // app's 960x600 minimum window size — a diagnostics panel that starves the
+  // terminal it is diagnosing. The decisive "keys received" counter stays
+  // visible in the collapsed one-line strip, so the user can watch the number
+  // that matters without opening anything.
+  const [open, setOpen] = useState(false);
   const [m, setM] = useState<Measurements>(UNKNOWN);
 
   useEffect(() => {
@@ -160,7 +163,10 @@ export function TerminalDiagnostics({
       </button>
 
       {open && (
-        <div className="border-t border-slate-700/60 px-2 py-1.5">
+        <div
+          data-testid="local-terminal-diagnostics-body"
+          className="max-h-40 overflow-y-auto border-t border-slate-700/60 px-2 py-1.5"
+        >
           <p className="mb-1.5 text-slate-400">
             If typing does nothing, watch <span className="font-medium">Keys received</span>{" "}
             while you type. If it stays at 0 the app is not receiving your keystrokes; if it

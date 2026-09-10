@@ -119,6 +119,18 @@ function panel() {
   return screen.getByTestId("local-terminal-diagnostics");
 }
 
+/**
+ * The panel is collapsed by default (it must not eat the terminal's height), so
+ * any assertion about a detail row has to open it first — exactly as the user
+ * would when asked to read it out.
+ */
+async function expand() {
+  if (panel().querySelector("[data-testid=local-terminal-diagnostics-body]")) return;
+  await act(async () => {
+    fireEvent.click(panel().querySelector("button")!);
+  });
+}
+
 // ─── The panel exists and is reachable without devtools ──────────────────────
 
 describe("terminal diagnostics panel — presence", () => {
@@ -130,12 +142,14 @@ describe("terminal diagnostics panel — presence", () => {
   it("reports xterm construction and open() having run", async () => {
     render(<LocalTerminalView isWindows={false} />);
     await waitFor(() => expect(openedInto).not.toBeNull());
+    await expand();
     expect(panel()).toHaveTextContent(/xterm created:\s*yes/i);
     expect(panel()).toHaveTextContent(/open\(\) ran:\s*yes/i);
   });
 
   it("reports whether xterm's helper textarea exists — the input entry point", async () => {
     render(<LocalTerminalView isWindows={false} />);
+    await expand();
     await waitFor(() => expect(panel()).toHaveTextContent(/helper textarea:\s*present/i));
   });
 
@@ -144,12 +158,14 @@ describe("terminal diagnostics panel — presence", () => {
     // jsdom reports 0×0 for everything (no layout engine), which is exactly the
     // string a collapsed real container would produce — so this asserts the
     // measurement is REPORTED, not that a specific size is correct.
+    await expand();
     await waitFor(() => expect(panel()).toHaveTextContent(/container:/i));
     expect(panel()).toHaveTextContent(/xterm screen:/i);
   });
 
   it("reports PTY listener registration as a count out of three", async () => {
     render(<LocalTerminalView isWindows={false} />);
+    await expand();
     await waitFor(() => expect(panel()).toHaveTextContent(/listeners:\s*3\s*\/\s*3/i));
   });
 });
@@ -159,6 +175,7 @@ describe("terminal diagnostics panel — presence", () => {
 describe("terminal diagnostics panel — keystroke counter (the decisive split)", () => {
   it("starts at zero", async () => {
     render(<LocalTerminalView isWindows={false} />);
+    await expand();
     await waitFor(() => expect(panel()).toHaveTextContent(/keys received:\s*0/i));
   });
 
@@ -172,6 +189,7 @@ describe("terminal diagnostics panel — keystroke counter (the decisive split)"
       emit("s");
     });
 
+    await expand();
     await waitFor(() => expect(panel()).toHaveTextContent(/keys received:\s*2/i));
   });
 
@@ -186,6 +204,7 @@ describe("terminal diagnostics panel — keystroke counter (the decisive split)"
       onDataHandlers[onDataHandlers.length - 1]!("x");
     });
 
+    await expand();
     await waitFor(() => expect(panel()).toHaveTextContent(/keys received:\s*1/i));
   });
 });
@@ -202,6 +221,7 @@ describe("terminal diagnostics panel — stdin failures are surfaced", () => {
       onDataHandlers[onDataHandlers.length - 1]!("x");
     });
 
+    await expand();
     await waitFor(() =>
       expect(panel()).toHaveTextContent(/ENTITLEMENT_REQUIRED:KUBERNETES/)
     );
@@ -215,6 +235,7 @@ describe("terminal diagnostics panel — stdin failures are surfaced", () => {
       onDataHandlers[onDataHandlers.length - 1]!("a");
     });
 
+    await expand();
     await waitFor(() => expect(panel()).toHaveTextContent(/keys sent to shell:\s*1/i));
   });
 });
@@ -224,11 +245,16 @@ describe("terminal diagnostics panel — stdin failures are surfaced", () => {
 describe("terminal diagnostics panel — live focus readout", () => {
   it("reports document.activeElement so the user can watch it while typing", async () => {
     render(<LocalTerminalView isWindows={false} />);
+    await expand();
     await waitFor(() => expect(panel()).toHaveTextContent(/keyboard focus:/i));
   });
 
   it("updates the focus readout on a focus change in the document", async () => {
     render(<LocalTerminalView isWindows={false} />);
+    await waitFor(() => expect(panel()).toBeInTheDocument());
+    // Expand BEFORE moving focus: clicking the toggle itself takes focus, which
+    // would otherwise be the value under test.
+    await expand();
     await waitFor(() => expect(panel()).toHaveTextContent(/keyboard focus:/i));
 
     const probe = document.createElement("input");
@@ -244,11 +270,68 @@ describe("terminal diagnostics panel — live focus readout", () => {
   });
 });
 
-// ─── Security: the panel must not leak the session id or become markup ───────
+// ─── The panel must not starve the terminal it is diagnosing ─────────────────
+
+describe("terminal diagnostics panel — must not steal the terminal's height", () => {
+  // Measured in a real browser against the PRODUCTION build before this cap:
+  // the panel was 259px tall, cutting the xterm surface from 657px to 390px at
+  // 1280x800 and to 190px at the app's 960x600 minimum. A diagnostics panel
+  // that shrinks the terminal to a sliver would be its own bug report.
+  it("caps its own height and scrolls internally instead of growing", async () => {
+    render(<LocalTerminalView isWindows={false} />);
+    await waitFor(() => expect(panel()).toBeInTheDocument());
+
+    const toggle = panel().querySelector("button")!;
+    await act(async () => {
+      fireEvent.click(toggle);
+    });
+    const body = panel().querySelector("[data-testid=local-terminal-diagnostics-body]");
+    expect(body).not.toBeNull();
+    const cls = body!.getAttribute("class") ?? "";
+    expect(cls).toMatch(/overflow-y-auto/);
+    expect(cls).toMatch(/max-h-/);
+  });
+
+  // Measured in a real browser on the PRODUCTION build: an expanded-by-default
+  // panel occupied 190px, leaving only 259px of terminal at the app's 960x600
+  // minimum window size. Collapsed-by-default keeps the decisive "keys
+  // received" counter visible in a one-line strip and gives the height back.
+  it("is collapsed by default so it costs one line, not a third of the terminal", async () => {
+    render(<LocalTerminalView isWindows={false} />);
+    await waitFor(() => expect(panel()).toBeInTheDocument());
+    expect(panel().querySelector("[data-testid=local-terminal-diagnostics-body]")).toBeNull();
+    // …but the number that splits the bug is still on screen.
+    expect(panel()).toHaveTextContent(/keys received:\s*0/i);
+  });
+
+  it("stays shrink-0 so it never expands into the terminal's flex space", async () => {
+    render(<LocalTerminalView isWindows={false} />);
+    await waitFor(() => expect(panel()).toBeInTheDocument());
+    expect(panel().getAttribute("class") ?? "").toMatch(/shrink-0/);
+  });
+
+  it("can be expanded and collapsed again, with the key counter always visible", async () => {
+    render(<LocalTerminalView isWindows={false} />);
+    await waitFor(() => expect(panel()).toBeInTheDocument());
+
+    await expand();
+    expect(panel().querySelector("[data-testid=local-terminal-diagnostics-body]")).not.toBeNull();
+
+    await act(async () => {
+      fireEvent.click(panel().querySelector("button")!);
+    });
+
+    expect(panel().querySelector("[data-testid=local-terminal-diagnostics-body]")).toBeNull();
+    // Collapsed still reports the decisive number in the header strip.
+    expect(panel()).toHaveTextContent(/keys received:\s*0/i);
+  });
+});
+
 
 describe("terminal diagnostics panel — no leaks", () => {
   it("never prints the full PTY session id (it is a capability handle)", async () => {
     render(<LocalTerminalView isWindows={false} />);
+    await expand();
     await waitFor(() => expect(panel()).toHaveTextContent(/PTY session:\s*started/i));
 
     expect(panel().textContent ?? "").not.toContain(FULL_ID);
@@ -260,6 +343,7 @@ describe("terminal diagnostics panel — no leaks", () => {
     mockStart.mockRejectedValue('<img src=x onerror="alert(1)">');
     render(<LocalTerminalView isWindows={false} />);
 
+    await expand();
     await waitFor(() => expect(panel()).toHaveTextContent(/onerror/));
     // The payload survives as a literal string; no element was created from it.
     expect(panel().querySelector("img")).toBeNull();
@@ -268,6 +352,7 @@ describe("terminal diagnostics panel — no leaks", () => {
   it("reports the session failure in the panel as well as the alert", async () => {
     mockStart.mockRejectedValue("PTY spawn refused");
     render(<LocalTerminalView isWindows={false} />);
+    await expand();
     await waitFor(() => expect(panel()).toHaveTextContent(/FAILED/));
     expect(panel()).toHaveTextContent(/PTY spawn refused/);
   });

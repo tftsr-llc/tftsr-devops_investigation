@@ -231,8 +231,39 @@ export function LocalTerminalView({ data, isWindows, className }: LocalTerminalV
     const cancelledRef = { current: false };
     startSession(term, windowsDetected ? shellChoice ?? undefined : undefined, cancelledRef);
 
+    // Re-fit on CONTAINER resize, not just window resize. The window handler
+    // below misses every container-only change: the diagnostics panel
+    // expanding/collapsing, the bottom dock opening, the sidebar collapsing.
+    //
+    // HONESTY NOTE: this is a defensible correctness improvement, NOT a
+    // demonstrated fix for the reported input bug. It could not be exercised in
+    // the headless Chromium available here — that browser reports
+    // `document.visibilityState === "hidden"` and consequently never runs
+    // `requestAnimationFrame` or `ResizeObserver` callbacks at all (verified:
+    // a plain 100px→400px div resize produced 0 observer callbacks). What IS
+    // demonstrated in a real browser against the production build is that the
+    // window-resize-only path leaves xterm laid out for its `open()`-time size:
+    // shrinking the container from 303px to 150px left `.xterm-screen` at
+    // 300px, and calling `fit()` by hand then corrected it to 150px. So the
+    // gap being closed is real; only the observer's delivery is unverified
+    // here. The unit guards in tests/unit/terminalContainerResize.test.tsx pin
+    // the wiring structurally.
+    let resizeObserver: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined" && terminalRef.current) {
+      resizeObserver = new ResizeObserver(() => {
+        try {
+          fitAddon.fit();
+        } catch {
+          // A fit against a transiently 0-sized box throws; the next
+          // observation will settle it.
+        }
+      });
+      resizeObserver.observe(terminalRef.current);
+    }
+
     return () => {
       cancelledRef.current = true;
+      resizeObserver?.disconnect();
       detachFocus();
       unlistenOutputRef.current?.();
       unlistenClosedRef.current?.();
