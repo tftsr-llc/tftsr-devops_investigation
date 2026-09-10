@@ -23,7 +23,23 @@ tauri-build = { version = "2.6", features = [] }
 cc = "1.0"
 
 [dependencies]
-tauri = { version = "2", features = [] }
+# `devtools` compiles the WebView inspector into RELEASE builds too (debug
+# builds get it unconditionally from Tauri). It is enabled deliberately and
+# TEMPORARILY for the beta debugging cycle: a macOS user reported the local
+# terminal accepting no keyboard input, and with no inspector in the packaged
+# app the failure could not be observed at all — two fixes were shipped on
+# hypotheses and neither closed the report.
+#
+# TRADEOFF, accepted knowingly: this ships an inspector to end users. It exposes
+# the frontend bundle (already fully readable in any Tauri app's resources), the
+# live DOM, and lets a user call `invoke()` by hand from the console. It grants
+# no capability the app's own UI does not already expose — every IPC command is
+# re-authorised server-side in Rust (see `guard_pty_session`, `require_*`), the
+# SQLCipher key and credential keys live only in the Rust process, and the
+# licence entitlement checks are backend-side. It does make casual poking
+# easier, so it should be reverted (drop `features`, and delete
+# `tests/devtools_feature.rs` in the same commit) once the input bug is closed.
+tauri = { version = "2", features = ["devtools"] }
 tauri-plugin-stronghold = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-fs = "2"
