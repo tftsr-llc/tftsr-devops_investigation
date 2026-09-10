@@ -11,6 +11,10 @@ const mockTerminalInstance = {
   write: vi.fn(),
   writeln: vi.fn(),
   dispose: vi.fn(),
+  // Real xterm only delivers keystrokes when its helper textarea has DOM focus,
+  // so `focus` is part of the contract the component must exercise — the mock
+  // records it rather than silently absorbing it.
+  focus: vi.fn(),
   onData: vi.fn((cb: (data: string) => void) => {
     onDataHandlers.push(cb);
   }),
@@ -406,6 +410,44 @@ describe("Terminal component", () => {
         const fontSizeInput = screen.getByLabelText(/font size/i) as HTMLInputElement;
         expect(fontSizeInput.value).toBe("16");
       });
+    });
+  });
+
+  // ── keyboard focus (bug #3 guard) ──────────────────────────────────────────
+  //
+  // xterm only receives keystrokes through its internal helper textarea, which
+  // needs DOM focus. Nothing in this component ever focused the terminal, so
+  // output rendered while every keypress went to document.body — the reported
+  // "I can see the shell but cannot type" in the Kubernetes shell.
+  describe("keyboard focus", () => {
+    it("focuses the terminal when a session mounts", async () => {
+      render(<Terminal {...withPodProps} />);
+      await waitFor(() => expect(mockTerminalInstance.focus).toHaveBeenCalled());
+    });
+
+    it("refocuses the newly active session when the user switches tabs", async () => {
+      render(<Terminal {...withPodProps} />);
+      await waitFor(() => screen.getByRole("tab"));
+
+      // Add a second session, then switch back to the first tab.
+      await userEvent.click(screen.getByRole("button", { name: /add session/i }));
+      await waitFor(() => expect(screen.getAllByRole("tab")).toHaveLength(2));
+
+      mockTerminalInstance.focus.mockClear();
+      await userEvent.click(screen.getAllByRole("tab")[0]!);
+
+      await waitFor(() => expect(mockTerminalInstance.focus).toHaveBeenCalled());
+    });
+
+    it("refocuses the terminal when the user clicks the terminal pane", async () => {
+      render(<Terminal {...withPodProps} />);
+      await waitFor(() => screen.getByRole("tab"));
+
+      mockTerminalInstance.focus.mockClear();
+      const pane = screen.getByTestId("k8s-terminal-pane");
+      await userEvent.click(pane);
+
+      expect(mockTerminalInstance.focus).toHaveBeenCalled();
     });
   });
 });

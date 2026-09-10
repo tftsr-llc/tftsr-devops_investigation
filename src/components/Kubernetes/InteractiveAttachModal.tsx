@@ -10,6 +10,7 @@ import {
   resizePtySessionCmd,
   terminatePtySessionCmd,
 } from "@/lib/tauriCommands";
+import { attachTerminalFocus } from "@/lib/terminalFocus";
 
 interface InteractiveAttachModalProps {
   clusterId: string;
@@ -67,6 +68,11 @@ export function InteractiveAttachModal({
 
     xtermRef.current = term;
     fitAddonRef.current = fitAddon;
+
+    // xterm delivers keystrokes only while its helper textarea has DOM focus,
+    // which `open()` does not grant. Autofocus + click-to-focus, shared with
+    // every other terminal in the app (see lib/terminalFocus).
+    const detachFocus = attachTerminalFocus(term, terminalRef.current);
 
     // Start PTY session
     (async () => {
@@ -132,6 +138,7 @@ export function InteractiveAttachModal({
 
     // Cleanup on unmount
     return () => {
+      detachFocus();
       if (unlistenOutputRef.current) {
         unlistenOutputRef.current();
       }
@@ -200,7 +207,11 @@ export function InteractiveAttachModal({
         )}
 
         {/* Terminal */}
-        <div ref={terminalRef} className="flex-1 overflow-hidden bg-slate-950" />
+        <div
+          ref={terminalRef}
+          data-testid="k8s-attach-surface"
+          className="flex-1 overflow-hidden bg-slate-950"
+        />
 
         {/* Footer */}
         <div className="px-4 py-2 bg-slate-800 border-t border-slate-700 rounded-b-lg">

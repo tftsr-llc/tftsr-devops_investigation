@@ -12,6 +12,7 @@ import {
   type KubeconfigInfo,
 } from "@/lib/tauriCommands";
 import { Select, SelectTrigger, SelectValue, SelectContent, SelectItem } from "@/components/ui";
+import { attachTerminalFocus } from "@/lib/terminalFocus";
 
 export interface ShellTabData {
   kubeconfigId?: string;
@@ -130,9 +131,14 @@ export function ShellTab({ data }: ShellTabProps) {
     xtermRef.current = term;
     fitAddonRef.current = fitAddon;
 
+    // Autofocus + click-to-focus. Without this xterm's helper textarea never
+    // holds focus, so output renders but no keystroke is ever delivered.
+    const detachFocus = attachTerminalFocus(term, terminalRef.current);
+
     startSession(term, selectedKubeconfigId);
 
     return () => {
+      detachFocus();
       unlistenOutputRef.current?.();
       unlistenClosedRef.current?.();
       unlistenErrorRef.current?.();
@@ -212,7 +218,11 @@ export function ShellTab({ data }: ShellTabProps) {
         </div>
       )}
 
-      <div ref={terminalRef} className="flex-1 overflow-hidden bg-slate-950 rounded" />
+      <div
+        ref={terminalRef}
+        data-testid="shell-tab-surface"
+        className="flex-1 overflow-hidden bg-slate-950 rounded"
+      />
     </div>
   );
 }

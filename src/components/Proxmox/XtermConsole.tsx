@@ -11,6 +11,7 @@ import {
 } from '@/lib/termproxy';
 import { readClipboardText, writeClipboardText } from '@/lib/clipboard';
 import { isCopyShortcut, isPasteShortcut } from '@/lib/consoleClipboard';
+import { attachTerminalFocus } from '@/lib/terminalFocus';
 
 type Status = 'connecting' | 'connected' | 'disconnected' | 'error';
 
@@ -59,6 +60,11 @@ export function XtermConsole({ session, onStatusChange }: XtermConsoleProps) {
       term.open(containerRef.current);
       fit.fit();
     }
+
+    // xterm only receives keystrokes while its helper textarea holds DOM focus,
+    // and `open()` does not focus it. Shared with every other terminal in the
+    // app (see lib/terminalFocus): autofocus on mount + click-to-focus.
+    const detachFocus = attachTerminalFocus(term, containerRef.current);
 
     const ws = new WebSocket(session.localUrl);
     ws.binaryType = 'arraybuffer';
@@ -130,6 +136,7 @@ export function XtermConsole({ session, onStatusChange }: XtermConsoleProps) {
 
     return () => {
       window.removeEventListener('resize', handleWindowResize);
+      detachFocus();
       if (pingRef.current) clearInterval(pingRef.current);
       dataDisposable.dispose();
       resizeDisposable.dispose();
@@ -153,7 +160,7 @@ export function XtermConsole({ session, onStatusChange }: XtermConsoleProps) {
           Connecting…
         </div>
       )}
-      <div ref={containerRef} className="h-full w-full" />
+      <div ref={containerRef} data-testid="proxmox-xterm-surface" className="h-full w-full" />
     </div>
   );
 }
