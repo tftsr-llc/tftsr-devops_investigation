@@ -273,10 +273,10 @@ describe("terminal diagnostics panel — live focus readout", () => {
 // ─── The panel must not starve the terminal it is diagnosing ─────────────────
 
 describe("terminal diagnostics panel — must not steal the terminal's height", () => {
-  // Measured in a real browser against the PRODUCTION build before this cap:
-  // the panel was 259px tall, cutting the xterm surface from 657px to 390px at
-  // 1280x800 and to 190px at the app's 960x600 minimum. A diagnostics panel
-  // that shrinks the terminal to a sliver would be its own bug report.
+  // Measured in a real browser against the PRODUCTION build: an expanded
+  // panel measured ~190px tall, cutting the xterm surface from 619px to 459px
+  // at 1280x800 and to 259px at the app's 960x600 minimum. A diagnostics panel
+  // that shrinks the terminal by that much would be its own bug report.
   it("caps its own height and scrolls internally instead of growing", async () => {
     render(<LocalTerminalView isWindows={false} />);
     await waitFor(() => expect(panel()).toBeInTheDocument());
@@ -292,10 +292,11 @@ describe("terminal diagnostics panel — must not steal the terminal's height", 
     expect(cls).toMatch(/max-h-/);
   });
 
-  // Measured in a real browser on the PRODUCTION build: an expanded-by-default
-  // panel occupied 190px, leaving only 259px of terminal at the app's 960x600
-  // minimum window size. Collapsed-by-default keeps the decisive "keys
-  // received" counter visible in a one-line strip and gives the height back.
+  // Measured in a real browser on the PRODUCTION build: an expanded panel
+  // measured ~190px tall, leaving 459px of terminal at 1280x800 and 259px at
+  // the app's 960x600 minimum window size. Collapsed-by-default keeps the
+  // decisive "keys received" counter visible in a one-line strip and gives
+  // the height back.
   it("is collapsed by default so it costs one line, not a third of the terminal", async () => {
     render(<LocalTerminalView isWindows={false} />);
     await waitFor(() => expect(panel()).toBeInTheDocument());

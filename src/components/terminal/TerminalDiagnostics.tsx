@@ -7,6 +7,8 @@ import {
   describePtySession,
   formatPixelBox,
   describeActiveElement,
+  activeElementTag,
+  isDeafFocusTag,
   summarizeListeners,
   type PtySessionStatus,
 } from "@/lib/terminalDiagnostics";
@@ -35,6 +37,8 @@ interface Measurements {
   screen: string;
   helper: string;
   focus: string;
+  /** Machine-readable tag of the focused element, for the deaf-focus check. */
+  focusTag: string;
 }
 
 const UNKNOWN: Measurements = {
@@ -42,6 +46,7 @@ const UNKNOWN: Measurements = {
   screen: "measuring…",
   helper: "measuring…",
   focus: "measuring…",
+  focusTag: "",
 };
 
 /**
@@ -51,8 +56,13 @@ const UNKNOWN: Measurements = {
  * invisible to a single snapshot.
  */
 function measure(container: HTMLElement | null): Measurements {
-  const scoped = (sel: string) =>
-    container?.querySelector(sel) ?? document.querySelector(sel) ?? null;
+  // Scoped strictly to THIS container. A document-wide fallback here would let
+  // one broken terminal instance borrow another mounted instance's DOM (the
+  // dock tab and the full-page route can both render a LocalTerminalView at
+  // once), printing a healthy box for a genuinely dead terminal — the exact
+  // false-healthy state this panel exists to prevent. Absence must mean
+  // absence: `container === null` is already handled separately below.
+  const scoped = (sel: string) => container?.querySelector(sel) ?? null;
 
   const box = (el: Element | null) => {
     if (!el) return formatPixelBox(null, null);
@@ -65,6 +75,7 @@ function measure(container: HTMLElement | null): Measurements {
     screen: box(scoped(".xterm-screen")),
     helper: scoped(".xterm-helper-textarea") ? "present" : "MISSING",
     focus: describeActiveElement(document.activeElement),
+    focusTag: activeElementTag(document.activeElement),
   };
 }
 
@@ -108,7 +119,22 @@ export function TerminalDiagnostics({
   const [m, setM] = useState<Measurements>(UNKNOWN);
 
   useEffect(() => {
-    const update = () => setM(measure(containerRef.current));
+    // Bails out of the re-render when nothing actually changed: the interval
+    // fires twice a second unconditionally, but the panel only needs to
+    // redraw when a measured field differs from what's on screen (functional
+    // `setState` updaters let us compare against the CURRENT state without
+    // retriggering this effect on every tick).
+    const update = () =>
+      setM((prev) => {
+        const next = measure(containerRef.current);
+        const unchanged =
+          prev.container === next.container &&
+          prev.screen === next.screen &&
+          prev.helper === next.helper &&
+          prev.focus === next.focus &&
+          prev.focusTag === next.focusTag;
+        return unchanged ? prev : next;
+      });
     update();
     // 500ms is fast enough to watch a focus readout change while typing and
     // slow enough to be free; getBoundingClientRect on two elements is cheap.
@@ -132,7 +158,7 @@ export function TerminalDiagnostics({
     ["xterm screen", m.screen, m.screen.includes("NOT RENDERING")],
     ["Helper textarea", m.helper, m.helper === "MISSING"],
     ["PTY listeners", summarizeListeners(listenerCount), listenerCount !== 3],
-    ["Keyboard focus", m.focus, m.focus === "BODY"],
+    ["Keyboard focus", m.focus, isDeafFocusTag(m.focusTag)],
     ["Keys received", String(keysReceived), false],
     ["Keys sent to shell", String(keysSent), false],
   ];

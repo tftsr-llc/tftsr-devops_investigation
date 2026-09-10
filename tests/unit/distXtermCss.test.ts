@@ -54,7 +54,7 @@ const DIST_ASSETS = join(REPO_ROOT, "dist", "assets");
  * measured character metrics. Asserting it would fail against a correct bundle.
  */
 const REQUIRED_XTERM_SELECTORS = [
-  ".xterm",
+  ".xterm{",
   ".xterm-helper-textarea",
   ".xterm-screen",
   ".xterm-viewport",
@@ -86,7 +86,9 @@ describe.skipIf(!hasDist)("emitted bundle contains xterm's stylesheet", () => {
     // of bug.
     const idx = css!.indexOf(".xterm-helper-textarea");
     expect(idx).toBeGreaterThan(-1);
-    const rule = css!.slice(idx, css!.indexOf("}", idx));
+    const end = css!.indexOf("}", idx);
+    expect(end).toBeGreaterThan(idx);
+    const rule = css!.slice(idx, end);
     expect(rule).toMatch(/left:\s*-9999em/);
     expect(rule).toMatch(/position:\s*absolute/);
     expect(rule).not.toMatch(/display:\s*none/);
@@ -95,7 +97,9 @@ describe.skipIf(!hasDist)("emitted bundle contains xterm's stylesheet", () => {
   it("gives .xterm a positioning context so absolutely-placed children land inside it", () => {
     const idx = css!.indexOf(".xterm{");
     expect(idx).toBeGreaterThan(-1);
-    expect(css!.slice(idx, css!.indexOf("}", idx))).toMatch(/position:\s*relative/);
+    const end = css!.indexOf("}", idx);
+    expect(end).toBeGreaterThan(idx);
+    expect(css!.slice(idx, end)).toMatch(/position:\s*relative/);
   });
 });
 

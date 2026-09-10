@@ -120,6 +120,40 @@ export function describeActiveElement(el: Element | null): string {
   return cls ? `${el.tagName}.${cls.split(/\s+/).join(".")}` : el.tagName;
 }
 
+/**
+ * The focused element's tag name alone, as a machine-readable field.
+ *
+ * Split out from `describeActiveElement` on purpose. The panel flags the
+ * deaf-terminal signature — focus sitting on `<body>` instead of xterm's helper
+ * textarea — and it used to do that by string-matching the *formatted* value
+ * against `"BODY"`. This app toggles a theme class on the root, so the formatted
+ * value becomes `BODY.dark` and the equality check silently stopped firing:
+ * the panel's primary signal went dark precisely when a user needed it. Any
+ * future change to the display format (adding an id, reordering classes,
+ * truncating a long class list) would break it again the same way.
+ *
+ * Matching on this field instead means presentation and logic cannot drift.
+ * `""` for "nothing focused" is deliberately NOT a tag, so it can never
+ * collide with a real one.
+ *
+ * Same redaction contract as `describeActiveElement`: tag only, never a value.
+ */
+export function activeElementTag(el: Element | null): string {
+  return el ? el.tagName : "";
+}
+
+/**
+ * Is the focused element the deaf-terminal signature?
+ *
+ * `<body>` holding focus means the webview is not routing keys into xterm's
+ * helper textarea at all — the upstream half of the reported input bug. This
+ * takes the tag field rather than the formatted string so a classed `<body>`
+ * (`BODY.dark`) still trips it.
+ */
+export function isDeafFocusTag(tag: string): boolean {
+  return tag === "BODY";
+}
+
 /** Report PTY listener registration, flagging a partial wire-up. */
 export function summarizeListeners(count: number): string {
   const base = `${count} / ${EXPECTED_PTY_LISTENERS}`;
