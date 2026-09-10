@@ -113,7 +113,12 @@ describe("LocalTerminalTab", () => {
   it("shows an error if starting the session fails", async () => {
     mockStart.mockRejectedValueOnce(new Error("spawn failed"));
     render(<LocalTerminalTab isWindows={false} />);
-    await waitFor(() => expect(screen.getByText(/spawn failed/i)).toBeInTheDocument());
+    // Scoped to the alert: the message now also appears in the on-screen
+    // diagnostics panel (deliberately — the packaged app has no devtools), so a
+    // bare document-wide getByText matches two nodes and throws.
+    await waitFor(() =>
+      expect(screen.getByTestId("local-terminal-error")).toHaveTextContent(/spawn failed/i)
+    );
   });
 
   it("terminates the PTY session if unmounted while start is pending (WARNING #4 regression)", async () => {

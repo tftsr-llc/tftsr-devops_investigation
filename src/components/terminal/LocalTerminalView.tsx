@@ -16,6 +16,8 @@ import {
 } from "@/lib/tauriCommands";
 import { detectIsWindows } from "@/lib/platform";
 import { attachTerminalFocus } from "@/lib/terminalFocus";
+import { TerminalDiagnostics } from "@/components/terminal/TerminalDiagnostics";
+import type { PtySessionStatus } from "@/lib/terminalDiagnostics";
 
 export interface LocalTerminalViewData {
   cwd?: string;
@@ -68,6 +70,21 @@ export function LocalTerminalView({ data, isWindows, className }: LocalTerminalV
   const sessionIdRef = useRef<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  // ── On-screen diagnostics state ────────────────────────────────────────────
+  //
+  // The packaged app has no devtools, so these are the only way to learn what
+  // the terminal is actually doing on the user's machine. `keysReceived` is the
+  // decisive one: it rises iff xterm's `onData` fires, which splits "the
+  // webview never delivers keys to xterm" from "keys arrive but the backend
+  // rejects them". See components/terminal/TerminalDiagnostics.
+  const [session, setSession] = useState<PtySessionStatus>({ kind: "idle" });
+  const [xtermCreated, setXtermCreated] = useState(false);
+  const [openRan, setOpenRan] = useState(false);
+  const [listenerCount, setListenerCount] = useState(0);
+  const [keysReceived, setKeysReceived] = useState(0);
+  const [keysSent, setKeysSent] = useState(0);
+  const [stdinError, setStdinError] = useState<string | null>(null);
+
   // Bumping this remounts the terminal effect, which is exactly what "Retry"
   // needs to do: tear the old xterm down and start a fresh session.
   const [attempt, setAttempt] = useState(0);
@@ -91,6 +108,9 @@ export function LocalTerminalView({ data, isWindows, className }: LocalTerminalV
       cancelledRef: { current: boolean }
     ) => {
       setError(null);
+      setSession({ kind: "starting" });
+      setListenerCount(0);
+      setStdinError(null);
       try {
         term.reset();
         term.write("\r\n\x1b[1;32mStarting local terminal...\x1b[0m\r\n");
@@ -111,17 +131,21 @@ export function LocalTerminalView({ data, isWindows, className }: LocalTerminalV
         }
 
         sessionIdRef.current = sid;
+        setSession({ kind: "started", sessionId: sid });
 
         unlistenOutputRef.current = await listen<number[]>(
           `terminal-output-${sid}`,
           (event) => term.write(new Uint8Array(event.payload))
         );
+        setListenerCount((n) => n + 1);
         unlistenClosedRef.current = await listen(`terminal-closed-${sid}`, () => {
           term.write("\r\n\x1b[1;31m[Session closed]\x1b[0m\r\n");
         });
+        setListenerCount((n) => n + 1);
         unlistenErrorRef.current = await listen<string>(`terminal-error-${sid}`, (event) => {
           term.write(`\r\n\x1b[1;31m[Error: ${event.payload}]\x1b[0m\r\n`);
         });
+        setListenerCount((n) => n + 1);
 
         // The awaits above (listen registrations) are themselves further
         // opportunities for the component to have unmounted in the
@@ -139,9 +163,21 @@ export function LocalTerminalView({ data, isWindows, className }: LocalTerminalV
         onResizeDisposableRef.current?.dispose();
 
         onDataDisposableRef.current = term.onData((input) => {
-          sendPtyStdinCmd(sid, input).catch((err) => {
-            term.write(`\r\n\x1b[31mError sending input: ${err}\x1b[0m\r\n`);
-          });
+          // The counter is the single most diagnostic number in the app: it
+          // rises iff the webview delivered a key event to xterm's helper
+          // textarea. Increment BEFORE the async send so a failing IPC call
+          // cannot hide the fact that the key arrived.
+          setKeysReceived((n) => n + 1);
+          sendPtyStdinCmd(sid, input)
+            .then(() => setKeysSent((n) => n + 1))
+            .catch((err) => {
+              const msg = err instanceof Error ? err.message : String(err);
+              // Writing into the xterm canvas alone was not observable in
+              // practice — the user reported no error text at all — so the
+              // message also lands in the diagnostics panel.
+              setStdinError(msg);
+              term.write(`\r\n\x1b[31mError sending input: ${msg}\x1b[0m\r\n`);
+            });
         });
         onResizeDisposableRef.current = term.onResize((size) => {
           resizePtySessionCmd(sid, size.rows, size.cols).catch((err) => {
@@ -154,6 +190,7 @@ export function LocalTerminalView({ data, isWindows, className }: LocalTerminalV
         // not an Error instance, so String(err) is the common path here.
         const msg = err instanceof Error ? err.message : String(err);
         setError(msg);
+        setSession({ kind: "failed", message: msg });
         term.write(`\r\n\x1b[1;31mFailed to start session: ${msg}\x1b[0m\r\n`);
       }
     },
@@ -167,12 +204,14 @@ export function LocalTerminalView({ data, isWindows, className }: LocalTerminalV
     if (needsPicker) return; // Wait for the user to pick a shell first.
 
     const term = new XTerminal(XTERM_OPTIONS);
+    setXtermCreated(true);
     const fitAddon = new FitAddon();
     const webLinksAddon = new WebLinksAddon();
 
     term.loadAddon(fitAddon);
     term.loadAddon(webLinksAddon);
     term.open(terminalRef.current);
+    setOpenRan(true);
 
     try {
       fitAddon.fit();
@@ -225,6 +264,9 @@ export function LocalTerminalView({ data, isWindows, className }: LocalTerminalV
 
   const handleRetry = useCallback(() => {
     setError(null);
+    setKeysReceived(0);
+    setKeysSent(0);
+    setStdinError(null);
     setAttempt((n) => n + 1);
   }, []);
 
@@ -294,6 +336,20 @@ export function LocalTerminalView({ data, isWindows, className }: LocalTerminalV
         ref={terminalRef}
         data-testid="local-terminal-surface"
         className="flex-1 min-h-0 overflow-hidden bg-slate-950 rounded"
+      />
+      {/* The app has to describe its own state: the packaged build has no
+          devtools, so without this panel a user-reported input failure is
+          undiagnosable and every "fix" is a guess. See
+          components/terminal/TerminalDiagnostics for the full rationale. */}
+      <TerminalDiagnostics
+        session={session}
+        xtermCreated={xtermCreated}
+        openRan={openRan}
+        listenerCount={listenerCount}
+        containerRef={terminalRef}
+        keysReceived={keysReceived}
+        keysSent={keysSent}
+        stdinError={stdinError}
       />
     </div>
   );
