@@ -18,7 +18,7 @@
  * the reported bug: "the terminal launches now, but I am unable to type
  * anything ... same behaviour when using the shell in kubernetes".
  *
- * Verified empirically against real xterm 5.3 in a real browser (CDP-dispatched
+ * Verified empirically against real @xterm/xterm v6 in a real browser (CDP-dispatched
  * key events, not synthetic jsdom events):
  *   - `term.open(el)` + `term.onData(cb)` and no focus call →
  *     `document.activeElement === BODY`, and typing "ls" produced **zero**
