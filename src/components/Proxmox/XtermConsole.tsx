@@ -1,7 +1,10 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
-import '@xterm/xterm/css/xterm.css';
+// xterm's stylesheet is imported ONCE globally in `src/main.tsx` — that is the
+// single canonical import for the whole app. Keeping a component-local copy
+// here as well invites drift (if the global one moves, this file silently
+// becomes the only thing keeping five other terminals styled).
 import type { NodeShellSession } from '@/lib/proxmoxClient';
 import {
   buildLoginLine,

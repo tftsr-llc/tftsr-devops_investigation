@@ -167,6 +167,11 @@ export function Terminal({ clusterId, namespace, podName, containerName }: Termi
     delete terminalRefs.current[sessionId];
     delete fitAddonRefs.current[sessionId];
     delete inputBuffers.current[sessionId];
+    // `sessionShellsRef` mirrors the `sessionShells` state so the onData
+    // closure can read the current shell without being rebuilt. `removeSession`
+    // drops the state entry, so the mirror must be pruned here too or the ref
+    // map grows for the component's lifetime and the two maps drift.
+    delete sessionShellsRef.current[sessionId];
   }, []);
 
   // ── mount an xterm instance into a DOM element ──────────────────────────────
