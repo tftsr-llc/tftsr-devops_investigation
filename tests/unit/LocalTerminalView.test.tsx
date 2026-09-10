@@ -44,7 +44,7 @@ vi.mock("@/lib/tauriCommands", () => ({
 const focusSpy = vi.fn();
 const onDataHandlers: Array<(data: string) => void> = [];
 
-vi.mock("xterm", () => {
+vi.mock("@xterm/xterm", () => {
   class FakeTerminal {
     onData = vi.fn((cb: (data: string) => void) => {
       onDataHandlers.push(cb);
@@ -60,14 +60,14 @@ vi.mock("xterm", () => {
   }
   return { Terminal: FakeTerminal };
 });
-vi.mock("xterm-addon-fit", () => {
+vi.mock("@xterm/addon-fit", () => {
   class FakeFitAddon {
     fit = vi.fn();
     dispose = vi.fn();
   }
   return { FitAddon: FakeFitAddon };
 });
-vi.mock("xterm-addon-web-links", () => {
+vi.mock("@xterm/addon-web-links", () => {
   class FakeWebLinksAddon {
     dispose = vi.fn();
   }

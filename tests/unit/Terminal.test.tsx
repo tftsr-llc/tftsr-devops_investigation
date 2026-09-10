@@ -25,21 +25,21 @@ const mockTerminalInstance = {
 };
 
 // Must use function (not arrow) so `new` works
-vi.mock("xterm", () => ({
+vi.mock("@xterm/xterm", () => ({
   Terminal: vi.fn(function () {
     return mockTerminalInstance;
   }),
 }));
 
 const mockFitAddon = { fit: vi.fn(), dispose: vi.fn() };
-vi.mock("xterm-addon-fit", () => ({
+vi.mock("@xterm/addon-fit", () => ({
   FitAddon: vi.fn(function () {
     return mockFitAddon;
   }),
 }));
 
 const mockWebLinksAddon = { dispose: vi.fn() };
-vi.mock("xterm-addon-web-links", () => ({
+vi.mock("@xterm/addon-web-links", () => ({
   WebLinksAddon: vi.fn(function () {
     return mockWebLinksAddon;
   }),

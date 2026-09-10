@@ -19,39 +19,11 @@ import { render, screen, waitFor, fireEvent } from "@testing-library/react";
 
 const focusSpy = vi.fn();
 
-vi.mock("xterm", () => {
-  class FakeTerminal {
-    onData = vi.fn(() => ({ dispose: vi.fn() }));
-    onResize = vi.fn(() => ({ dispose: vi.fn() }));
-    onSelectionChange = vi.fn(() => ({ dispose: vi.fn() }));
-    attachCustomKeyEventHandler = vi.fn();
-    getSelection = vi.fn(() => "");
-    open = vi.fn();
-    write = vi.fn();
-    reset = vi.fn();
-    dispose = vi.fn();
-    loadAddon = vi.fn();
-    focus = focusSpy;
-    options: Record<string, unknown> = {};
-  }
-  return { Terminal: FakeTerminal };
-});
-vi.mock("xterm-addon-fit", () => {
-  class FakeFitAddon {
-    fit = vi.fn();
-    dispose = vi.fn();
-  }
-  return { FitAddon: FakeFitAddon };
-});
-vi.mock("xterm-addon-web-links", () => {
-  class FakeWebLinksAddon {
-    dispose = vi.fn();
-  }
-  return { WebLinksAddon: FakeWebLinksAddon };
-});
-
-// XtermConsole imports the newer scoped packages (`@xterm/xterm`), a genuinely
-// separate module instance from the legacy `xterm` one — both need mocking.
+// Every terminal component now imports the maintained scoped packages, so ONE
+// set of mocks intercepts all of them. Before the v5->v6 migration this file
+// needed two parallel mock blocks (legacy `xterm` for five components, scoped
+// `@xterm/xterm` for XtermConsole) because a mock is keyed on the exact module
+// specifier — a mismatch means the mock silently does not apply.
 vi.mock("@xterm/xterm", () => {
   class FakeTerminal {
     onData = vi.fn(() => ({ dispose: vi.fn() }));
@@ -75,6 +47,12 @@ vi.mock("@xterm/addon-fit", () => {
     dispose = vi.fn();
   }
   return { FitAddon: FakeFitAddon };
+});
+vi.mock("@xterm/addon-web-links", () => {
+  class FakeWebLinksAddon {
+    dispose = vi.fn();
+  }
+  return { WebLinksAddon: FakeWebLinksAddon };
 });
 vi.mock("@xterm/xterm/css/xterm.css", () => ({}));
 

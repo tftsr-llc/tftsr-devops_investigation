@@ -26,7 +26,7 @@ vi.mock("@/lib/tauriCommands", () => ({
 // jsdom lacks a real xterm renderer; stub the addons/xterm interactions that
 // would otherwise throw when `.fit()`/`.open()` run against a detached node,
 // mirroring how ShellTab's own tests (if any) would need to guard this.
-vi.mock("xterm", () => {
+vi.mock("@xterm/xterm", () => {
   class FakeTerminal {
     onData = vi.fn();
     onResize = vi.fn();
@@ -38,14 +38,14 @@ vi.mock("xterm", () => {
   }
   return { Terminal: FakeTerminal };
 });
-vi.mock("xterm-addon-fit", () => {
+vi.mock("@xterm/addon-fit", () => {
   class FakeFitAddon {
     fit = vi.fn();
     dispose = vi.fn();
   }
   return { FitAddon: FakeFitAddon };
 });
-vi.mock("xterm-addon-web-links", () => {
+vi.mock("@xterm/addon-web-links", () => {
   class FakeWebLinksAddon {
     dispose = vi.fn();
   }

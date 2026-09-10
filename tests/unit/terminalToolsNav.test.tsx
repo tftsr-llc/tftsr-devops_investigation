@@ -44,7 +44,7 @@ vi.mock("@monaco-editor/react", () => ({
   default: () => null,
   loader: { config: vi.fn() },
 }));
-vi.mock("xterm", () => ({
+vi.mock("@xterm/xterm", () => ({
   Terminal: class {
     onData = vi.fn();
     onResize = vi.fn();
@@ -55,13 +55,13 @@ vi.mock("xterm", () => ({
     loadAddon = vi.fn();
   },
 }));
-vi.mock("xterm-addon-fit", () => ({
+vi.mock("@xterm/addon-fit", () => ({
   FitAddon: class {
     fit = vi.fn();
     dispose = vi.fn();
   },
 }));
-vi.mock("xterm-addon-web-links", () => ({
+vi.mock("@xterm/addon-web-links", () => ({
   WebLinksAddon: class {
     dispose = vi.fn();
   },

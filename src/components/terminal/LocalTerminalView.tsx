@@ -2,9 +2,9 @@
 // MIT License - see LICENSE file for details
 
 import React, { useEffect, useRef, useState, useCallback } from "react";
-import { Terminal as XTerminal, type ITerminalOptions, type IDisposable } from "xterm";
-import { FitAddon } from "xterm-addon-fit";
-import { WebLinksAddon } from "xterm-addon-web-links";
+import { Terminal as XTerminal, type ITerminalOptions, type IDisposable } from "@xterm/xterm";
+import { FitAddon } from "@xterm/addon-fit";
+import { WebLinksAddon } from "@xterm/addon-web-links";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { AlertTriangle, RotateCw } from "lucide-react";
 import {
