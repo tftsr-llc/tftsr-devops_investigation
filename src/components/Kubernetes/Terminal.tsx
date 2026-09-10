@@ -1,9 +1,10 @@
 import React from "react";
-import { Terminal as XTerminal, type ITerminalOptions } from "xterm";
-import { FitAddon } from "xterm-addon-fit";
-import { WebLinksAddon } from "xterm-addon-web-links";
+import { Terminal as XTerminal, type ITerminalOptions } from "@xterm/xterm";
+import { FitAddon } from "@xterm/addon-fit";
+import { WebLinksAddon } from "@xterm/addon-web-links";
 import { Terminal as TerminalIcon, X, Plus, Settings } from "lucide-react";
 import { execPodCmd } from "@/lib/tauriCommands";
+import { attachTerminalFocus, focusTerminal } from "@/lib/terminalFocus";
 import {
   Dialog,
   DialogContent,
@@ -92,6 +93,9 @@ export function Terminal({ clusterId, namespace, podName, containerName }: Termi
   const terminalRefs = React.useRef<Record<string, XTerminal>>({});
   const fitAddonRefs = React.useRef<Record<string, FitAddon>>({});
   const inputBuffers = React.useRef<Record<string, string>>({});
+  // Disposers returned by attachTerminalFocus, one per session, so an unmounted
+  // or closed session can never steal focus back from a live one.
+  const focusDetachRefs = React.useRef<Record<string, () => void>>({});
   // Keep a ref mirror of sessionShells so closures inside mountTerminal always
   // read the latest shell without needing to re-register onData on every change.
   const sessionShellsRef = React.useRef<Record<string, string>>({});
@@ -134,19 +138,40 @@ export function Terminal({ clusterId, namespace, podName, containerName }: Termi
     // component lifetime; snapshot at cleanup time is intentional.
     const terms = terminalRefs.current;
     const fitAddons = fitAddonRefs.current;
+    const focusDetachers = focusDetachRefs.current;
     return () => {
+      Object.values(focusDetachers).forEach((detach) => detach());
       Object.entries(terms).forEach(([, term]) => term.dispose());
       Object.entries(fitAddons).forEach(([, fa]) => fa.dispose());
     };
   }, []);
 
+  // ── refocus the terminal that just became the active session ───────────────
+  //
+  // Inactive panes are `hidden`, and a hidden element cannot hold focus — so
+  // switching tabs leaves NO terminal focused and the new tab looks dead to the
+  // keyboard. Refocus is keyed on activeSessionId alone, so it fires when the
+  // user switches sessions and NOT on unrelated re-renders (settings changes,
+  // shell-selector changes) which must not yank focus around.
+  React.useEffect(() => {
+    if (!activeSessionId) return;
+    focusTerminal(terminalRefs.current[activeSessionId]);
+  }, [activeSessionId]);
+
   // ── dispose a single session's resources ────────────────────────────────────
   const disposeSession = React.useCallback((sessionId: string) => {
+    focusDetachRefs.current[sessionId]?.();
+    delete focusDetachRefs.current[sessionId];
     terminalRefs.current[sessionId]?.dispose();
     fitAddonRefs.current[sessionId]?.dispose();
     delete terminalRefs.current[sessionId];
     delete fitAddonRefs.current[sessionId];
     delete inputBuffers.current[sessionId];
+    // `sessionShellsRef` mirrors the `sessionShells` state so the onData
+    // closure can read the current shell without being rebuilt. `removeSession`
+    // drops the state entry, so the mirror must be pruned here too or the ref
+    // map grows for the component's lifetime and the two maps drift.
+    delete sessionShellsRef.current[sessionId];
   }, []);
 
   // ── mount an xterm instance into a DOM element ──────────────────────────────
@@ -180,6 +205,12 @@ export function Terminal({ clusterId, namespace, podName, containerName }: Termi
       terminalRefs.current[sessionId] = term;
       fitAddonRefs.current[sessionId] = fitAddon;
       inputBuffers.current[sessionId] = "";
+
+      // xterm reads keystrokes through its helper textarea, which only receives
+      // them while focused; `open()` does not focus it. A freshly mounted
+      // session must be typable immediately, and a click in the pane must
+      // return focus to it.
+      focusDetachRefs.current[sessionId] = attachTerminalFocus(term, element);
 
       term.write(`\r\n\x1b[1;32m$ Connected to ${session.podName}/${session.containerName}\x1b[0m\r\n$ `);
 
@@ -374,6 +405,7 @@ export function Terminal({ clusterId, namespace, podName, containerName }: Termi
           >
             <div
               ref={setContainerRef(session)}
+              data-testid={activeSessionId === session.id ? "k8s-terminal-pane" : undefined}
               className="w-full h-full bg-slate-950"
             />
           </div>

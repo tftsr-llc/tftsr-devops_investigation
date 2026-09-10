@@ -16,7 +16,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, fireEvent } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 type TerminalEventHandler = (event: { payload: unknown }) => void;
@@ -38,26 +38,36 @@ vi.mock("@/lib/tauriCommands", () => ({
   terminatePtySessionCmd: vi.fn().mockResolvedValue(undefined),
 }));
 
-vi.mock("xterm", () => {
+// The xterm mock records `focus` calls on a module-level spy rather than a
+// per-instance one, so a test can PROVE focus was requested instead of the mock
+// silently absorbing the call.
+const focusSpy = vi.fn();
+const onDataHandlers: Array<(data: string) => void> = [];
+
+vi.mock("@xterm/xterm", () => {
   class FakeTerminal {
-    onData = vi.fn();
-    onResize = vi.fn();
+    onData = vi.fn((cb: (data: string) => void) => {
+      onDataHandlers.push(cb);
+      return { dispose: vi.fn() };
+    });
+    onResize = vi.fn(() => ({ dispose: vi.fn() }));
     open = vi.fn();
     write = vi.fn();
     reset = vi.fn();
     dispose = vi.fn();
     loadAddon = vi.fn();
+    focus = focusSpy;
   }
   return { Terminal: FakeTerminal };
 });
-vi.mock("xterm-addon-fit", () => {
+vi.mock("@xterm/addon-fit", () => {
   class FakeFitAddon {
     fit = vi.fn();
     dispose = vi.fn();
   }
   return { FitAddon: FakeFitAddon };
 });
-vi.mock("xterm-addon-web-links", () => {
+vi.mock("@xterm/addon-web-links", () => {
   class FakeWebLinksAddon {
     dispose = vi.fn();
   }
@@ -66,15 +76,17 @@ vi.mock("xterm-addon-web-links", () => {
 
 import { LocalTerminalView } from "@/components/terminal/LocalTerminalView";
 import { LocalTerminalTab } from "@/components/dock/LocalTerminalTab";
-import { startLocalTerminalSessionCmd } from "@/lib/tauriCommands";
+import { startLocalTerminalSessionCmd, sendPtyStdinCmd } from "@/lib/tauriCommands";
 
 const mockStart = startLocalTerminalSessionCmd as unknown as ReturnType<
   typeof vi.fn
 >;
+const mockStdin = sendPtyStdinCmd as unknown as ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
   vi.clearAllMocks();
   listenHandlers = {};
+  onDataHandlers.length = 0;
   mockStart.mockResolvedValue("session-1");
 });
 
@@ -198,5 +210,45 @@ describe("LocalTerminalTab still works and delegates to the shared view", () => 
     render(<LocalTerminalTab isWindows={false} />);
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent(/boom/);
+  });
+});
+
+// ─── Bug #3 guard: the terminal must accept KEYBOARD INPUT ───────────────────
+//
+// The user could see output but could not type. xterm delivers keystrokes only
+// through its internal helper textarea, which needs DOM focus; nothing in the
+// app ever called `term.focus()`. Real-browser evidence: with no focus() call,
+// `document.activeElement` stayed `BODY` and CDP-dispatched keys produced zero
+// `onData` events; after `term.focus()` the same keys arrived immediately.
+
+describe("LocalTerminalView — keyboard focus (bug #3 guard)", () => {
+  it("focuses the xterm instance on mount so it is typable without a click", async () => {
+    render(<LocalTerminalView isWindows={false} />);
+    await waitFor(() => expect(focusSpy).toHaveBeenCalled());
+  });
+
+  it("refocuses the terminal when the user clicks the terminal body", async () => {
+    render(<LocalTerminalView isWindows={false} />);
+    await waitFor(() => expect(focusSpy).toHaveBeenCalled());
+    focusSpy.mockClear();
+
+    fireEvent.mouseDown(screen.getByTestId("local-terminal-surface"));
+
+    expect(focusSpy).toHaveBeenCalled();
+  });
+
+  it("routes typed data to sendPtyStdinCmd (the end-to-end input path)", async () => {
+    render(<LocalTerminalView isWindows={false} />);
+    await waitFor(() => expect(onDataHandlers.length).toBeGreaterThan(0));
+
+    onDataHandlers[onDataHandlers.length - 1]!("ls\r");
+
+    expect(mockStdin).toHaveBeenCalledWith("session-1", "ls\r");
+  });
+
+  it("waits for the Windows shell choice before focusing — no focus on the picker", () => {
+    render(<LocalTerminalView isWindows={true} />);
+    expect(screen.getByTestId("local-terminal-shell-picker")).toBeInTheDocument();
+    expect(focusSpy).not.toHaveBeenCalled();
   });
 });

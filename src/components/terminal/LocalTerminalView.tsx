@@ -2,9 +2,9 @@
 // MIT License - see LICENSE file for details
 
 import React, { useEffect, useRef, useState, useCallback } from "react";
-import { Terminal as XTerminal, type ITerminalOptions, type IDisposable } from "xterm";
-import { FitAddon } from "xterm-addon-fit";
-import { WebLinksAddon } from "xterm-addon-web-links";
+import { Terminal as XTerminal, type ITerminalOptions, type IDisposable } from "@xterm/xterm";
+import { FitAddon } from "@xterm/addon-fit";
+import { WebLinksAddon } from "@xterm/addon-web-links";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { AlertTriangle, RotateCw } from "lucide-react";
 import {
@@ -15,6 +15,7 @@ import {
   type WindowsShellChoice,
 } from "@/lib/tauriCommands";
 import { detectIsWindows } from "@/lib/platform";
+import { attachTerminalFocus } from "@/lib/terminalFocus";
 
 export interface LocalTerminalViewData {
   cwd?: string;
@@ -182,11 +183,18 @@ export function LocalTerminalView({ data, isWindows, className }: LocalTerminalV
     xtermRef.current = term;
     fitAddonRef.current = fitAddon;
 
+    // xterm only receives keystrokes while its internal helper textarea holds
+    // DOM focus, and `open()` does not focus it. Without this the terminal
+    // renders output and silently drops every keypress — the reported
+    // "I can't type anything" bug. Also wires click-to-focus.
+    const detachFocus = attachTerminalFocus(term, terminalRef.current);
+
     const cancelledRef = { current: false };
     startSession(term, windowsDetected ? shellChoice ?? undefined : undefined, cancelledRef);
 
     return () => {
       cancelledRef.current = true;
+      detachFocus();
       unlistenOutputRef.current?.();
       unlistenClosedRef.current?.();
       unlistenErrorRef.current?.();
@@ -282,7 +290,11 @@ export function LocalTerminalView({ data, isWindows, className }: LocalTerminalV
           </button>
         </div>
       )}
-      <div ref={terminalRef} className="flex-1 min-h-0 overflow-hidden bg-slate-950 rounded" />
+      <div
+        ref={terminalRef}
+        data-testid="local-terminal-surface"
+        className="flex-1 min-h-0 overflow-hidden bg-slate-950 rounded"
+      />
     </div>
   );
 }

@@ -44,24 +44,34 @@ vi.mock("@monaco-editor/react", () => ({
   default: () => null,
   loader: { config: vi.fn() },
 }));
-vi.mock("xterm", () => ({
+// The xterm stub mirrors the richer one in `terminalKeyboardFocus.test.tsx`:
+// `focus` must exist (otherwise `focusTerminal()` short-circuits on its
+// `typeof term.focus !== "function"` guard, making this file silently dependent
+// on that helper staying defensive), `options` must exist because the terminal
+// components assign into it, and `onData`/`onResize` must return disposables
+// because the components call `.dispose()` on them in effect cleanup. Without
+// these, tightening `focusTerminal` would break this file for reasons that have
+// nothing to do with the nav/layout concern it actually guards.
+vi.mock("@xterm/xterm", () => ({
   Terminal: class {
-    onData = vi.fn();
-    onResize = vi.fn();
+    onData = vi.fn(() => ({ dispose: vi.fn() }));
+    onResize = vi.fn(() => ({ dispose: vi.fn() }));
     open = vi.fn();
     write = vi.fn();
     reset = vi.fn();
     dispose = vi.fn();
     loadAddon = vi.fn();
+    focus = vi.fn();
+    options: Record<string, unknown> = {};
   },
 }));
-vi.mock("xterm-addon-fit", () => ({
+vi.mock("@xterm/addon-fit", () => ({
   FitAddon: class {
     fit = vi.fn();
     dispose = vi.fn();
   },
 }));
-vi.mock("xterm-addon-web-links", () => ({
+vi.mock("@xterm/addon-web-links", () => ({
   WebLinksAddon: class {
     dispose = vi.fn();
   },
