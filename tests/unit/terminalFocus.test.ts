@@ -66,9 +66,25 @@ describe("attachTerminalFocus — autofocus on mount", () => {
     expect(term.focus).toHaveBeenCalledTimes(1);
   });
 
-  it("still registers click-to-focus when the container is null", () => {
+  it("still autofocuses on mount when the container is null", () => {
     const term = makeTerm();
     expect(() => attachTerminalFocus(term, null)).not.toThrow();
+    expect(term.focus).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns a callable no-op disposer when the container is null", () => {
+    // The null-container branch returns early *before* any listener is
+    // registered, so it must still hand back a function: every caller stores
+    // this in an effect cleanup and invokes it unconditionally on unmount. If
+    // it ever returned undefined, every terminal whose ref had not attached yet
+    // would throw "detachFocus is not a function" during teardown.
+    const term = makeTerm();
+    const dispose = attachTerminalFocus(term, null);
+
+    expect(typeof dispose).toBe("function");
+    expect(() => dispose()).not.toThrow();
+    // Disposing must not itself take focus, and must be idempotent.
+    expect(() => dispose()).not.toThrow();
     expect(term.focus).toHaveBeenCalledTimes(1);
   });
 });
