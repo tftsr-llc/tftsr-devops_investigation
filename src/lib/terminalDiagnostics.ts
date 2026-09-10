@@ -148,10 +148,12 @@ export function activeElementTag(el: Element | null): string {
  * `<body>` holding focus means the webview is not routing keys into xterm's
  * helper textarea at all — the upstream half of the reported input bug. This
  * takes the tag field rather than the formatted string so a classed `<body>`
- * (`BODY.dark`) still trips it.
+ * (`BODY.dark`) still trips it. Nothing focused at all (`document.activeElement
+ * === null`, tag `""`) is at least as strong a signal — there is no element to
+ * deliver a keystroke to — so it is flagged too, not just the `BODY` case.
  */
 export function isDeafFocusTag(tag: string): boolean {
-  return tag === "BODY";
+  return tag === "BODY" || tag === "";
 }
 
 /** Report PTY listener registration, flagging a partial wire-up. */

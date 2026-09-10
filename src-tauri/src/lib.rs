@@ -719,7 +719,7 @@ mod tests {
 /// Guard: the packaged app must ship the WebView inspector.
 ///
 /// Moved here from `tests/devtools_feature.rs` (a separate integration-test
-/// binary) per PR #247 review: `cargo test` already links seven separate test
+/// binary) per PR #247 review: `cargo test` already links six separate test
 /// binaries in this crate — the `[profile.test]` comment above documents that
 /// count as consistent with the DinD OOM kills seen in CI's 2GiB-limited test
 /// job — and this test needs nothing from the crate but `std::fs` plus

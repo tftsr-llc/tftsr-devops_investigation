@@ -150,12 +150,15 @@ export function TerminalDiagnostics({
     };
   }, [containerRef]);
 
+  /** A measured box row is bad whether the element collapsed OR was never found at all. */
+  const boxIsBad = (box: string) => box.includes("NOT RENDERING") || box === "element missing";
+
   const rows: Array<[string, string, boolean]> = [
     ["PTY session", describePtySession(session), session.kind === "failed"],
     ["xterm created", xtermCreated ? "yes" : "NO", !xtermCreated],
     ["open() ran", openRan ? "yes" : "NO", !openRan],
-    ["Container", m.container, m.container.includes("NOT RENDERING")],
-    ["xterm screen", m.screen, m.screen.includes("NOT RENDERING")],
+    ["Container", m.container, boxIsBad(m.container)],
+    ["xterm screen", m.screen, boxIsBad(m.screen)],
     ["Helper textarea", m.helper, m.helper === "MISSING"],
     ["PTY listeners", summarizeListeners(listenerCount), listenerCount !== 3],
     ["Keyboard focus", m.focus, isDeafFocusTag(m.focusTag)],

@@ -169,7 +169,15 @@ export function LocalTerminalView({ data, isWindows, className }: LocalTerminalV
           // cannot hide the fact that the key arrived.
           setKeysReceived((n) => n + 1);
           sendPtyStdinCmd(sid, input)
-            .then(() => setKeysSent((n) => n + 1))
+            .then(() => {
+              setKeysSent((n) => n + 1);
+              // Clear a stale rejection once sends succeed again. Otherwise
+              // a single transient failure stays printed for the life of the
+              // session next to a healthy, rising `Keys sent` — the panel
+              // exists to be screenshotted, so a stale error next to a
+              // healthy counter invites exactly the wrong diagnosis.
+              setStdinError(null);
+            })
             .catch((err) => {
               const msg = err instanceof Error ? err.message : String(err);
               // Writing into the xterm canvas alone was not observable in
@@ -298,6 +306,13 @@ export function LocalTerminalView({ data, isWindows, className }: LocalTerminalV
     setKeysReceived(0);
     setKeysSent(0);
     setStdinError(null);
+    // Latched by the FIRST successful init and never reset until now: a
+    // retried init that fails before/at term.open() would otherwise leave
+    // the panel reporting "xterm created: yes / open() ran: yes" from the
+    // previous attempt — a false-healthy reading of exactly the kind this
+    // PR exists to eliminate.
+    setXtermCreated(false);
+    setOpenRan(false);
     setAttempt((n) => n + 1);
   }, []);
 

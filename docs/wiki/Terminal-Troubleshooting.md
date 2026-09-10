@@ -69,8 +69,8 @@ It is a deliberate, temporary, revertible decision for the beta debugging cycle
 — it ships an inspector to end users. It grants no capability the app's own UI
 does not already give that same user: every IPC command is re-authorised in Rust,
 entitlement checks are backend-side, and the SQLCipher/credential keys never
-leave the Rust process. To revert, drop the `features` list and delete
-`src-tauri/tests/devtools_feature.rs` in the same commit.
+leave the Rust process. To revert, drop the `features` list and delete the
+`devtools_feature_tests` module in `src-tauri/src/lib.rs` in the same commit.
 
 ### What the automated tests can and cannot catch
 
