@@ -140,6 +140,12 @@ export function LocalTerminalView({ data, isWindows, className }: LocalTerminalV
         setListenerCount((n) => n + 1);
         unlistenClosedRef.current = await listen(`terminal-closed-${sid}`, () => {
           term.write("\r\n\x1b[1;31m[Session closed]\x1b[0m\r\n");
+          // Without this, `session` stays { kind: "started" } forever after
+          // the PTY actually exits — a screenshot taken after the shell died
+          // would show a healthy "started" session next to a `Keys received`
+          // counter that will never rise again, the exact false-healthy
+          // reading class this panel exists to eliminate.
+          setSession({ kind: "closed" });
         });
         setListenerCount((n) => n + 1);
         unlistenErrorRef.current = await listen<string>(`terminal-error-${sid}`, (event) => {
@@ -210,6 +216,17 @@ export function LocalTerminalView({ data, isWindows, className }: LocalTerminalV
   useEffect(() => {
     if (!terminalRef.current) return;
     if (needsPicker) return; // Wait for the user to pick a shell first.
+
+    // Zero the per-session counters here, not just in handleRetry: this
+    // effect also re-runs when the Windows shell picker resolves
+    // (needsPicker flips false->true->false), which is a second entry path
+    // into a fresh xterm instance that handleRetry never sees. Without this,
+    // keysReceived/keysSent/stdinError from a PRIOR instance would carry
+    // over into a brand new one while listenerCount correctly resets to 0 —
+    // the panel would then mix counters from two different sessions.
+    setKeysReceived(0);
+    setKeysSent(0);
+    setStdinError(null);
 
     const term = new XTerminal(XTERM_OPTIONS);
     setXtermCreated(true);

@@ -54,6 +54,7 @@ export type PtySessionStatus =
   | { kind: "idle" }
   | { kind: "starting" }
   | { kind: "started"; sessionId: string }
+  | { kind: "closed" }
   | { kind: "failed"; message: string };
 
 /**
@@ -86,6 +87,8 @@ export function describePtySession(status: PtySessionStatus): string {
       return "starting…";
     case "started":
       return `started (id ${redactSessionId(status.sessionId)})`;
+    case "closed":
+      return "CLOSED — the shell process exited";
     case "failed":
       return `FAILED — ${status.message}`;
   }

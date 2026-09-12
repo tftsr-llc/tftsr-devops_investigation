@@ -10,6 +10,7 @@ import {
   activeElementTag,
   isDeafFocusTag,
   summarizeListeners,
+  EXPECTED_PTY_LISTENERS,
   type PtySessionStatus,
 } from "@/lib/terminalDiagnostics";
 
@@ -154,13 +155,13 @@ export function TerminalDiagnostics({
   const boxIsBad = (box: string) => box.includes("NOT RENDERING") || box === "element missing";
 
   const rows: Array<[string, string, boolean]> = [
-    ["PTY session", describePtySession(session), session.kind === "failed"],
+    ["PTY session", describePtySession(session), session.kind === "failed" || session.kind === "closed"],
     ["xterm created", xtermCreated ? "yes" : "NO", !xtermCreated],
     ["open() ran", openRan ? "yes" : "NO", !openRan],
     ["Container", m.container, boxIsBad(m.container)],
     ["xterm screen", m.screen, boxIsBad(m.screen)],
     ["Helper textarea", m.helper, m.helper === "MISSING"],
-    ["PTY listeners", summarizeListeners(listenerCount), listenerCount !== 3],
+    ["PTY listeners", summarizeListeners(listenerCount), listenerCount !== EXPECTED_PTY_LISTENERS],
     ["Keyboard focus", m.focus, isDeafFocusTag(m.focusTag)],
     ["Keys received", String(keysReceived), false],
     ["Keys sent to shell", String(keysSent), false],

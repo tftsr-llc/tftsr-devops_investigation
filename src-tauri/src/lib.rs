@@ -720,15 +720,15 @@ mod tests {
 ///
 /// Moved here from `tests/devtools_feature.rs` (a separate integration-test
 /// binary) per PR #247 review: `cargo test` already links six separate test
-/// binaries in this crate — the `[profile.test]` comment above documents that
-/// count as consistent with the DinD OOM kills seen in CI's 2GiB-limited test
-/// job — and this test needs nothing from the crate but `std::fs` plus
-/// `CARGO_MANIFEST_DIR`, so it costs nothing to run as a unit test instead of
-/// an eighth linked binary.
+/// binaries in this crate — the `[profile.test]` comment in Cargo.toml
+/// documents that count as consistent with the DinD OOM kills seen in CI's
+/// 2GiB-limited test job — and this test needs nothing from the crate but
+/// `std::fs` plus `CARGO_MANIFEST_DIR`, so it costs nothing to run as a unit
+/// test instead of an eighth linked binary.
 ///
 /// This is a deliberate, TEMPORARY beta-debugging guard, not a permanent
-/// posture — see the `devtools` note on the `tauri` dependency below. Delete
-/// this module in the same commit that drops the feature.
+/// posture — see the `devtools` note on the `tauri` dependency in Cargo.toml.
+/// Delete this module in the same commit that drops the feature.
 #[cfg(test)]
 mod devtools_feature_tests {
     use std::fs;

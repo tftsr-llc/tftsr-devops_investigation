@@ -137,10 +137,11 @@ describe("terminal diagnostics — Retry resets the latched init flags", () => {
         )
       )
     );
-    const handleRetryBody = source.slice(
-      source.indexOf("const handleRetry"),
-      source.indexOf("}, []);", source.indexOf("const handleRetry"))
-    );
+    const start = source.indexOf("const handleRetry");
+    expect(start).toBeGreaterThan(-1);
+    const end = source.indexOf("}, []);", start);
+    expect(end).toBeGreaterThan(start);
+    const handleRetryBody = source.slice(start, end);
     expect(handleRetryBody).toMatch(/setXtermCreated\(false\)/);
     expect(handleRetryBody).toMatch(/setOpenRan\(false\)/);
   });
@@ -230,5 +231,60 @@ describe("terminal diagnostics — nothing focused is treated as deaf, same as B
     // Non-vacuity: a healthy tag must NOT be flagged, or this guard would
     // pass by flagging everything.
     expect(isDeafFocusTag("TEXTAREA")).toBe(false);
+  });
+});
+
+describe("terminal diagnostics — a closed PTY session is reported, not left reading 'started' forever", () => {
+  it("flips 'PTY session' to CLOSED (and flags it red) when terminal-closed fires", async () => {
+    mockStart.mockResolvedValue("session-1");
+    render(<LocalTerminalView isWindows={false} />);
+    await expand();
+    await waitFor(() => expect(row(/pty session:/i)?.textContent).toMatch(/started/i));
+
+    const closedHandler = listenHandlers["terminal-closed-session-1"];
+    expect(closedHandler).toBeTruthy();
+    await act(async () => {
+      closedHandler!({ payload: undefined });
+    });
+
+    // Without the fix, this row would still read "started (id session-…)"
+    // forever after the shell process actually exited — a screenshot taken
+    // at that point would show a healthy session next to a Keys received
+    // counter that can never rise again.
+    await waitFor(() => expect(row(/pty session:/i)?.textContent).toMatch(/CLOSED/));
+    expect(row(/pty session:/i)?.getAttribute("class") ?? "").toMatch(/text-red-300/);
+  });
+});
+
+describe("terminal diagnostics — key counters do not carry over between distinct xterm instances", () => {
+  it("resets keysReceived/keysSent/stdinError at the top of the init effect, not only inside handleRetry", async () => {
+    // The init effect (deps: [needsPicker, attempt]) is the ONE place a new
+    // xterm instance gets created, and it has two independent entry paths:
+    // handleRetry bumping `attempt`, and the Windows shell picker resolving
+    // (`needsPicker` flipping). Before this fix, the counter reset lived
+    // only in handleRetry, so the picker path could carry keysReceived/
+    // keysSent/stdinError over from whatever xterm instance existed before
+    // — while listenerCount correctly reset to 0 in startSession, mixing
+    // counters from two different sessions. Pinning this at the source
+    // level (rather than driving the picker through this file's mocked
+    // harness, which does not model Tauri's `@tauri-apps/plugin-os`
+    // platform detection) is deliberate: the guard must hold regardless of
+    // WHICH entry path re-runs the effect, including ones added later.
+    const source = await import("fs/promises").then((fs) =>
+      import("path").then((path) =>
+        fs.readFile(
+          path.resolve(__dirname, "../../src/components/terminal/LocalTerminalView.tsx"),
+          "utf-8"
+        )
+      )
+    );
+    const effectStart = source.indexOf("if (needsPicker) return");
+    expect(effectStart).toBeGreaterThan(-1);
+    const termConstructIdx = source.indexOf("new XTerminal", effectStart);
+    expect(termConstructIdx).toBeGreaterThan(effectStart);
+    const beforeConstruct = source.slice(effectStart, termConstructIdx);
+    expect(beforeConstruct).toMatch(/setKeysReceived\(0\)/);
+    expect(beforeConstruct).toMatch(/setKeysSent\(0\)/);
+    expect(beforeConstruct).toMatch(/setStdinError\(null\)/);
   });
 });
