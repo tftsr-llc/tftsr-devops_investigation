@@ -715,3 +715,82 @@ mod tests {
         assert_eq!(default_log_directive(true), "debug");
     }
 }
+
+/// Guard: the packaged app must ship the WebView inspector.
+///
+/// Moved here from `tests/devtools_feature.rs` (a separate integration-test
+/// binary) per PR #247 review: `cargo test` already links six separate test
+/// binaries in this crate — the `[profile.test]` comment in Cargo.toml
+/// documents that count as consistent with the DinD OOM kills seen in CI's
+/// 2GiB-limited test job — and this test needs nothing from the crate but
+/// `std::fs` plus `CARGO_MANIFEST_DIR`, so it costs nothing to run as a unit
+/// test instead of an eighth linked binary.
+///
+/// This is a deliberate, TEMPORARY beta-debugging guard, not a permanent
+/// posture — see the `devtools` note on the `tauri` dependency in Cargo.toml.
+/// Delete this module in the same commit that drops the feature.
+#[cfg(test)]
+mod devtools_feature_tests {
+    use std::fs;
+    use std::path::PathBuf;
+
+    fn manifest_text() -> String {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        fs::read_to_string(&path).unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()))
+    }
+
+    /// The `tauri` dependency must request the `devtools` feature.
+    ///
+    /// Asserted against the manifest text rather than `cfg!(feature = ...)`:
+    /// `devtools` belongs to the `tauri` crate, not this one, so no `cfg` in
+    /// our own code can observe it. Reading the manifest is the only way to
+    /// pin it.
+    #[test]
+    fn tauri_dependency_enables_devtools_so_release_builds_are_inspectable() {
+        let manifest = manifest_text();
+
+        let tauri_line = manifest
+            .lines()
+            .map(str::trim)
+            .find(|line| line.starts_with("tauri = "))
+            .expect("src-tauri/Cargo.toml must declare a `tauri = ...` dependency");
+
+        assert!(
+            tauri_line.contains("\"devtools\""),
+            "the `tauri` dependency must enable the `devtools` feature so the packaged \
+             (release) app exposes a WebView inspector — without it a user-reported \
+             runtime bug cannot be diagnosed at all. Found: {tauri_line}"
+        );
+    }
+
+    /// The tradeoff must stay documented next to the switch.
+    ///
+    /// Enabling devtools ships an inspector to end users. That is an accepted,
+    /// temporary cost for a beta debugging cycle, but an undocumented
+    /// `features = ["devtools"]` reads as an accident and would be silently
+    /// carried into a stable release. Pin the rationale to the manifest so the
+    /// next reader knows it was a decision.
+    #[test]
+    fn the_devtools_tradeoff_is_documented_in_the_manifest() {
+        let manifest = manifest_text();
+        let idx = manifest
+            .find("tauri = ")
+            .expect("src-tauri/Cargo.toml must declare a `tauri = ...` dependency");
+
+        // Comment block immediately preceding the dependency line.
+        let preamble = &manifest[..idx];
+        let comment_block: String = preamble
+            .lines()
+            .rev()
+            .take_while(|line| line.trim_start().starts_with('#'))
+            .collect::<Vec<_>>()
+            .join("\n")
+            .to_lowercase();
+
+        assert!(
+            comment_block.contains("devtools"),
+            "the comment block above the `tauri` dependency must explain why \
+             `devtools` is enabled and that it exposes an inspector to end users"
+        );
+    }
+}

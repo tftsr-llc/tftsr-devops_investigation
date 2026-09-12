@@ -16,6 +16,8 @@ import {
 } from "@/lib/tauriCommands";
 import { detectIsWindows } from "@/lib/platform";
 import { attachTerminalFocus } from "@/lib/terminalFocus";
+import { TerminalDiagnostics } from "@/components/terminal/TerminalDiagnostics";
+import type { PtySessionStatus } from "@/lib/terminalDiagnostics";
 
 export interface LocalTerminalViewData {
   cwd?: string;
@@ -68,6 +70,21 @@ export function LocalTerminalView({ data, isWindows, className }: LocalTerminalV
   const sessionIdRef = useRef<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  // ── On-screen diagnostics state ────────────────────────────────────────────
+  //
+  // The packaged app has no devtools, so these are the only way to learn what
+  // the terminal is actually doing on the user's machine. `keysReceived` is the
+  // decisive one: it rises iff xterm's `onData` fires, which splits "the
+  // webview never delivers keys to xterm" from "keys arrive but the backend
+  // rejects them". See components/terminal/TerminalDiagnostics.
+  const [session, setSession] = useState<PtySessionStatus>({ kind: "idle" });
+  const [xtermCreated, setXtermCreated] = useState(false);
+  const [openRan, setOpenRan] = useState(false);
+  const [listenerCount, setListenerCount] = useState(0);
+  const [keysReceived, setKeysReceived] = useState(0);
+  const [keysSent, setKeysSent] = useState(0);
+  const [stdinError, setStdinError] = useState<string | null>(null);
+
   // Bumping this remounts the terminal effect, which is exactly what "Retry"
   // needs to do: tear the old xterm down and start a fresh session.
   const [attempt, setAttempt] = useState(0);
@@ -91,6 +108,9 @@ export function LocalTerminalView({ data, isWindows, className }: LocalTerminalV
       cancelledRef: { current: boolean }
     ) => {
       setError(null);
+      setSession({ kind: "starting" });
+      setListenerCount(0);
+      setStdinError(null);
       try {
         term.reset();
         term.write("\r\n\x1b[1;32mStarting local terminal...\x1b[0m\r\n");
@@ -111,17 +131,27 @@ export function LocalTerminalView({ data, isWindows, className }: LocalTerminalV
         }
 
         sessionIdRef.current = sid;
+        setSession({ kind: "started", sessionId: sid });
 
         unlistenOutputRef.current = await listen<number[]>(
           `terminal-output-${sid}`,
           (event) => term.write(new Uint8Array(event.payload))
         );
+        setListenerCount((n) => n + 1);
         unlistenClosedRef.current = await listen(`terminal-closed-${sid}`, () => {
           term.write("\r\n\x1b[1;31m[Session closed]\x1b[0m\r\n");
+          // Without this, `session` stays { kind: "started" } forever after
+          // the PTY actually exits — a screenshot taken after the shell died
+          // would show a healthy "started" session next to a `Keys received`
+          // counter that will never rise again, the exact false-healthy
+          // reading class this panel exists to eliminate.
+          setSession({ kind: "closed" });
         });
+        setListenerCount((n) => n + 1);
         unlistenErrorRef.current = await listen<string>(`terminal-error-${sid}`, (event) => {
           term.write(`\r\n\x1b[1;31m[Error: ${event.payload}]\x1b[0m\r\n`);
         });
+        setListenerCount((n) => n + 1);
 
         // The awaits above (listen registrations) are themselves further
         // opportunities for the component to have unmounted in the
@@ -139,9 +169,29 @@ export function LocalTerminalView({ data, isWindows, className }: LocalTerminalV
         onResizeDisposableRef.current?.dispose();
 
         onDataDisposableRef.current = term.onData((input) => {
-          sendPtyStdinCmd(sid, input).catch((err) => {
-            term.write(`\r\n\x1b[31mError sending input: ${err}\x1b[0m\r\n`);
-          });
+          // The counter is the single most diagnostic number in the app: it
+          // rises iff the webview delivered a key event to xterm's helper
+          // textarea. Increment BEFORE the async send so a failing IPC call
+          // cannot hide the fact that the key arrived.
+          setKeysReceived((n) => n + 1);
+          sendPtyStdinCmd(sid, input)
+            .then(() => {
+              setKeysSent((n) => n + 1);
+              // Clear a stale rejection once sends succeed again. Otherwise
+              // a single transient failure stays printed for the life of the
+              // session next to a healthy, rising `Keys sent` — the panel
+              // exists to be screenshotted, so a stale error next to a
+              // healthy counter invites exactly the wrong diagnosis.
+              setStdinError(null);
+            })
+            .catch((err) => {
+              const msg = err instanceof Error ? err.message : String(err);
+              // Writing into the xterm canvas alone was not observable in
+              // practice — the user reported no error text at all — so the
+              // message also lands in the diagnostics panel.
+              setStdinError(msg);
+              term.write(`\r\n\x1b[31mError sending input: ${msg}\x1b[0m\r\n`);
+            });
         });
         onResizeDisposableRef.current = term.onResize((size) => {
           resizePtySessionCmd(sid, size.rows, size.cols).catch((err) => {
@@ -154,6 +204,7 @@ export function LocalTerminalView({ data, isWindows, className }: LocalTerminalV
         // not an Error instance, so String(err) is the common path here.
         const msg = err instanceof Error ? err.message : String(err);
         setError(msg);
+        setSession({ kind: "failed", message: msg });
         term.write(`\r\n\x1b[1;31mFailed to start session: ${msg}\x1b[0m\r\n`);
       }
     },
@@ -166,13 +217,26 @@ export function LocalTerminalView({ data, isWindows, className }: LocalTerminalV
     if (!terminalRef.current) return;
     if (needsPicker) return; // Wait for the user to pick a shell first.
 
+    // Zero the per-session counters here, not just in handleRetry: this
+    // effect also re-runs when the Windows shell picker resolves
+    // (needsPicker flips false->true->false), which is a second entry path
+    // into a fresh xterm instance that handleRetry never sees. Without this,
+    // keysReceived/keysSent/stdinError from a PRIOR instance would carry
+    // over into a brand new one while listenerCount correctly resets to 0 —
+    // the panel would then mix counters from two different sessions.
+    setKeysReceived(0);
+    setKeysSent(0);
+    setStdinError(null);
+
     const term = new XTerminal(XTERM_OPTIONS);
+    setXtermCreated(true);
     const fitAddon = new FitAddon();
     const webLinksAddon = new WebLinksAddon();
 
     term.loadAddon(fitAddon);
     term.loadAddon(webLinksAddon);
     term.open(terminalRef.current);
+    setOpenRan(true);
 
     try {
       fitAddon.fit();
@@ -192,8 +256,39 @@ export function LocalTerminalView({ data, isWindows, className }: LocalTerminalV
     const cancelledRef = { current: false };
     startSession(term, windowsDetected ? shellChoice ?? undefined : undefined, cancelledRef);
 
+    // Re-fit on CONTAINER resize, not just window resize. The window handler
+    // below misses every container-only change: the diagnostics panel
+    // expanding/collapsing, the bottom dock opening, the sidebar collapsing.
+    //
+    // HONESTY NOTE: this is a defensible correctness improvement, NOT a
+    // demonstrated fix for the reported input bug. It could not be exercised in
+    // the headless Chromium available here — that browser reports
+    // `document.visibilityState === "hidden"` and consequently never runs
+    // `requestAnimationFrame` or `ResizeObserver` callbacks at all (verified:
+    // a plain 100px→400px div resize produced 0 observer callbacks). What IS
+    // demonstrated in a real browser against the production build is that the
+    // window-resize-only path leaves xterm laid out for its `open()`-time size:
+    // shrinking the container from 303px to 150px left `.xterm-screen` at
+    // 300px, and calling `fit()` by hand then corrected it to 150px. So the
+    // gap being closed is real; only the observer's delivery is unverified
+    // here. The unit guards in tests/unit/terminalContainerResize.test.tsx pin
+    // the wiring structurally.
+    let resizeObserver: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined" && terminalRef.current) {
+      resizeObserver = new ResizeObserver(() => {
+        try {
+          fitAddon.fit();
+        } catch {
+          // A fit against a transiently 0-sized box throws; the next
+          // observation will settle it.
+        }
+      });
+      resizeObserver.observe(terminalRef.current);
+    }
+
     return () => {
       cancelledRef.current = true;
+      resizeObserver?.disconnect();
       detachFocus();
       unlistenOutputRef.current?.();
       unlistenClosedRef.current?.();
@@ -225,6 +320,16 @@ export function LocalTerminalView({ data, isWindows, className }: LocalTerminalV
 
   const handleRetry = useCallback(() => {
     setError(null);
+    setKeysReceived(0);
+    setKeysSent(0);
+    setStdinError(null);
+    // Latched by the FIRST successful init and never reset until now: a
+    // retried init that fails before/at term.open() would otherwise leave
+    // the panel reporting "xterm created: yes / open() ran: yes" from the
+    // previous attempt — a false-healthy reading of exactly the kind this
+    // PR exists to eliminate.
+    setXtermCreated(false);
+    setOpenRan(false);
     setAttempt((n) => n + 1);
   }, []);
 
@@ -294,6 +399,20 @@ export function LocalTerminalView({ data, isWindows, className }: LocalTerminalV
         ref={terminalRef}
         data-testid="local-terminal-surface"
         className="flex-1 min-h-0 overflow-hidden bg-slate-950 rounded"
+      />
+      {/* The app has to describe its own state: the packaged build has no
+          devtools, so without this panel a user-reported input failure is
+          undiagnosable and every "fix" is a guess. See
+          components/terminal/TerminalDiagnostics for the full rationale. */}
+      <TerminalDiagnostics
+        session={session}
+        xtermCreated={xtermCreated}
+        openRan={openRan}
+        listenerCount={listenerCount}
+        containerRef={terminalRef}
+        keysReceived={keysReceived}
+        keysSent={keysSent}
+        stdinError={stdinError}
       />
     </div>
   );

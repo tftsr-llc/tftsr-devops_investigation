@@ -23,7 +23,23 @@ tauri-build = { version = "2.6", features = [] }
 cc = "1.0"
 
 [dependencies]
-tauri = { version = "2", features = [] }
+# `devtools` compiles the WebView inspector into RELEASE builds too (debug
+# builds get it unconditionally from Tauri). It is enabled deliberately and
+# TEMPORARILY for the beta debugging cycle: a macOS user reported the local
+# terminal accepting no keyboard input, and with no inspector in the packaged
+# app the failure could not be observed at all — two fixes were shipped on
+# hypotheses and neither closed the report.
+#
+# TRADEOFF, accepted knowingly: this ships an inspector to end users. It exposes
+# the frontend bundle (already fully readable in any Tauri app's resources), the
+# live DOM, and lets a user call `invoke()` by hand from the console. It grants
+# no capability the app's own UI does not already expose — every IPC command is
+# re-authorised server-side in Rust (see `guard_pty_session`, `require_*`), the
+# SQLCipher key and credential keys live only in the Rust process, and the
+# licence entitlement checks are backend-side. It does make casual poking
+# easier, so it should be reverted (drop `features`, and delete the
+# `devtools_feature_tests` module in `src/lib.rs`) once the input bug is closed.
+tauri = { version = "2", features = ["devtools"] }
 tauri-plugin-stronghold = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-fs = "2"
@@ -166,7 +182,7 @@ strip = true
 # CI's Docker-in-Docker runner container has a hard 2GiB memory limit shared
 # across every job container running on that pod (see tftsr-infra
 # ansible/roles/svc_gitea_runner/defaults/main.yml, svc_gitea_runner_dind_resources).
-# `cargo test` builds and links SEVEN separate test binaries (unit tests +
+# `cargo test` builds and links SIX separate test binaries (unit tests +
 # shell::tests + 5 files under tests/kube/ + tests/rdp_live.rs +
 # tests/openssl_vendored_test.rs) against this crate's very large dependency
 # tree (tauri, webkit2gtk, sqlx w/ postgres+mysql, mongodb, redis, ironrdp,
