@@ -919,7 +919,7 @@ jobs:
           done
 
   # Publishes the same assets the build-* jobs just uploaded to the Gitea
-  # release into the public, unauthenticated trcaa-releases MinIO bucket
+  # release into the public, unauthenticated trcaa-releases SeaweedFS bucket
   # (tftsr-infra: docs/runbooks/trcaa-releases-bucket-setup.md,
   # ansible/roles/svc_trcaa_website) — this is what the in-app updater and
   # (eventually) the trcaa-website downloads page actually read, since the
@@ -939,15 +939,27 @@ jobs:
     env:
       RELEASE_TAG: ${{ needs.autotag.outputs.release_tag }}
       RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
-      MINIO_ACCESS_KEY: ${{ secrets.MINIO_TRCAA_RELEASES_ACCESS_KEY }}
-      MINIO_SECRET_KEY: ${{ secrets.MINIO_TRCAA_RELEASES_SECRET_KEY }}
+      # rclone remote "kohaku" (SeaweedFS S3 behind ai-hub-files.tftsr.com), configured purely
+      # from env. The secret names keep their historical MINIO_ prefix. NO_CHECK_BUCKET: the CI
+      # identity is scoped to trcaa-releases and must not try to create/probe buckets; the public
+      # Ingress only routes /trcaa-releases, so nothing may touch the host root.
+      RCLONE_CONFIG_KOHAKU_TYPE: s3
+      RCLONE_CONFIG_KOHAKU_PROVIDER: Other
+      RCLONE_CONFIG_KOHAKU_ENDPOINT: https://ai-hub-files.tftsr.com
+      RCLONE_CONFIG_KOHAKU_ACCESS_KEY_ID: ${{ secrets.MINIO_TRCAA_RELEASES_ACCESS_KEY }}
+      RCLONE_CONFIG_KOHAKU_SECRET_ACCESS_KEY: ${{ secrets.MINIO_TRCAA_RELEASES_SECRET_KEY }}
+      RCLONE_CONFIG_KOHAKU_FORCE_PATH_STYLE: "true"
+      RCLONE_CONFIG_KOHAKU_NO_CHECK_BUCKET: "true"
     steps:
-      - name: Install mc (MinIO client)
+      - name: Install rclone (S3 client)
         run: |
-          curl -sSL https://dl.min.io/client/mc/release/linux-amd64/mc -o /usr/local/bin/mc
-          chmod +x /usr/local/bin/mc
-      - name: Configure mc alias
-        run: mc alias set kohaku https://ai-hub-files.tftsr.com "$MINIO_ACCESS_KEY" "$MINIO_SECRET_KEY"
+          set -eu
+          # dl.min.io now answers 410 Gone for the mc binary (MinIO retired its open-source
+          # client downloads), so mc cannot be fetched anymore. rclone ships in the image's apt repo.
+          command -v rclone >/dev/null 2>&1 || {
+            apt-get update -qq && apt-get install -y -qq --no-install-recommends rclone
+          }
+          rclone version | head -1
       - name: Ensure python3 is available
         run: |
           set -eu
@@ -960,7 +972,7 @@ jobs:
             apt-get update -qq && apt-get install -y -qq --no-install-recommends python3
           }
           python3 --version
-      - name: Mirror release assets to MinIO and regenerate the stable manifest
+      - name: Mirror release assets to SeaweedFS and regenerate the stable manifest
         run: |
           set -eu
           API="https://gogs.tftsr.com/api/v1/repos/$GITHUB_REPOSITORY"
@@ -1018,8 +1030,8 @@ jobs:
           fi
           echo "Successfully downloaded $DOWNLOADED_COUNT asset(s)"
 
-          echo "Uploading assets to kohaku/trcaa-releases/stable/$VERSION/..."
-          mc cp /tmp/release-assets/* "kohaku/trcaa-releases/stable/$VERSION/"
+          echo "Uploading assets to kohaku:trcaa-releases/stable/$VERSION/..."
+          rclone copy /tmp/release-assets "kohaku:trcaa-releases/stable/$VERSION/"
 
           # Manifest shape deliberately matches what trcaa-website's releases.ts
           # already parses (tag_name + assets[].name/.browser_download_url) —
@@ -1028,15 +1040,15 @@ jobs:
             --arg base "https://trcaa.tftsr.com/downloads/stable/$VERSION" \
             '{tag_name, body, assets: [.assets[] | {name, browser_download_url: ($base + "/" + .name)}]}' \
             > /tmp/latest.json
-          mc cp /tmp/latest.json kohaku/trcaa-releases/stable/latest.json
+          rclone copyto /tmp/latest.json "kohaku:trcaa-releases/stable/latest.json"
           echo "Published $TAG to the stable channel."
       - name: Prune old stable versions (keep last 3)
         run: |
-          set -eu
-          mc ls "kohaku/trcaa-releases/stable/" \
-            | awk '{print $NF}' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+/$' | sed 's#/$##' \
+          set -euo pipefail
+          rclone lsf --dirs-only "kohaku:trcaa-releases/stable/" \
+            | { grep -E '^[0-9]+\.[0-9]+\.[0-9]+/$' || true; } | sed 's#/$##' \
             | sort -rV | tail -n +4 | while read -r old; do
               [ -n "$old" ] || continue
               echo "Pruning old stable release: $old"
-              mc rm --recursive --force "kohaku/trcaa-releases/stable/$old/"
+              rclone purge "kohaku:trcaa-releases/stable/$old/"
             done
