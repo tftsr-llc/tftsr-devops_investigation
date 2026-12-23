@@ -53,7 +53,7 @@ jobs:
           if [ -z "$LATEST_BETA" ]; then
             NEXT="v${CARGO_VERSION}-beta.1"
           else
-            N=$(echo "$LATEST_BETA" | sed "s/v${CARGO_VERSION}-beta\\.//")
+            N="${LATEST_BETA#"v${CARGO_VERSION}-beta."}"
             NEXT="v${CARGO_VERSION}-beta.$((N + 1))"
           fi
 

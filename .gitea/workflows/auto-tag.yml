@@ -312,7 +312,7 @@ jobs:
         run: |
           git init
           git remote add origin "https://x-access-token:${GITEA_TOKEN}@gogs.tftsr.com/sarman/tftsr-devops_investigation.git"
-          git fetch --depth=1 origin $GITHUB_SHA
+          git fetch --depth=1 origin "$GITHUB_SHA"
           git checkout FETCH_HEAD
 
       - name: Configure git
@@ -325,7 +325,7 @@ jobs:
         env:
           WIKI_TOKEN: ${{ secrets.Wiki }}
         run: |
-          cd /tmp
+          cd /tmp || exit 1
           if [ -n "$WIKI_TOKEN" ]; then
             WIKI_URL="https://${WIKI_TOKEN}@gogs.tftsr.com/sarman/tftsr-devops_investigation.wiki.git"
           else
@@ -335,7 +335,7 @@ jobs:
           if ! git clone "$WIKI_URL" wiki 2>/dev/null; then
             echo "Wiki doesn't exist yet, creating initial structure..."
             mkdir -p wiki
-            cd wiki
+            cd wiki || exit 1
             git init
             git checkout -b master
             echo "# Wiki" > Home.md
@@ -344,7 +344,7 @@ jobs:
             git remote add origin "$WIKI_URL"
           fi
 
-          cd /tmp/wiki
+          cd /tmp/wiki || exit 1
           if [ -d "$GITHUB_WORKSPACE/docs/wiki" ]; then
             cp -v "$GITHUB_WORKSPACE"/docs/wiki/*.md . 2>/dev/null || echo "No wiki files to copy"
           fi
