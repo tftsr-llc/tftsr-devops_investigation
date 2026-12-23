@@ -258,6 +258,23 @@ Exports document to file. Returns the absolute path of the written file. PDF gen
 
 ---
 
+## Kubeconfig Sync Commands
+
+All require the `KUBERNETES` entitlement. Fields are snake_case.
+
+| Command | Arguments | Returns |
+|---------|-----------|---------|
+| `get_kubeconfig_sync_settings` | none | `{ watch_dir: string \| null, verify_certificates: bool }` |
+| `set_kubeconfig_watch_dir` | `dir: string \| null` | `()`. Must be an existing absolute directory (empty or null clears it); audited; syncs immediately |
+| `set_kubeconfig_verify_certificates` | `enabled: bool` | `()`. Audited; applies to the next command run |
+| `sync_kubeconfigs` | none | `{ added, updated, removed }` |
+
+`list_kubeconfigs` items include `source_path: string | null` (null for manual uploads).
+
+**Event** `kubeconfigs-changed`: emitted with `{ added, updated, removed }` whenever a sync changes anything.
+
+---
+
 ## System / Ollama Commands
 
 ### `check_ollama_installed`

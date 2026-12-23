@@ -2,12 +2,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use tokio::process::Child;
+use tokio::sync::oneshot;
 use tokio::sync::Mutex as TokioMutex;
 
 /// Background task handle for waiting on kubectl child process
 pub struct ChildWaitHandle {
     pub join_handle: tokio::task::JoinHandle<()>,
-    pub child: Arc<TokioMutex<Option<Child>>>,
+    /// Sending, or dropping, this makes the waiter kill kubectl.
+    pub cancel: Option<oneshot::Sender<()>>,
 }
 
 pub struct PortForwardSession {
@@ -79,23 +81,27 @@ impl PortForwardSession {
         let status_clone = self.shared_status.clone();
         let error_clone = self.shared_error.clone();
 
-        // Store the child in an Arc<Mutex<Option<Child>>> so it can be accessed from the async task
-        // and also from the stop() method
-        let child_arc = Arc::new(TokioMutex::new(Some(child)));
-
-        let child_for_task = child_arc.clone();
+        // The task owns the child; everyone else asks it to stop.
+        let (cancel, cancelled) = oneshot::channel::<()>();
+        let mut child = child;
         let temp_path_clone = self.temp_kubeconfig_path.clone();
         let join_handle = tokio::spawn(async move {
-            // Take the child from the Arc. If None, stop_async/close already took it and will
-            // handle cleanup — nothing left to do here.
-            let child_opt = child_for_task.lock().await.take();
-            let mut child = match child_opt {
-                Some(c) => c,
-                None => return,
+            let result = tokio::select! {
+                result = child.wait() => Some(result),
+                _ = cancelled => None,
             };
-
-            // Wait for the child process to complete
-            let result = child.wait().await;
+            let result = match result {
+                Some(result) => result,
+                None => {
+                    if let Err(e) = child.kill().await {
+                        tracing::warn!("Failed to kill kubectl port-forward: {e}");
+                    }
+                    if let Some(path) = &temp_path_clone {
+                        let _ = std::fs::remove_file(path);
+                    }
+                    return;
+                }
+            };
 
             // Clean up temp kubeconfig file after child completes
             if let Some(path) = &temp_path_clone {
@@ -124,7 +130,7 @@ impl PortForwardSession {
 
         self.child_wait_handle = Some(Arc::new(TokioMutex::new(ChildWaitHandle {
             join_handle,
-            child: child_arc,
+            cancel: Some(cancel),
         })));
     }
 
@@ -142,34 +148,30 @@ impl PortForwardSession {
         self.status = PortForwardStatus::Stopped;
         *self.shared_status.lock().await = PortForwardStatus::Stopped;
 
-        // Kill the child process if it exists
-        if let Some(ref child_wait_handle) = self.child_wait_handle {
-            let guard = child_wait_handle.lock().await;
-            let child_opt = guard.child.lock().await.take();
-            if let Some(mut child) = child_opt {
-                let _ = child.kill().await;
-            }
-        }
+        self.kill_child().await;
 
-        // Clean up the temp kubeconfig file. Taking the child above causes the background
-        // task to exit early without reaching its own cleanup branch.
+        // For a session that never started a waiter.
         if let Some(ref path) = self.temp_kubeconfig_path {
             let _ = std::fs::remove_file(path);
         }
     }
 
-    pub async fn close(&mut self) {
-        // Kill the child process if it exists
-        if let Some(ref child_wait_handle) = self.child_wait_handle {
-            let guard = child_wait_handle.lock().await;
-            let child_opt = guard.child.lock().await.take();
-            if let Some(mut child) = child_opt {
-                let _ = child.kill().await;
-            }
+    /// Returns once kubectl is dead.
+    async fn kill_child(&mut self) {
+        let Some(handle) = self.child_wait_handle.take() else {
+            return;
+        };
+        let mut handle = handle.lock().await;
+        if let Some(cancel) = handle.cancel.take() {
+            let _ = cancel.send(());
         }
+        let _ = (&mut handle.join_handle).await;
+    }
 
-        // Clean up the temp kubeconfig file. Taking the child above causes the background
-        // task to exit early without reaching its own cleanup branch.
+    pub async fn close(&mut self) {
+        self.kill_child().await;
+
+        // For a session that never started a waiter.
         if let Some(ref path) = self.temp_kubeconfig_path {
             let _ = std::fs::remove_file(path);
         }
@@ -197,8 +199,7 @@ impl Drop for PortForwardSession {
             return;
         }
 
-        // Drop the handle — detaches the background task. Called from sync context so
-        // we cannot await kill(); the Child inside the task will be dropped by the OS.
+        // Dropping the handle drops the cancel sender, so the task kills kubectl.
         self.child_wait_handle = None;
 
         // Best-effort temp file cleanup on unexpected drop (e.g., panic paths).
@@ -343,5 +344,62 @@ mod tests {
             temp_kubeconfig_path: None,
         };
         assert!(!error_session.is_active());
+    }
+
+    #[cfg(unix)]
+    fn running(pid: u32) -> bool {
+        std::process::Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    }
+
+    #[cfg(unix)]
+    fn forwarding_sleep() -> (PortForwardSession, u32, std::path::PathBuf) {
+        let path = std::env::temp_dir().join(format!("pf-test-{}", uuid::Uuid::now_v7()));
+        std::fs::write(&path, "secret").unwrap();
+        let mut session = PortForwardSession::new(PortForwardSessionConfig {
+            id: "pf".into(),
+            cluster_id: "c".into(),
+            cluster_name: "c".into(),
+            namespace: "n".into(),
+            pod: "p".into(),
+            container: None,
+            ports: vec![1],
+            local_ports: vec![1],
+            temp_kubeconfig_path: Some(path.clone()),
+        });
+        let child = tokio::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let pid = child.id().unwrap();
+        session.spawn_child_waiter(child);
+        (session, pid, path)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stop_kills_the_process_even_while_it_is_being_waited_on() {
+        let (mut session, pid, path) = forwarding_sleep();
+        // Let the waiter task take the child and start waiting.
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(running(pid));
+        session.stop_async().await;
+        assert!(!running(pid), "kubectl outlived Stop");
+        assert!(!path.exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn dropping_a_session_kills_the_process() {
+        let (session, pid, path) = forwarding_sleep();
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        drop(session);
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        assert!(!running(pid), "kubectl outlived its session");
+        assert!(!path.exists());
     }
 }

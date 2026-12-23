@@ -724,7 +724,31 @@ export interface KubeconfigInfo {
   context: string;
   cluster_url?: string;
   is_active: boolean;
+  /** Set for entries imported from disk; absent for manual uploads. */
+  source_path?: string | null;
 }
+
+export interface KubeconfigSyncSettings {
+  watch_dir: string | null;
+  verify_certificates: boolean;
+}
+
+export interface KubeconfigSyncSummary {
+  added: number;
+  updated: number;
+  removed: number;
+}
+
+export const getKubeconfigSyncSettingsCmd = () =>
+  invoke<KubeconfigSyncSettings>("get_kubeconfig_sync_settings");
+
+export const setKubeconfigWatchDirCmd = (dir: string | null) =>
+  invoke<void>("set_kubeconfig_watch_dir", { dir });
+
+export const setKubeconfigVerifyCertificatesCmd = (enabled: boolean) =>
+  invoke<void>("set_kubeconfig_verify_certificates", { enabled });
+
+export const syncKubeconfigsCmd = () => invoke<KubeconfigSyncSummary>("sync_kubeconfigs");
 
 export interface CommandExecution {
   id: string;

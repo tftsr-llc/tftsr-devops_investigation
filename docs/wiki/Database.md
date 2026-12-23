@@ -439,6 +439,17 @@ design and [Security Model](Security-Model.md) for the crypto details.
 
 ---
 
+### 052-054 — kubeconfig auto-import
+
+- `kubeconfig_files.source_path` (TEXT, nullable): file an entry was imported from; NULL for manual uploads.
+- `kubeconfig_files.source_hash` (TEXT, nullable): SHA-256 of that file as last imported.
+- `kubeconfig_sync_settings` (singleton, `id = 1`): `watch_dir` TEXT, `verify_certificates` INTEGER default 0.
+- `kubeconfig_sync_dismissed` (`source_path` PK, `source_hash`): auto-imported entries the user deleted. Ignored until the file changes; dropped when the file is removed.
+
+`AppSettings` is not reloaded across restarts, which is why these settings live in the database.
+
+---
+
 ## Key Design Notes
 
 - All primary keys are **UUID v7** (time-sortable)

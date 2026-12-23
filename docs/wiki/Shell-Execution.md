@@ -45,6 +45,18 @@ Commands are automatically classified into three safety tiers based on their pot
 - `pvecm status` - Show cluster status
 - `pvesh get /cluster/status` - Get cluster status via API
 
+### Argument checks (Tier 1 raised to Tier 2)
+
+A read-only command name is not enough. These checks only ever raise a tier.
+
+**kubectl** auto-runs only with flags on an allowlist: `-n`/`--namespace`, `-A`/`--all-namespaces`, `-o`/`--output` (`json`, `yaml`, `name`, `wide`, `jsonpath=`, `custom-columns=`, `go-template=`), `-l`/`--selector`, `--field-selector`, `--sort-by`, `--show-labels`, `--no-headers`, `-w`/`--watch`, `-c`/`--container`, `--tail`, `--since`, `--previous`, `--timestamps`, `-f`/`--follow` (logs only) and similar read-only flags. Every other flag needs approval, including `--server`/`-s`, `--kubeconfig`, `--context`, `--token`, `--insecure-skip-tls-verify`, `--raw`, `--profile-output` and file-reading output formats such as `go-template-file`. A kubectl command containing quotes, backslashes, `$`, brace expansion or a leading glob also needs approval.
+
+**Shell syntax** that needs approval: any redirection (`<`, `>`, including `2>&1` and `>/dev/null`), process substitution, `$(...)`, backticks and backslash line continuation. Newline and `&` separate commands, the same as `;`.
+
+**Quoting**: command names are checked twice, splitting both as the shell would and ignoring quotes, and the stricter result wins. Arguments are read after removing quotes and escapes. Unterminated quotes, `#` comments, unquoted parentheses, `$'…'`, `${…}` and control characters other than tab and newline need approval. So does a command that runs kubectl while another part of it uses a glob, variable or recursive `grep`, or names a kubeconfig or `/proc/`.
+
+**Other commands** need approval when an argument writes, executes or mutates, for example `find -exec`/`-delete`/`-fprint`, `sort -o`, `uniq in out`, `date -s`, `hostname NAME`, `ipconfig /release`, `journalctl --vacuum-*`, `ss -K`, `man -P`, `wevtutil cl`, `smartctl -t`, `systemctl status -H host`, `ldapsearch -y`/`-H`/`-h` and `dig -f`/`@server`.
+
 ### Tier 2: Require Approval (Mutating)
 **Behavior**: Pause execution and display approval modal to user
 
@@ -105,7 +117,7 @@ kubectl get pods | grep nginx
 # Tier 2: Second command is mutating (escalates entire chain)
 kubectl get pods | kubectl delete -f -
 
-# Tier 3: Contains destructive operation (entire chain denied)
+# Tier 2: xargs is not a read-only command
 cat /tmp/list.txt | xargs rm -rf
 ```
 
@@ -122,14 +134,12 @@ cd /tmp && rm -rf *
 ```
 
 ### Command Substitution
-Commands using `$()` or backticks are flagged with a risk factor and analyzed recursively:
+Commands using `$()` or backticks are flagged with a risk factor and need approval. The inner command is not classified separately, so review it in the approval modal.
 
 ```bash
-# Tier 2: Inner command is read-only, but ssh requires approval
+# Tier 2: substitution
 ssh server "$(cat /tmp/script.sh)"
-
-# Tier 3: Inner command is destructive (entire operation denied)
-rm -rf $(find / -name "*.tmp")
+ls $(cat /tmp/list.txt)
 ```
 
 ## Approval Workflow
@@ -207,6 +217,8 @@ The binary is automatically selected based on the runtime platform.
 Kubeconfig auto-detection from `~/.kube/config` is implemented but not enabled at startup due to AppHandle state access limitations. Users must manually upload kubeconfig files via the UI.
 
 ### Environment Isolation
+A compound command that mentions kubectl (`ls; kubectl get pods`) runs in the shell with the same selected or active kubeconfig and the same kubectl binary first on `PATH` (on Windows, only if the binary is named `kubectl.exe`). If that kubeconfig cannot be resolved, the command fails and does not fall back to `~/.kube/config`.
+
 When kubectl commands execute:
 - `KUBECONFIG` environment variable set to active config path
 - Sensitive environment variables cleared (AWS credentials, etc.)
@@ -226,7 +238,7 @@ When kubectl commands execute:
    - **Tier 2**: Emit `shell:approval-needed` event, wait for user response
    - **Tier 3**: Return error immediately with reasoning
 6. **Execution** (if approved):
-   - For kubectl: Use `execute_kubectl()` with active kubeconfig
+   - For a single kubectl command: Use `execute_kubectl()` with the selected or active kubeconfig
    - For general: Use `tokio::process::Command` with 30s timeout
 7. **Result Capture**: Capture exit code, stdout, stderr, execution time
 8. **Database Record**: Store execution in `command_executions` table
@@ -246,7 +258,7 @@ All command executions are recorded in the `command_executions` table:
 
 **Fields**:
 - `id`: Unique UUID
-- `command`: Full command text
+- `command`: Command text, with secret values replaced by `[REDACTED]`
 - `tier`: Safety tier (1, 2, or 3)
 - `approval_status`: "auto", "approved", or "denied"
 - `kubeconfig_id`: Reference to active kubeconfig (if kubectl)
@@ -260,7 +272,7 @@ All command executions are recorded in the `command_executions` table:
 All executions are also written to the audit log (`audit_events` table) with:
 - Event type: `shell_command_execution`
 - Entity type: `shell_command`
-- Entity ID: Command text
+- Entity ID: Command text (secrets redacted)
 - Details JSON: `{"command": "...", "exit_code": 0}`
 - Hash chain linkage for tamper detection
 
@@ -294,9 +306,8 @@ If PII is detected:
 - Consider sanitizing command history in future enhancement
 
 ### Command Injection Prevention
-- No shell interpretation of user-provided arguments
-- Arguments passed directly to `tokio::process::Command`
-- kubectl arguments parsed from command string, not shell-interpreted
+- A single `kubectl` command with no separators, redirection or substitution runs without a shell (quotes are removed; on Windows arguments are split on whitespace)
+- Every other command runs through `sh -c` (`cmd /C` on Windows), so classification treats shell syntax conservatively (see Argument checks)
 
 ### Timeout Protection
 - **Command Timeout**: 30 seconds per command
@@ -309,6 +320,9 @@ All executions recorded in audit log with:
 - Current event data hash
 - Timestamp
 - Tamper detection via hash verification
+
+### Secret Redaction
+Values of `--token`, `--password`, `--client-secret`, `--api-key`, `--from-literal`, secret-named environment assignments, `-u user:password`, `Authorization` headers, URL passwords and the password flags of `sshpass`, `docker login`, `ldap*` and `mysql` are replaced with `[REDACTED]` in logs, `command_executions.command`, the audit log and error messages. The executed command and the approval modal show the original. Command output (`stdout`/`stderr`) is not redacted. This is pattern-based and does not catch every secret.
 
 ## Settings
 

@@ -131,6 +131,21 @@ pub fn run() {
     let conn = db::connection::init_db(&data_dir).expect("Failed to initialize database");
     tracing::info!("Database initialized at {data_dir:?}");
 
+    // Also purges decrypted kubeconfigs left behind by a previous run.
+    if let Err(e) = shell::session_kubeconfig::init(&data_dir) {
+        tracing::warn!("{e}");
+    }
+
+    // Must be in place before anything can hand a kubeconfig to kubectl.
+    match shell::kubeconfig_sync::load_settings(&conn) {
+        Ok(s) => shell::kubeconfig::set_verify_certificates(s.verify_certificates),
+        Err(e) => {
+            // Unknown preference: keep verification on rather than guess "off".
+            shell::kubeconfig::set_verify_certificates(true);
+            tracing::warn!("Failed to load kubeconfig settings: {e}");
+        }
+    }
+
     // Initialize database pool manager
     let db_pool_manager = Arc::new(tokio::sync::Mutex::new(
         crate::db_drivers::DatabasePoolManager::new(),
@@ -188,10 +203,9 @@ pub fn run() {
                 }
             });
 
-            // Auto-detect kubeconfig
-            // Note: Kubeconfig auto-detection is implemented in shell::kubeconfig::auto_detect_kubeconfig
-            // but not called at startup because it requires database access which may not be initialized yet.
-            // Users can manually upload kubeconfig files via the frontend UI.
+            // Import kubeconfigs from ~/.kube and the watched directory, then
+            // keep watching.
+            shell::kubeconfig_sync::spawn(app.handle().clone());
 
             // Online license revalidation (no-ops for offline-mode/no-license installs)
             crate::licensing::scheduler::spawn(app.handle().clone());
@@ -470,6 +484,10 @@ pub fn run() {
             commands::shell::list_kubeconfigs,
             commands::shell::activate_kubeconfig,
             commands::shell::delete_kubeconfig,
+            commands::shell::get_kubeconfig_sync_settings,
+            commands::shell::set_kubeconfig_watch_dir,
+            commands::shell::set_kubeconfig_verify_certificates,
+            commands::shell::sync_kubeconfigs,
             commands::shell::respond_to_shell_approval,
             commands::shell::list_command_executions,
             commands::shell::check_kubectl_installed,

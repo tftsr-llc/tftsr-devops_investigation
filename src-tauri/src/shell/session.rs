@@ -21,6 +21,8 @@ use tokio::time::{interval, Duration};
 use tracing::{debug, error, info, warn};
 use uuid::Uuid;
 
+use super::session_kubeconfig::{run_owning, SessionKubeconfig};
+
 /// Session metadata and control
 pub struct SessionInfo {
     pub id: String,
@@ -81,7 +83,40 @@ pub struct SessionParams {
     pub pod: String,
     pub container: Option<String>,
     pub kubectl_path: String,
-    pub kubeconfig_path: Option<String>,
+    /// Owned by the session's I/O task and deleted when it ends.
+    pub kubeconfig: Option<SessionKubeconfig>,
+}
+
+impl SessionParams {
+    fn kubeconfig_path(&self) -> Option<String> {
+        self.kubeconfig
+            .as_ref()
+            .map(|k| k.path().to_string_lossy().into_owned())
+    }
+}
+
+/// What a session tells its owner.
+#[derive(Debug)]
+enum SessionEvent {
+    Output(Vec<u8>),
+    Closed,
+    Error(String),
+}
+
+/// Forward a session's events to the frontend.
+fn tauri_events(app: AppHandle, session_id: String) -> impl Fn(SessionEvent) + Send + Sync {
+    move |event| {
+        let result = match event {
+            SessionEvent::Output(data) => app.emit(&format!("terminal-output-{session_id}"), data),
+            SessionEvent::Closed => app.emit(&format!("terminal-closed-{session_id}"), ()),
+            SessionEvent::Error(message) => {
+                app.emit(&format!("terminal-error-{session_id}"), message)
+            }
+        };
+        if let Err(e) = result {
+            warn!("Failed to emit terminal event for session {session_id}: {e}");
+        }
+    }
 }
 
 /// Global session registry
@@ -116,12 +151,12 @@ impl SessionManager {
             &params.namespace,
             &params.pod,
             params.container.as_deref(),
-            params.kubeconfig_path.as_deref(),
+            params.kubeconfig_path().as_deref(),
         )
         .context("Failed to spawn kubectl exec session")?;
 
         self.register_session(
-            app_handle,
+            tauri_events(app_handle, session_id.clone()),
             session_id.clone(),
             params,
             SessionType::Exec,
@@ -146,12 +181,12 @@ impl SessionManager {
             &params.namespace,
             &params.pod,
             params.container.as_deref(),
-            params.kubeconfig_path.as_deref(),
+            params.kubeconfig_path().as_deref(),
         )
         .context("Failed to spawn kubectl attach session")?;
 
         self.register_session(
-            app_handle,
+            tauri_events(app_handle, session_id.clone()),
             session_id.clone(),
             params,
             SessionType::Attach,
@@ -170,14 +205,11 @@ impl SessionManager {
     pub async fn start_shell_session(
         &self,
         app_handle: AppHandle,
-        kubeconfig_path: Option<String>,
+        kubeconfig: Option<SessionKubeconfig>,
         kubeconfig_label: Option<String>,
         cwd: Option<String>,
     ) -> Result<String> {
         let session_id = Uuid::now_v7().to_string();
-
-        let pty_session = PtySession::spawn_shell(kubeconfig_path.as_deref(), cwd.as_deref())
-            .context("Failed to spawn shell session")?;
 
         let params = SessionParams {
             cluster_id: kubeconfig_label.unwrap_or_else(|| "default".to_string()),
@@ -185,11 +217,15 @@ impl SessionManager {
             pod: "shell".to_string(),
             container: None,
             kubectl_path: String::new(),
-            kubeconfig_path,
+            kubeconfig,
         };
 
+        let pty_session =
+            PtySession::spawn_shell(params.kubeconfig_path().as_deref(), cwd.as_deref())
+                .context("Failed to spawn shell session")?;
+
         self.register_session(
-            app_handle,
+            tauri_events(app_handle, session_id.clone()),
             session_id.clone(),
             params,
             SessionType::Shell,
@@ -223,11 +259,11 @@ impl SessionManager {
             pod: "local-terminal".to_string(),
             container: None,
             kubectl_path: String::new(),
-            kubeconfig_path: None,
+            kubeconfig: None,
         };
 
         self.register_session(
-            app_handle,
+            tauri_events(app_handle, session_id.clone()),
             session_id.clone(),
             params,
             SessionType::LocalTerminal,
@@ -241,7 +277,7 @@ impl SessionManager {
     /// Register and start managing a PTY session
     async fn register_session(
         &self,
-        app_handle: AppHandle,
+        emit: impl Fn(SessionEvent) + Send + Sync + 'static,
         session_id: String,
         params: SessionParams,
         session_type: SessionType,
@@ -271,16 +307,16 @@ impl SessionManager {
         // Spawn session I/O task
         let sessions_clone = self.sessions.clone();
         let session_id_clone = session_id.clone();
+        let kubeconfig = params.kubeconfig;
         tokio::spawn(async move {
-            if let Err(e) = Self::run_session_io(
-                app_handle,
+            let io = Self::run_session_io(
+                emit,
                 session_id_clone.clone(),
                 pty_session,
                 stdin_rx,
                 control_rx,
-            )
-            .await
-            {
+            );
+            if let Err(e) = run_owning(kubeconfig, io).await {
                 error!("Session {session_id_clone} I/O task failed: {e}");
             }
 
@@ -296,7 +332,7 @@ impl SessionManager {
 
     /// Main I/O loop for a session
     async fn run_session_io(
-        app_handle: AppHandle,
+        emit: impl Fn(SessionEvent),
         session_id: String,
         mut pty_session: PtySession,
         mut stdin_rx: mpsc::UnboundedReceiver<Vec<u8>>,
@@ -320,31 +356,26 @@ impl SessionManager {
 
         loop {
             tokio::select! {
-                // Read from PTY stdout/stderr
-                _ = poll_interval.tick() => {
-                    if !pty_session.is_alive() {
-                        debug!("Session {session_id} PTY process exited");
-                        let _ = app_handle.emit(&format!("terminal-closed-{session_id}"), ());
-                        cleanup(&mut pty_session, &session_id, "process exited");
-                        break;
-                    }
-
-                    match pty_session.read() {
-                        Ok(data) if !data.is_empty() => {
-                            // Emit to frontend
-                            if let Err(e) = app_handle.emit(&format!("terminal-output-{session_id}"), data) {
-                                warn!("Failed to emit terminal output for session {session_id}: {e}");
-                            }
-                        }
-                        Ok(_) => {
-                            // No data available
-                        }
+                // Output, as the reader thread delivers it
+                Some(chunk) = pty_session.recv() => {
+                    match chunk {
+                        Ok(data) => emit(SessionEvent::Output(data)),
                         Err(e) => {
                             error!("Failed to read from PTY for session {session_id}: {e}");
-                            let _ = app_handle.emit(&format!("terminal-error-{session_id}"), e.to_string());
+                            emit(SessionEvent::Error(e.to_string()));
                             cleanup(&mut pty_session, &session_id, "read error");
                             break;
                         }
+                    }
+                }
+
+                // Notice the process exiting
+                _ = poll_interval.tick() => {
+                    if !pty_session.is_alive() {
+                        debug!("Session {session_id} PTY process exited");
+                        Self::drain_output(&mut pty_session, &emit).await;
+                        emit(SessionEvent::Closed);
+                        break;
                     }
                 }
 
@@ -352,7 +383,7 @@ impl SessionManager {
                 Some(data) = stdin_rx.recv() => {
                     if let Err(e) = pty_session.write(&data) {
                         error!("Failed to write to PTY for session {session_id}: {e}");
-                        let _ = app_handle.emit(&format!("terminal-error-{session_id}"), e.to_string());
+                        emit(SessionEvent::Error(e.to_string()));
                         cleanup(&mut pty_session, &session_id, "write error");
                         break;
                     }
@@ -369,10 +400,9 @@ impl SessionManager {
                                 // the frontend and terminate the session
                                 // rather than continuing with a stale layout.
                                 error!("Failed to resize PTY for session {session_id}: {e}. Terminating session.");
-                                let _ = app_handle.emit(
-                                    &format!("terminal-error-{session_id}"),
-                                    format!("PTY resize failed; session terminated: {e}"),
-                                );
+                                emit(SessionEvent::Error(format!(
+                                    "PTY resize failed; session terminated: {e}"
+                                )));
                                 cleanup(&mut pty_session, &session_id, "resize error");
                                 break;
                             }
@@ -388,6 +418,17 @@ impl SessionManager {
         }
 
         Ok(())
+    }
+
+    /// Deliver what an exited process left behind. Bounded, since a background
+    /// child can hold the PTY open indefinitely.
+    async fn drain_output(pty: &mut PtySession, emit: &impl Fn(SessionEvent)) {
+        let drain = async {
+            while let Some(Ok(data)) = pty.recv().await {
+                emit(SessionEvent::Output(data));
+            }
+        };
+        let _ = tokio::time::timeout(Duration::from_millis(100), drain).await;
     }
 
     /// Send stdin data to a session
@@ -512,5 +553,85 @@ mod tests {
         let cmd = ControlCommand::Resize { rows: 24, cols: 80 };
         let debug_str = format!("{cmd:?}");
         assert!(debug_str.contains("Resize"));
+    }
+
+    #[cfg(unix)]
+    fn running(pid: u32) -> bool {
+        std::process::Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    }
+
+    /// A real shell on a real PTY, left idle between inputs.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_idle_shell_takes_input_repeatedly_and_terminates_promptly() {
+        use std::time::Duration;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = crate::shell::session_kubeconfig::SessionDir::create(tmp.path()).unwrap();
+        let kubeconfig = dir.write("a: b").unwrap();
+        let file = kubeconfig.path().to_path_buf();
+
+        let pty = crate::shell::pty::PtySession::spawn("/bin/sh", Vec::new(), Vec::new()).unwrap();
+        let pid = pty.process_id().unwrap();
+
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let manager = SessionManager::new();
+        manager
+            .register_session(
+                move |event| {
+                    let _ = tx.send(event);
+                },
+                "s".to_string(),
+                SessionParams {
+                    cluster_id: "c".into(),
+                    namespace: "-".into(),
+                    pod: "shell".into(),
+                    container: None,
+                    kubectl_path: String::new(),
+                    kubeconfig: Some(kubeconfig),
+                },
+                SessionType::Shell,
+                pty,
+            )
+            .await
+            .unwrap();
+
+        let mut seen = String::new();
+        for (input, expected) in [
+            ("echo one-$((1+1))\n", "one-2"),
+            ("echo two-$((2+2))\n", "two-4"),
+        ] {
+            // Idle first: a blocking read would now be stuck.
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            manager
+                .send_stdin("s", input.as_bytes().to_vec())
+                .await
+                .unwrap();
+            let answered = tokio::time::timeout(Duration::from_secs(3), async {
+                while !seen.contains(expected) {
+                    match rx.recv().await {
+                        Some(SessionEvent::Output(data)) => {
+                            seen.push_str(&String::from_utf8_lossy(&data))
+                        }
+                        other => panic!("session ended early: {other:?}"),
+                    }
+                }
+            })
+            .await;
+            assert!(answered.is_ok(), "no {expected} in {seen:?}");
+        }
+
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(file.exists() && running(pid));
+        manager.terminate_session("s").await.unwrap();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(!file.exists(), "kubeconfig outlived the session");
+        assert!(!running(pid), "shell outlived the session");
+        assert!(manager.get_session("s").await.is_none());
     }
 }

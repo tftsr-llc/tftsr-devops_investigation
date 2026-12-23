@@ -17,7 +17,9 @@ import {
   SquareTerminal,
 } from "lucide-react";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
-import { useBottomPanelStore, BottomPanelTabType } from "@/stores/bottomPanelStore";
+import { openTerminalTab } from "@/lib/terminalDock";
+import { useKubeconfigsChanged } from "@/hooks/useKubeconfigsChanged";
+import { isConnectable } from "@/lib/kubeconfigs";
 import { useKubernetesStore } from "@/stores/kubernetesStore";
 import {
   Select,
@@ -75,7 +77,6 @@ import {
   WorkloadOverview,
   CrdList,
 } from "@/components/Kubernetes";
-import { BottomPanel } from "@/components/BottomPanel";
 import type {
   KubeconfigInfo,
   NamespaceInfo,
@@ -440,15 +441,9 @@ export function KubernetesPage() {
   });
   const [isLoadingResources, setIsLoadingResources] = useState(false);
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
-  const openBottomPanelTab = useBottomPanelStore((s) => s.openTab);
   const handleNewTerminal = useCallback(() => {
-    openBottomPanelTab({
-      type: BottomPanelTabType.TERMINAL,
-      key: crypto.randomUUID(),
-      title: "Terminal",
-      data: {},
-    });
-  }, [openBottomPanelTab]);
+    openTerminalTab(selectedClusterId);
+  }, [selectedClusterId]);
   const [isPortForwardFormOpen, setIsPortForwardFormOpen] = useState(false);
   const [isNotificationsOpen, setIsNotificationsOpen] = useState(false);
   const [connectionError, setConnectionError] = useState<string | null>(null);
@@ -470,7 +465,14 @@ export function KubernetesPage() {
       if (!initializedRef.current) {
         initializedRef.current = true;
         const activeConfig = kubeconfigsData.find((c) => c.is_active);
-        const targetId = selectedClusterId ?? activeConfig?.id;
+        const selected = kubeconfigsData.find((c) => c.id === selectedClusterId);
+        if (selected && !isConnectable(selected)) {
+          useKubernetesStore.setState({ selectedClusterId: null });
+        }
+        const targetId =
+          selected && !isConnectable(selected)
+            ? activeConfig?.id
+            : (selectedClusterId ?? activeConfig?.id);
         if (targetId) {
           const err = await connectClusterFromKubeconfigCmd(targetId)
             .then(() => null)
@@ -490,6 +492,21 @@ export function KubernetesPage() {
   useEffect(() => {
     loadInitialData();
   }, [loadInitialData]);
+
+  // Pick up kubeconfigs imported from disk while the page is open.
+  const refreshKubeconfigs = useCallback(() => {
+    listKubeconfigsCmd()
+      .then((configs) => {
+        setKubeconfigs(configs);
+        const { selectedClusterId: current } = useKubernetesStore.getState();
+        const selected = configs.find((c) => c.id === current);
+        if (current && (!selected || !isConnectable(selected))) {
+          useKubernetesStore.setState({ selectedClusterId: null });
+        }
+      })
+      .catch(console.error);
+  }, []);
+  useKubeconfigsChanged(refreshKubeconfigs);
 
   // ── Load namespaces when cluster changes ──────────────────────────────────
 
@@ -1248,10 +1265,6 @@ export function KubernetesPage() {
           {renderContent()}
         </main>
       </div>
-
-      {/* Bottom dock panel — DevTools-style. Opens via store (e.g. via context menus,
-          ResourceActionMenu, etc.). When closed, renders nothing. */}
-      <BottomPanel />
 
       {/* Command Palette */}
       <CommandPalette
