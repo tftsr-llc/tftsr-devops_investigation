@@ -1,7 +1,9 @@
 use crate::kube::portforward::{PortForwardSession, PortForwardSessionConfig};
 use crate::kube::ClusterClient;
 use crate::shell::helm::locate_helm;
+use crate::shell::kubeconfig::write_kubeconfig_file;
 use crate::shell::kubectl::locate_kubectl;
+use crate::shell::session_kubeconfig::SessionKubeconfig;
 use crate::state::AppState;
 use lazy_static::lazy_static;
 use regex::Regex;
@@ -34,28 +36,10 @@ impl Drop for TempFileCleanup {
     }
 }
 
-/// Write kubeconfig content to a temp file with owner-only permissions (0600 on Unix).
-/// Kubeconfig files contain cluster credentials and must never be world-readable.
-fn write_secure_temp_file(path: &std::path::Path, content: &str) -> Result<(), String> {
-    #[cfg(unix)]
-    {
-        use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(path)
-            .map_err(|e| format!("Failed to create kubeconfig temp file: {e}"))?;
-        file.write_all(content.as_bytes())
-            .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))
-    }
-    #[cfg(not(unix))]
-    {
-        std::fs::write(path, content)
-            .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))
-    }
+/// Kubeconfig for a long-running kubectl, in the managed directory so that a
+/// crash cannot leave it behind for good.
+fn guarded_kubeconfig(content: &str) -> Result<SessionKubeconfig, String> {
+    crate::shell::session_kubeconfig::write(content)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -205,6 +189,17 @@ fn extract_server_url(content: &str) -> Result<String, String> {
         .ok_or_else(|| "Server URL not found in cluster".to_string())
 }
 
+/// Name and encrypted content of a kubeconfig about to be connected.
+fn stored_for_connect(db: &rusqlite::Connection, id: &str) -> Result<(String, String), String> {
+    crate::shell::kubeconfig_sync::require_chosen(db, id)?;
+    db.query_row(
+        "SELECT name, encrypted_content FROM kubeconfig_files WHERE id = ?1",
+        rusqlite::params![id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+    .map_err(|e| format!("Kubeconfig {id} not found in storage: {e}"))
+}
+
 /// Load a stored kubeconfig into the in-memory cluster map so all kube commands can use it.
 ///
 /// This bridges the kubeconfig_files table (encrypted storage) with the in-memory
@@ -218,12 +213,7 @@ pub async fn connect_cluster_from_kubeconfig(
     // Read name and encrypted content from DB
     let (name, encrypted_content) = {
         let db = state.db.lock().map_err(|e| e.to_string())?;
-        db.query_row(
-            "SELECT name, encrypted_content FROM kubeconfig_files WHERE id = ?1",
-            rusqlite::params![&id],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-        )
-        .map_err(|e| format!("Kubeconfig {id} not found in storage: {e}"))?
+        stored_for_connect(&db, &id)?
     };
 
     let content = crate::integrations::auth::decrypt_token(&encrypted_content)?;
@@ -333,7 +323,7 @@ pub async fn test_kubectl_connection(
     let temp_path = unique_kubeconfig_path(cluster_id);
     let _cleanup = TempFileCleanup(temp_path.clone());
 
-    write_secure_temp_file(&temp_path, kubeconfig_content.as_ref())
+    write_kubeconfig_file(&temp_path, kubeconfig_content.as_ref())
         .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))?;
 
     let kubectl_path = locate_kubectl()?;
@@ -483,7 +473,7 @@ pub async fn test_cluster_connection(
     let temp_path = unique_kubeconfig_path(&cluster_id);
     let _cleanup = TempFileCleanup(temp_path.clone());
 
-    write_secure_temp_file(&temp_path, kubeconfig_content)
+    write_kubeconfig_file(&temp_path, kubeconfig_content)
         .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))?;
 
     // Run kubectl cluster-info
@@ -533,7 +523,7 @@ pub async fn discover_pods(
     let temp_path = unique_kubeconfig_path(cluster_id);
     let _cleanup = TempFileCleanup(temp_path.clone());
 
-    write_secure_temp_file(&temp_path, kubeconfig_content)
+    write_kubeconfig_file(&temp_path, kubeconfig_content)
         .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))?;
 
     // Run kubectl get pods with full JSON output
@@ -657,10 +647,8 @@ pub async fn start_port_forward(
     );
 
     // Write kubeconfig to temp file
-    let temp_path = unique_kubeconfig_path(&request.cluster_id);
-
-    write_secure_temp_file(&temp_path, kubeconfig_content.as_ref())
-        .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))?;
+    let guard = guarded_kubeconfig(kubeconfig_content.as_ref())?;
+    let temp_path = guard.path().to_path_buf();
 
     // Build kubectl command
     let kubectl_path = locate_kubectl()?;
@@ -685,6 +673,7 @@ pub async fn start_port_forward(
         .arg(cluster.context.as_str())
         .arg("--kubeconfig")
         .arg(&temp_path)
+        .kill_on_drop(true)
         .spawn()
         .map_err(|e| format!("Failed to spawn kubectl: {e}"))?;
 
@@ -698,7 +687,7 @@ pub async fn start_port_forward(
         container: None,
         ports: vec![request.container_port],
         local_ports: vec![local_port],
-        temp_kubeconfig_path: Some(temp_path),
+        temp_kubeconfig_path: Some(guard.keep()),
     });
 
     // Store child handle in session - spawn background task to wait on child
@@ -986,7 +975,7 @@ pub async fn list_namespaces(
     let temp_path = unique_kubeconfig_path(cluster_id);
     let _cleanup = TempFileCleanup(temp_path.clone());
 
-    write_secure_temp_file(&temp_path, kubeconfig_content)
+    write_kubeconfig_file(&temp_path, kubeconfig_content)
         .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))?;
 
     let kubectl_path = locate_kubectl()?;
@@ -1069,7 +1058,7 @@ pub async fn list_pods(
     let temp_path = unique_kubeconfig_path(cluster_id);
     let _cleanup = TempFileCleanup(temp_path.clone());
 
-    write_secure_temp_file(&temp_path, kubeconfig_content)
+    write_kubeconfig_file(&temp_path, kubeconfig_content)
         .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))?;
 
     let kubectl_path = locate_kubectl()?;
@@ -1229,7 +1218,7 @@ pub async fn list_services(
     let temp_path = unique_kubeconfig_path(cluster_id);
     let _cleanup = TempFileCleanup(temp_path.clone());
 
-    write_secure_temp_file(&temp_path, kubeconfig_content)
+    write_kubeconfig_file(&temp_path, kubeconfig_content)
         .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))?;
 
     let kubectl_path = locate_kubectl()?;
@@ -1388,7 +1377,7 @@ pub async fn list_deployments(
     let temp_path = unique_kubeconfig_path(cluster_id);
     let _cleanup = TempFileCleanup(temp_path.clone());
 
-    write_secure_temp_file(&temp_path, kubeconfig_content)
+    write_kubeconfig_file(&temp_path, kubeconfig_content)
         .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))?;
 
     let kubectl_path = locate_kubectl()?;
@@ -1523,7 +1512,7 @@ pub async fn list_statefulsets(
     let temp_path = unique_kubeconfig_path(cluster_id);
     let _cleanup = TempFileCleanup(temp_path.clone());
 
-    write_secure_temp_file(&temp_path, kubeconfig_content)
+    write_kubeconfig_file(&temp_path, kubeconfig_content)
         .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))?;
 
     let kubectl_path = locate_kubectl()?;
@@ -1642,7 +1631,7 @@ pub async fn list_daemonsets(
     let temp_path = unique_kubeconfig_path(cluster_id);
     let _cleanup = TempFileCleanup(temp_path.clone());
 
-    write_secure_temp_file(&temp_path, kubeconfig_content)
+    write_kubeconfig_file(&temp_path, kubeconfig_content)
         .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))?;
 
     let kubectl_path = locate_kubectl()?;
@@ -1811,7 +1800,7 @@ pub async fn get_pod_logs(
     let temp_path = unique_kubeconfig_path(cluster_id);
     let _cleanup = TempFileCleanup(temp_path.clone());
 
-    write_secure_temp_file(&temp_path, kubeconfig_content)
+    write_kubeconfig_file(&temp_path, kubeconfig_content)
         .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))?;
 
     let kubectl_path = locate_kubectl()?;
@@ -1861,7 +1850,7 @@ pub async fn scale_deployment(
     let temp_path = unique_kubeconfig_path(cluster_id);
     let _cleanup = TempFileCleanup(temp_path.clone());
 
-    write_secure_temp_file(&temp_path, kubeconfig_content)
+    write_kubeconfig_file(&temp_path, kubeconfig_content)
         .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))?;
 
     let kubectl_path = locate_kubectl()?;
@@ -1909,7 +1898,7 @@ pub async fn restart_deployment(
     let temp_path = unique_kubeconfig_path(cluster_id);
     let _cleanup = TempFileCleanup(temp_path.clone());
 
-    write_secure_temp_file(&temp_path, kubeconfig_content)
+    write_kubeconfig_file(&temp_path, kubeconfig_content)
         .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))?;
 
     let kubectl_path = locate_kubectl()?;
@@ -1957,7 +1946,7 @@ pub async fn delete_resource(
     let temp_path = unique_kubeconfig_path(cluster_id);
     let _cleanup = TempFileCleanup(temp_path.clone());
 
-    write_secure_temp_file(&temp_path, kubeconfig_content)
+    write_kubeconfig_file(&temp_path, kubeconfig_content)
         .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))?;
 
     let kubectl_path = locate_kubectl()?;
@@ -2006,7 +1995,7 @@ pub async fn exec_pod(
     let temp_path = unique_kubeconfig_path(cluster_id);
     let _cleanup = TempFileCleanup(temp_path.clone());
 
-    write_secure_temp_file(&temp_path, kubeconfig_content)
+    write_kubeconfig_file(&temp_path, kubeconfig_content)
         .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))?;
 
     let kubectl_path = locate_kubectl()?;
@@ -2284,7 +2273,7 @@ pub async fn list_replicasets(
     let temp_path = unique_kubeconfig_path(cluster_id);
     let _cleanup = TempFileCleanup(temp_path.clone());
 
-    write_secure_temp_file(&temp_path, kubeconfig_content)
+    write_kubeconfig_file(&temp_path, kubeconfig_content)
         .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))?;
 
     let kubectl_path = locate_kubectl()?;
@@ -2403,7 +2392,7 @@ pub async fn list_jobs(
     let temp_path = unique_kubeconfig_path(cluster_id);
     let _cleanup = TempFileCleanup(temp_path.clone());
 
-    write_secure_temp_file(&temp_path, kubeconfig_content)
+    write_kubeconfig_file(&temp_path, kubeconfig_content)
         .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))?;
 
     let kubectl_path = locate_kubectl()?;
@@ -2560,7 +2549,7 @@ pub async fn list_cronjobs(
     let temp_path = unique_kubeconfig_path(cluster_id);
     let _cleanup = TempFileCleanup(temp_path.clone());
 
-    write_secure_temp_file(&temp_path, kubeconfig_content)
+    write_kubeconfig_file(&temp_path, kubeconfig_content)
         .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))?;
 
     let kubectl_path = locate_kubectl()?;
@@ -2688,7 +2677,7 @@ pub async fn list_configmaps(
     let temp_path = unique_kubeconfig_path(cluster_id);
     let _cleanup = TempFileCleanup(temp_path.clone());
 
-    write_secure_temp_file(&temp_path, kubeconfig_content)
+    write_kubeconfig_file(&temp_path, kubeconfig_content)
         .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))?;
 
     let kubectl_path = locate_kubectl()?;
@@ -2787,7 +2776,7 @@ pub async fn list_secrets(
     let temp_path = unique_kubeconfig_path(cluster_id);
     let _cleanup = TempFileCleanup(temp_path.clone());
 
-    write_secure_temp_file(&temp_path, kubeconfig_content)
+    write_kubeconfig_file(&temp_path, kubeconfig_content)
         .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))?;
 
     let kubectl_path = locate_kubectl()?;
@@ -2892,7 +2881,7 @@ pub async fn list_nodes(
     let temp_path = unique_kubeconfig_path(cluster_id);
     let _cleanup = TempFileCleanup(temp_path.clone());
 
-    write_secure_temp_file(&temp_path, kubeconfig_content)
+    write_kubeconfig_file(&temp_path, kubeconfig_content)
         .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))?;
 
     let kubectl_path = locate_kubectl()?;
@@ -3081,7 +3070,7 @@ pub async fn list_events(
     let temp_path = unique_kubeconfig_path(cluster_id);
     let _cleanup = TempFileCleanup(temp_path.clone());
 
-    write_secure_temp_file(&temp_path, kubeconfig_content)
+    write_kubeconfig_file(&temp_path, kubeconfig_content)
         .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))?;
 
     let kubectl_path = locate_kubectl()?;
@@ -3211,7 +3200,7 @@ pub async fn list_ingresses(
     let temp_path = unique_kubeconfig_path(cluster_id);
     let _cleanup = TempFileCleanup(temp_path.clone());
 
-    write_secure_temp_file(&temp_path, kubeconfig_content)
+    write_kubeconfig_file(&temp_path, kubeconfig_content)
         .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))?;
 
     let kubectl_path = locate_kubectl()?;
@@ -3338,7 +3327,7 @@ pub async fn list_persistentvolumeclaims(
     let temp_path = unique_kubeconfig_path(cluster_id);
     let _cleanup = TempFileCleanup(temp_path.clone());
 
-    write_secure_temp_file(&temp_path, kubeconfig_content)
+    write_kubeconfig_file(&temp_path, kubeconfig_content)
         .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))?;
 
     let kubectl_path = locate_kubectl()?;
@@ -3469,7 +3458,7 @@ pub async fn list_persistentvolumes(
     let temp_path = unique_kubeconfig_path(cluster_id);
     let _cleanup = TempFileCleanup(temp_path.clone());
 
-    write_secure_temp_file(&temp_path, kubeconfig_content)
+    write_kubeconfig_file(&temp_path, kubeconfig_content)
         .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))?;
 
     let kubectl_path = locate_kubectl()?;
@@ -3596,7 +3585,7 @@ pub async fn list_serviceaccounts(
     let temp_path = unique_kubeconfig_path(cluster_id);
     let _cleanup = TempFileCleanup(temp_path.clone());
 
-    write_secure_temp_file(&temp_path, kubeconfig_content)
+    write_kubeconfig_file(&temp_path, kubeconfig_content)
         .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))?;
 
     let kubectl_path = locate_kubectl()?;
@@ -3695,7 +3684,7 @@ pub async fn list_roles(
     let temp_path = unique_kubeconfig_path(cluster_id);
     let _cleanup = TempFileCleanup(temp_path.clone());
 
-    write_secure_temp_file(&temp_path, kubeconfig_content)
+    write_kubeconfig_file(&temp_path, kubeconfig_content)
         .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))?;
 
     let kubectl_path = locate_kubectl()?;
@@ -3786,7 +3775,7 @@ pub async fn list_clusterroles(
     let temp_path = unique_kubeconfig_path(cluster_id);
     let _cleanup = TempFileCleanup(temp_path.clone());
 
-    write_secure_temp_file(&temp_path, kubeconfig_content)
+    write_kubeconfig_file(&temp_path, kubeconfig_content)
         .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))?;
 
     let kubectl_path = locate_kubectl()?;
@@ -3862,7 +3851,7 @@ pub async fn list_rolebindings(
     let temp_path = unique_kubeconfig_path(cluster_id);
     let _cleanup = TempFileCleanup(temp_path.clone());
 
-    write_secure_temp_file(&temp_path, kubeconfig_content)
+    write_kubeconfig_file(&temp_path, kubeconfig_content)
         .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))?;
 
     let kubectl_path = locate_kubectl()?;
@@ -3961,7 +3950,7 @@ pub async fn list_clusterrolebindings(
     let temp_path = unique_kubeconfig_path(cluster_id);
     let _cleanup = TempFileCleanup(temp_path.clone());
 
-    write_secure_temp_file(&temp_path, kubeconfig_content)
+    write_kubeconfig_file(&temp_path, kubeconfig_content)
         .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))?;
 
     let kubectl_path = locate_kubectl()?;
@@ -4048,7 +4037,7 @@ pub async fn list_horizontalpodautoscalers(
     let temp_path = unique_kubeconfig_path(cluster_id);
     let _cleanup = TempFileCleanup(temp_path.clone());
 
-    write_secure_temp_file(&temp_path, kubeconfig_content)
+    write_kubeconfig_file(&temp_path, kubeconfig_content)
         .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))?;
 
     let kubectl_path = locate_kubectl()?;
@@ -4167,7 +4156,7 @@ pub async fn list_storageclasses(
     let temp_path = unique_kubeconfig_path(cluster_id);
     let _cleanup = TempFileCleanup(temp_path.clone());
 
-    write_secure_temp_file(&temp_path, kubeconfig_content)
+    write_kubeconfig_file(&temp_path, kubeconfig_content)
         .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))?;
 
     let kubectl_path = locate_kubectl()?;
@@ -4273,7 +4262,7 @@ pub async fn list_networkpolicies(
     let temp_path = unique_kubeconfig_path(cluster_id);
     let _cleanup = TempFileCleanup(temp_path.clone());
 
-    write_secure_temp_file(&temp_path, kubeconfig_content)
+    write_kubeconfig_file(&temp_path, kubeconfig_content)
         .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))?;
 
     let kubectl_path = locate_kubectl()?;
@@ -4385,7 +4374,7 @@ pub async fn list_resourcequotas(
     let temp_path = unique_kubeconfig_path(cluster_id);
     let _cleanup = TempFileCleanup(temp_path.clone());
 
-    write_secure_temp_file(&temp_path, kubeconfig_content)
+    write_kubeconfig_file(&temp_path, kubeconfig_content)
         .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))?;
 
     let kubectl_path = locate_kubectl()?;
@@ -4507,7 +4496,7 @@ pub async fn list_limitranges(
     let temp_path = unique_kubeconfig_path(cluster_id);
     let _cleanup = TempFileCleanup(temp_path.clone());
 
-    write_secure_temp_file(&temp_path, kubeconfig_content)
+    write_kubeconfig_file(&temp_path, kubeconfig_content)
         .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))?;
 
     let kubectl_path = locate_kubectl()?;
@@ -4607,7 +4596,7 @@ pub async fn cordon_node(
     let temp_path = unique_kubeconfig_path(cluster_id);
     let _cleanup = TempFileCleanup(temp_path.clone());
 
-    write_secure_temp_file(&temp_path, kubeconfig_content)
+    write_kubeconfig_file(&temp_path, kubeconfig_content)
         .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))?;
 
     let kubectl_path = locate_kubectl()?;
@@ -4649,7 +4638,7 @@ pub async fn uncordon_node(
     let temp_path = unique_kubeconfig_path(cluster_id);
     let _cleanup = TempFileCleanup(temp_path.clone());
 
-    write_secure_temp_file(&temp_path, kubeconfig_content)
+    write_kubeconfig_file(&temp_path, kubeconfig_content)
         .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))?;
 
     let kubectl_path = locate_kubectl()?;
@@ -4691,7 +4680,7 @@ pub async fn drain_node(
     let temp_path = unique_kubeconfig_path(cluster_id);
     let _cleanup = TempFileCleanup(temp_path.clone());
 
-    write_secure_temp_file(&temp_path, kubeconfig_content)
+    write_kubeconfig_file(&temp_path, kubeconfig_content)
         .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))?;
 
     let kubectl_path = locate_kubectl()?;
@@ -4737,7 +4726,7 @@ pub async fn rollback_deployment(
     let temp_path = unique_kubeconfig_path(cluster_id);
     let _cleanup = TempFileCleanup(temp_path.clone());
 
-    write_secure_temp_file(&temp_path, kubeconfig_content)
+    write_kubeconfig_file(&temp_path, kubeconfig_content)
         .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))?;
 
     let kubectl_path = locate_kubectl()?;
@@ -4785,7 +4774,7 @@ pub async fn create_resource(
     let temp_path = unique_kubeconfig_path(cluster_id);
     let _cleanup = TempFileCleanup(temp_path.clone());
 
-    write_secure_temp_file(&temp_path, kubeconfig_content)
+    write_kubeconfig_file(&temp_path, kubeconfig_content)
         .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))?;
 
     let kubectl_path = locate_kubectl()?;
@@ -4849,7 +4838,7 @@ pub async fn edit_resource(
     let temp_path = unique_kubeconfig_path(cluster_id);
     let _cleanup = TempFileCleanup(temp_path.clone());
 
-    write_secure_temp_file(&temp_path, kubeconfig_content)
+    write_kubeconfig_file(&temp_path, kubeconfig_content)
         .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))?;
 
     let kubectl_path = locate_kubectl()?;
@@ -5123,7 +5112,7 @@ pub async fn list_replicationcontrollers(
     let temp_path = unique_kubeconfig_path(cluster_id);
     let _cleanup = TempFileCleanup(temp_path.clone());
 
-    write_secure_temp_file(&temp_path, kubeconfig_content)
+    write_kubeconfig_file(&temp_path, kubeconfig_content)
         .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))?;
 
     let kubectl_path = locate_kubectl()?;
@@ -5248,7 +5237,7 @@ pub async fn list_poddisruptionbudgets(
     let temp_path = unique_kubeconfig_path(cluster_id);
     let _cleanup = TempFileCleanup(temp_path.clone());
 
-    write_secure_temp_file(&temp_path, kubeconfig_content)
+    write_kubeconfig_file(&temp_path, kubeconfig_content)
         .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))?;
 
     let kubectl_path = locate_kubectl()?;
@@ -5364,7 +5353,7 @@ pub async fn list_priorityclasses(
     let temp_path = unique_kubeconfig_path(cluster_id);
     let _cleanup = TempFileCleanup(temp_path.clone());
 
-    write_secure_temp_file(&temp_path, kubeconfig_content)
+    write_kubeconfig_file(&temp_path, kubeconfig_content)
         .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))?;
 
     let kubectl_path = locate_kubectl()?;
@@ -5462,7 +5451,7 @@ pub async fn list_runtimeclasses(
     let temp_path = unique_kubeconfig_path(cluster_id);
     let _cleanup = TempFileCleanup(temp_path.clone());
 
-    write_secure_temp_file(&temp_path, kubeconfig_content)
+    write_kubeconfig_file(&temp_path, kubeconfig_content)
         .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))?;
 
     let kubectl_path = locate_kubectl()?;
@@ -5548,7 +5537,7 @@ pub async fn list_leases(
     let temp_path = unique_kubeconfig_path(cluster_id);
     let _cleanup = TempFileCleanup(temp_path.clone());
 
-    write_secure_temp_file(&temp_path, kubeconfig_content)
+    write_kubeconfig_file(&temp_path, kubeconfig_content)
         .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))?;
 
     let kubectl_path = locate_kubectl()?;
@@ -5651,7 +5640,7 @@ pub async fn list_mutatingwebhookconfigurations(
     let temp_path = unique_kubeconfig_path(cluster_id);
     let _cleanup = TempFileCleanup(temp_path.clone());
 
-    write_secure_temp_file(&temp_path, kubeconfig_content)
+    write_kubeconfig_file(&temp_path, kubeconfig_content)
         .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))?;
 
     let kubectl_path = locate_kubectl()?;
@@ -5742,7 +5731,7 @@ pub async fn list_validatingwebhookconfigurations(
     let temp_path = unique_kubeconfig_path(cluster_id);
     let _cleanup = TempFileCleanup(temp_path.clone());
 
-    write_secure_temp_file(&temp_path, kubeconfig_content)
+    write_kubeconfig_file(&temp_path, kubeconfig_content)
         .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))?;
 
     let kubectl_path = locate_kubectl()?;
@@ -5834,7 +5823,7 @@ pub async fn list_endpoints(
     let temp_path = unique_kubeconfig_path(cluster_id);
     let _cleanup = TempFileCleanup(temp_path.clone());
 
-    write_secure_temp_file(&temp_path, kubeconfig_content)
+    write_kubeconfig_file(&temp_path, kubeconfig_content)
         .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))?;
 
     let kubectl_path = locate_kubectl()?;
@@ -5950,7 +5939,7 @@ pub async fn list_endpointslices(
     let temp_path = unique_kubeconfig_path(cluster_id);
     let _cleanup = TempFileCleanup(temp_path.clone());
 
-    write_secure_temp_file(&temp_path, kubeconfig_content)
+    write_kubeconfig_file(&temp_path, kubeconfig_content)
         .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))?;
 
     let kubectl_path = locate_kubectl()?;
@@ -6073,7 +6062,7 @@ pub async fn list_ingressclasses(
     let temp_path = unique_kubeconfig_path(cluster_id);
     let _cleanup = TempFileCleanup(temp_path.clone());
 
-    write_secure_temp_file(&temp_path, kubeconfig_content)
+    write_kubeconfig_file(&temp_path, kubeconfig_content)
         .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))?;
 
     let kubectl_path = locate_kubectl()?;
@@ -6174,7 +6163,7 @@ pub async fn list_namespaces_resource(
     let temp_path = unique_kubeconfig_path(cluster_id);
     let _cleanup = TempFileCleanup(temp_path.clone());
 
-    write_secure_temp_file(&temp_path, kubeconfig_content)
+    write_kubeconfig_file(&temp_path, kubeconfig_content)
         .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))?;
 
     let kubectl_path = locate_kubectl()?;
@@ -6260,7 +6249,7 @@ pub async fn list_crds(
     let temp_path = unique_kubeconfig_path(cluster_id);
     let _cleanup = TempFileCleanup(temp_path.clone());
 
-    write_secure_temp_file(&temp_path, kubeconfig_content)
+    write_kubeconfig_file(&temp_path, kubeconfig_content)
         .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))?;
 
     let kubectl_path = locate_kubectl()?;
@@ -6463,7 +6452,7 @@ pub async fn list_custom_resources(
     let temp_path = unique_kubeconfig_path(&cluster_id);
     let _cleanup = TempFileCleanup(temp_path.clone());
 
-    write_secure_temp_file(&temp_path, kubeconfig_content)
+    write_kubeconfig_file(&temp_path, kubeconfig_content)
         .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))?;
 
     let kubectl_path = locate_kubectl()?;
@@ -6596,7 +6585,7 @@ pub async fn force_delete_resource(
     let temp_path = unique_kubeconfig_path(&cluster_id);
     let _cleanup = TempFileCleanup(temp_path.clone());
 
-    write_secure_temp_file(&temp_path, kubeconfig_content)
+    write_kubeconfig_file(&temp_path, kubeconfig_content)
         .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))?;
 
     let kubectl_path = locate_kubectl()?;
@@ -6655,7 +6644,7 @@ pub async fn describe_resource(
     let temp_path = unique_kubeconfig_path(cluster_id);
     let _cleanup = TempFileCleanup(temp_path.clone());
 
-    write_secure_temp_file(&temp_path, kubeconfig_content)
+    write_kubeconfig_file(&temp_path, kubeconfig_content)
         .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))?;
 
     let kubectl_path = locate_kubectl()?;
@@ -6710,7 +6699,7 @@ pub async fn get_resource_yaml(
     let temp_path = unique_kubeconfig_path(cluster_id);
     let _cleanup = TempFileCleanup(temp_path.clone());
 
-    write_secure_temp_file(&temp_path, kubeconfig_content)
+    write_kubeconfig_file(&temp_path, kubeconfig_content)
         .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))?;
 
     let kubectl_path = locate_kubectl()?;
@@ -6765,7 +6754,7 @@ pub async fn attach_pod(
     let temp_path = unique_kubeconfig_path(&cluster_id);
     let _cleanup = TempFileCleanup(temp_path.clone());
 
-    write_secure_temp_file(&temp_path, kubeconfig_content)
+    write_kubeconfig_file(&temp_path, kubeconfig_content)
         .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))?;
 
     let kubectl_path = locate_kubectl()?;
@@ -6833,7 +6822,7 @@ pub async fn restart_statefulset(
     let temp_path = unique_kubeconfig_path(cluster_id);
     let _cleanup = TempFileCleanup(temp_path.clone());
 
-    write_secure_temp_file(&temp_path, kubeconfig_content)
+    write_kubeconfig_file(&temp_path, kubeconfig_content)
         .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))?;
 
     let kubectl_path = locate_kubectl()?;
@@ -6881,7 +6870,7 @@ pub async fn restart_daemonset(
     let temp_path = unique_kubeconfig_path(cluster_id);
     let _cleanup = TempFileCleanup(temp_path.clone());
 
-    write_secure_temp_file(&temp_path, kubeconfig_content)
+    write_kubeconfig_file(&temp_path, kubeconfig_content)
         .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))?;
 
     let kubectl_path = locate_kubectl()?;
@@ -6930,7 +6919,7 @@ pub async fn scale_statefulset(
     let temp_path = unique_kubeconfig_path(cluster_id);
     let _cleanup = TempFileCleanup(temp_path.clone());
 
-    write_secure_temp_file(&temp_path, kubeconfig_content)
+    write_kubeconfig_file(&temp_path, kubeconfig_content)
         .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))?;
 
     let kubectl_path = locate_kubectl()?;
@@ -6979,7 +6968,7 @@ pub async fn scale_replicaset(
     let temp_path = unique_kubeconfig_path(cluster_id);
     let _cleanup = TempFileCleanup(temp_path.clone());
 
-    write_secure_temp_file(&temp_path, kubeconfig_content)
+    write_kubeconfig_file(&temp_path, kubeconfig_content)
         .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))?;
 
     let kubectl_path = locate_kubectl()?;
@@ -7028,7 +7017,7 @@ pub async fn scale_replicationcontroller(
     let temp_path = unique_kubeconfig_path(cluster_id);
     let _cleanup = TempFileCleanup(temp_path.clone());
 
-    write_secure_temp_file(&temp_path, kubeconfig_content)
+    write_kubeconfig_file(&temp_path, kubeconfig_content)
         .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))?;
 
     let kubectl_path = locate_kubectl()?;
@@ -7076,7 +7065,7 @@ pub async fn suspend_cronjob(
     let temp_path = unique_kubeconfig_path(cluster_id);
     let _cleanup = TempFileCleanup(temp_path.clone());
 
-    write_secure_temp_file(&temp_path, kubeconfig_content)
+    write_kubeconfig_file(&temp_path, kubeconfig_content)
         .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))?;
 
     let kubectl_path = locate_kubectl()?;
@@ -7125,7 +7114,7 @@ pub async fn resume_cronjob(
     let temp_path = unique_kubeconfig_path(cluster_id);
     let _cleanup = TempFileCleanup(temp_path.clone());
 
-    write_secure_temp_file(&temp_path, kubeconfig_content)
+    write_kubeconfig_file(&temp_path, kubeconfig_content)
         .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))?;
 
     let kubectl_path = locate_kubectl()?;
@@ -7174,7 +7163,7 @@ pub async fn trigger_cronjob(
     let temp_path = unique_kubeconfig_path(cluster_id);
     let _cleanup = TempFileCleanup(temp_path.clone());
 
-    write_secure_temp_file(&temp_path, kubeconfig_content)
+    write_kubeconfig_file(&temp_path, kubeconfig_content)
         .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))?;
 
     let kubectl_path = locate_kubectl()?;
@@ -7226,7 +7215,7 @@ pub async fn create_namespace(
     let temp_path = unique_kubeconfig_path(&cluster_id);
     let _cleanup = TempFileCleanup(temp_path.clone());
 
-    write_secure_temp_file(&temp_path, kubeconfig_content)
+    write_kubeconfig_file(&temp_path, kubeconfig_content)
         .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))?;
 
     let kubectl_path = locate_kubectl()?;
@@ -7273,7 +7262,7 @@ pub async fn delete_namespace(
     let temp_path = unique_kubeconfig_path(&cluster_id);
     let _cleanup = TempFileCleanup(temp_path.clone());
 
-    write_secure_temp_file(&temp_path, kubeconfig_content)
+    write_kubeconfig_file(&temp_path, kubeconfig_content)
         .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))?;
 
     let kubectl_path = locate_kubectl()?;
@@ -7343,14 +7332,14 @@ pub async fn stream_pod_logs(
 
     let (kubeconfig_arc, context) = kubeconfig_content;
 
-    let temp_path = unique_kubeconfig_path(config.cluster_id);
-
-    write_secure_temp_file(&temp_path, kubeconfig_arc.as_ref())
-        .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))?;
+    let guard = guarded_kubeconfig(kubeconfig_arc.as_ref())?;
+    let temp_path = guard.path().to_path_buf();
 
     let kubectl_path = locate_kubectl()?;
 
     let mut cmd = Command::new(kubectl_path);
+    // Stopping the stream aborts the task, which must take kubectl with it.
+    cmd.kill_on_drop(true);
     cmd.arg("logs")
         .arg(&config.pod_name)
         .arg("-n")
@@ -7392,7 +7381,7 @@ pub async fn stream_pod_logs(
     let app_handle_clone = app_handle.clone();
 
     let task = tokio::spawn(async move {
-        let _cleanup = TempFileCleanup(temp_path);
+        let _cleanup = guard;
 
         use tokio::io::{AsyncBufReadExt, BufReader};
         let reader = BufReader::new(stdout);
@@ -7739,7 +7728,7 @@ pub async fn helm_list_releases(
     let temp_path = unique_kubeconfig_path(cluster_id);
     let _cleanup = TempFileCleanup(temp_path.clone());
 
-    write_secure_temp_file(&temp_path, kubeconfig_arc.as_ref())
+    write_kubeconfig_file(&temp_path, kubeconfig_arc.as_ref())
         .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))?;
 
     let helm_path = locate_helm()?;
@@ -7863,7 +7852,7 @@ pub async fn helm_uninstall(
     let temp_path = unique_kubeconfig_path(&cluster_id);
     let _cleanup = TempFileCleanup(temp_path.clone());
 
-    write_secure_temp_file(&temp_path, kubeconfig_arc.as_ref())
+    write_kubeconfig_file(&temp_path, kubeconfig_arc.as_ref())
         .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))?;
 
     let helm_path = locate_helm()?;
@@ -7915,7 +7904,7 @@ pub async fn helm_rollback(
     let temp_path = unique_kubeconfig_path(&cluster_id);
     let _cleanup = TempFileCleanup(temp_path.clone());
 
-    write_secure_temp_file(&temp_path, kubeconfig_arc.as_ref())
+    write_kubeconfig_file(&temp_path, kubeconfig_arc.as_ref())
         .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))?;
 
     let helm_path = locate_helm()?;
@@ -8254,5 +8243,52 @@ mod guard_completeness_tests {
             ungated.is_empty(),
             "Kubernetes commands missing a guard::require(Entitlement::Kubernetes): {ungated:?}"
         );
+    }
+
+    #[test]
+    fn test_long_running_kubeconfigs_live_in_the_managed_directory() {
+        use super::guarded_kubeconfig;
+        let base = std::env::temp_dir().join(format!("tftsr-test-{}", uuid::Uuid::now_v7()));
+        crate::shell::session_kubeconfig::init(&base).unwrap();
+        let managed = crate::shell::session_kubeconfig::instance_dir().unwrap();
+
+        let guard = guarded_kubeconfig("a: b").unwrap();
+        let path = guard.path().to_path_buf();
+        assert_eq!(path.parent(), Some(managed));
+        drop(guard);
+        assert!(!path.exists(), "an early return must not leak the file");
+
+        let kept = guarded_kubeconfig("a: b").unwrap().keep();
+        assert!(kept.exists());
+        std::fs::remove_file(kept).unwrap();
+    }
+
+    #[test]
+    fn test_connect_refuses_an_imported_kubeconfig_that_is_not_active() {
+        use super::stored_for_connect;
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::db::migrations::run_migrations(&conn).unwrap();
+        conn.execute_batch(
+            "INSERT INTO kubeconfig_files (id, name, encrypted_content, context, source_path)
+             VALUES ('imported', 'imported', 'enc', 'c', '/k/config');
+             INSERT INTO kubeconfig_files (id, name, encrypted_content, context)
+             VALUES ('manual', 'manual', 'enc', 'c');",
+        )
+        .unwrap();
+        assert!(stored_for_connect(&conn, "imported")
+            .unwrap_err()
+            .contains("Activate"));
+        assert!(stored_for_connect(&conn, "manual").is_ok());
+        crate::shell::kubeconfig_sync::activate(&conn, "imported").unwrap();
+        assert!(stored_for_connect(&conn, "imported").is_ok());
+    }
+
+    #[test]
+    fn test_temp_file_cleanup_removes_the_file_on_drop() {
+        use super::{unique_kubeconfig_path, TempFileCleanup};
+        let path = unique_kubeconfig_path("cleanup-test");
+        std::fs::write(&path, "secret").unwrap();
+        drop(TempFileCleanup(path.clone()));
+        assert!(!path.exists());
     }
 }

@@ -7,6 +7,8 @@ import {
   MAX_PANEL_HEIGHT,
   type BottomPanelTab,
 } from "@/stores/bottomPanelStore";
+import { useKubernetesStore } from "@/stores/kubernetesStore";
+import { openTerminalTab } from "@/lib/terminalDock";
 import { BottomPanelManager } from "./BottomPanelManager";
 import { LogsTab, type LogsTabData } from "./dock/LogsTab";
 import { TerminalTab, type TerminalTabData } from "./dock/TerminalTab";
@@ -33,16 +35,14 @@ export function BottomPanel() {
   const closeTab = useBottomPanelStore((s) => s.closeTab);
   const nextTab = useBottomPanelStore((s) => s.nextTab);
   const previousTab = useBottomPanelStore((s) => s.previousTab);
-  const openTab = useBottomPanelStore((s) => s.openTab);
+  const selectedClusterId = useKubernetesStore((s) => s.selectedClusterId);
 
+  // A new shell follows the cluster the user is looking at: that of the active
+  // tab (e.g. its logs) if it has one, otherwise the connected cluster.
   const handleNewTerminal = useCallback(() => {
-    openTab({
-      type: BottomPanelTabType.TERMINAL,
-      key: crypto.randomUUID(),
-      title: "Terminal",
-      data: {},
-    });
-  }, [openTab]);
+    const data = tabs.find((t) => t.id === activeTabId)?.data;
+    openTerminalTab(data?.clusterId ?? data?.kubeconfigId ?? selectedClusterId);
+  }, [tabs, activeTabId, selectedClusterId]);
 
   const dragStateRef = useRef<{ startY: number; startHeight: number } | null>(null);
 
@@ -79,10 +79,7 @@ export function BottomPanel() {
       // not destroy the tab out from under the user's typing.
       if (e.ctrlKey && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "w") {
         const activeTab = tabs.find((t) => t.id === activeTabId);
-        if (
-          activeTab?.type === BottomPanelTabType.TERMINAL ||
-          activeTab?.type === BottomPanelTabType.LOCAL_TERMINAL
-        ) {
+        if (activeTab && isTerminal(activeTab)) {
           return;
         }
         e.preventDefault();
@@ -138,7 +135,7 @@ export function BottomPanel() {
 
       {/* Tab strip */}
       <div className="flex items-stretch border-b border-border bg-card flex-shrink-0">
-        <BottomPanelManager className="flex-1" />
+        <BottomPanelManager />
         <button
           type="button"
           aria-label="New terminal"
@@ -152,17 +149,35 @@ export function BottomPanel() {
           type="button"
           aria-label="Hide bottom panel"
           onClick={closePanel}
-          className="px-2 text-muted-foreground hover:text-foreground hover:bg-accent transition-colors"
+          className="ml-auto px-2 text-muted-foreground hover:text-foreground hover:bg-accent transition-colors"
         >
           <ChevronDown className="w-4 h-4" />
         </button>
       </div>
 
-      {/* Active tab content */}
-      <div className="flex-1 overflow-hidden min-h-0 bg-background">
-        <TabContent tab={activeTab} onClose={closeTab} />
+      {/* Tab content. Terminals stay mounted while another tab is shown,
+          because unmounting one ends its shell session. They are hidden with
+          `invisible` (not `display:none`) so xterm keeps its dimensions. */}
+      <div className="relative flex-1 overflow-hidden min-h-0 bg-background">
+        {tabs
+          .filter((t) => t.id === activeTab.id || isTerminal(t))
+          .map((t) => (
+            <div
+              key={t.id}
+              className="absolute inset-0"
+              style={t.id !== activeTab.id ? { visibility: "hidden" } : undefined}
+            >
+              <TabContent tab={t} onClose={closeTab} />
+            </div>
+          ))}
       </div>
     </div>
+  );
+}
+
+function isTerminal(tab: BottomPanelTab): boolean {
+  return (
+    tab.type === BottomPanelTabType.TERMINAL || tab.type === BottomPanelTabType.LOCAL_TERMINAL
   );
 }
 

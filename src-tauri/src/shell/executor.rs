@@ -6,9 +6,10 @@
 // - PII detection and audit logging
 // - Timeout protection
 
-use crate::shell::classifier::{CommandClassifier, CommandTier};
+use crate::shell::classifier::{mentions_kubectl, tokenize, CommandClassifier, CommandTier};
 use crate::state::{AppState, ApprovalResponse};
 use rusqlite::params;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use tauri::Emitter;
 
@@ -16,6 +17,41 @@ pub use crate::shell::kubectl::CommandOutput;
 
 const APPROVAL_TIMEOUT: Duration = Duration::from_secs(60);
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// A shell word: double-quoted, single-quoted, or bare.
+const SECRET_VALUE: &str = r#"(?:"(?:[^"\\]|\\.)*"|'[^']*'|[^\s;|&<>"']+)"#;
+
+lazy_static::lazy_static! {
+    static ref SECRET_PATTERNS: Vec<regex::Regex> = [
+        // --token x, --password=x, --client-secret x, --from-literal=k=v
+        r#"(?i)((?:^|[\s"'])--?(?:[a-z0-9-]*(?:token|password|passwd|secret|api-?key|client-key-data)|from-literal)(?:=|\s+))VALUE"#,
+        // PGPASSWORD=x, API_TOKEN=x
+        r#"(?i)(\b[a-z0-9_]*(?:token|password|passwd|secret|api_?key)[a-z0-9_]*=)VALUE"#,
+        // curl -u user:x
+        r#"((?:^|\s)(?:-u|--user)(?:=|\s+)["']?[^\s:"']+:)[^\s"';|&]+"#,
+        // Authorization headers
+        r#"(?i)(\b(?:bearer|authorization:\s*(?:basic|token|apikey))\s+)[^\s"';]+"#,
+        // scheme://user:x@host
+        r#"(://[^/\s:@"']+:)[^@\s/"']+"#,
+        // Tools whose short flags carry a password
+        r#"(\b(?:sshpass|docker\s+login)\b[^;|&]*?\s-p\s*)VALUE"#,
+        r#"(\bldap[a-z]+\b[^;|&]*?\s-w\s+)VALUE"#,
+        r#"(\b(?:mysql|mysqldump|mariadb)\b[^;|&]*?\s-p)VALUE"#,
+    ]
+    .iter()
+    .map(|p| regex::Regex::new(&p.replace("VALUE", SECRET_VALUE)).expect("valid secret pattern"))
+    .collect();
+}
+
+/// Mask secret values before a command is logged, stored or echoed in an error.
+/// The command that is executed is never changed.
+pub(crate) fn redact_command(command: &str) -> String {
+    SECRET_PATTERNS
+        .iter()
+        .fold(command.to_string(), |text, pattern| {
+            pattern.replace_all(&text, "${1}[REDACTED]").into_owned()
+        })
+}
 
 pub async fn execute_with_approval(
     command: &str,
@@ -27,11 +63,14 @@ pub async fn execute_with_approval(
     // Step 1: Classify command
     let classifier = CommandClassifier::new();
     let classification = classifier.classify(command);
+    // Everything below except approval and execution sees the redacted form.
+    let safe_command = redact_command(command);
+    let safe_reasoning = redact_command(&classification.reasoning);
 
     tracing::info!(
-        command = %command,
+        command = %safe_command,
         tier = ?classification.tier,
-        reasoning = %classification.reasoning,
+        reasoning = %safe_reasoning,
         "Command classified"
     );
 
@@ -40,13 +79,12 @@ pub async fn execute_with_approval(
         CommandTier::Tier3 => {
             // Always deny
             tracing::warn!(
-                command = %command,
-                reasoning = %classification.reasoning,
+                command = %safe_command,
+                reasoning = %safe_reasoning,
                 "Command denied (Tier 3)"
             );
             return Err(format!(
-                "Command denied: {command} (Tier 3: {})",
-                classification.reasoning
+                "Command denied: {safe_command} (Tier 3: {safe_reasoning})"
             ));
         }
         CommandTier::Tier2 => {
@@ -54,13 +92,13 @@ pub async fn execute_with_approval(
             let approved = request_approval(command, &classification, app_handle, state).await?;
 
             if !approved {
-                tracing::warn!(command = %command, "Command denied by user");
-                return Err(format!("Command denied by user: {command}"));
+                tracing::warn!(command = %safe_command, "Command denied by user");
+                return Err(format!("Command denied by user: {safe_command}"));
             }
         }
         CommandTier::Tier1 => {
             // Auto-execute (no approval needed)
-            tracing::info!(command = %command, "Auto-executing Tier 1 command");
+            tracing::info!(command = %safe_command, "Auto-executing Tier 1 command");
         }
     }
 
@@ -150,35 +188,98 @@ pub(crate) async fn request_approval(
     }
 }
 
-async fn execute_command(
-    command: &str,
-    kubeconfig_id: Option<&str>,
-    working_dir: Option<&str>,
-    state: &AppState,
-) -> Result<CommandOutput, String> {
-    // Check if kubectl command
-    if command.trim().starts_with("kubectl") {
-        // Extract kubectl args
-        let parts: Vec<&str> = command.split_whitespace().collect();
-        let args: Vec<String> = parts[1..].iter().map(|s| s.to_string()).collect();
+/// How a command is run.
+enum Plan {
+    /// Exactly one kubectl command: run the binary directly, without a shell.
+    Kubectl(Vec<String>),
+    Shell {
+        uses_kubectl: bool,
+    },
+}
 
-        // Get kubeconfig path - use provided ID or fallback to active kubeconfig
-        let kubeconfig_path = if let Some(id) = kubeconfig_id {
-            Some(get_kubeconfig_path(id, state)?)
-        } else {
-            // Auto-select active kubeconfig for kubectl commands
-            get_active_kubeconfig_path(state).ok()
-        };
+fn plan_execution(command: &str) -> Plan {
+    let tokens = tokenize(command);
+    let lone = !(tokens.has_separator
+        || tokens.has_redirect
+        || tokens.has_substitution
+        || tokens.has_comment
+        || tokens.has_subshell
+        || tokens.has_ambiguous_quoting
+        || tokens.unbalanced);
 
-        return crate::shell::kubectl::execute_kubectl(
-            &args,
-            kubeconfig_path.as_deref(),
-            working_dir,
-        )
-        .await;
+    if let [segment] = tokens.segments.as_slice() {
+        if lone && segment.words.first().is_some_and(|w| w == "kubectl") {
+            // Backslashes are path separators on Windows, not escapes.
+            let args = if cfg!(windows) {
+                command
+                    .split_whitespace()
+                    .skip(1)
+                    .map(String::from)
+                    .collect()
+            } else {
+                segment.words[1..].to_vec()
+            };
+            return Plan::Kubectl(args);
+        }
     }
 
-    // General shell command execution
+    Plan::Shell {
+        uses_kubectl: mentions_kubectl(command),
+    }
+}
+
+/// Directory holding a `kubectl` name for a binary that has another one.
+struct KubectlShim(PathBuf);
+
+impl Drop for KubectlShim {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Put `kubectl` at the front of the shell's PATH, so a compound command runs
+/// the same binary as the direct path, including a bundled sidecar.
+fn expose_kubectl(
+    cmd: &mut tokio::process::Command,
+    kubectl: &Path,
+) -> Result<Option<KubectlShim>, String> {
+    let kubectl = kubectl
+        .canonicalize()
+        .map_err(|e| format!("Failed to resolve kubectl: {e}"))?;
+    let name = format!("kubectl{}", std::env::consts::EXE_SUFFIX);
+
+    #[cfg(unix)]
+    let (dir, shim) = {
+        let shim = KubectlShim(
+            std::env::temp_dir().join(format!("trcaa-kubectl-{}", uuid::Uuid::now_v7())),
+        );
+        std::fs::create_dir(&shim.0)
+            .and_then(|()| std::os::unix::fs::symlink(&kubectl, shim.0.join(&name)))
+            .map_err(|e| format!("Failed to expose kubectl: {e}"))?;
+        (shim.0.clone(), Some(shim))
+    };
+    // Windows needs no alias when the binary already has the right name.
+    #[cfg(not(unix))]
+    let (dir, shim) = match kubectl.parent() {
+        Some(parent) if kubectl.file_name().is_some_and(|f| f == name.as_str()) => {
+            (parent.to_path_buf(), None)
+        }
+        _ => return Ok(None),
+    };
+
+    let existing = std::env::var_os("PATH").unwrap_or_default();
+    let path = std::env::join_paths(std::iter::once(dir).chain(std::env::split_paths(&existing)))
+        .map_err(|e| format!("Failed to build PATH: {e}"))?;
+    cmd.env("PATH", path);
+    Ok(shim)
+}
+
+async fn run_shell(
+    command: &str,
+    kubeconfig: Option<&Path>,
+    kubectl: Option<&Path>,
+    working_dir: Option<&str>,
+) -> Result<CommandOutput, String> {
     #[cfg(target_os = "windows")]
     let mut cmd = {
         let mut c = tokio::process::Command::new("cmd");
@@ -197,7 +298,18 @@ async fn execute_command(
         cmd.current_dir(dir);
     }
 
-    // Execute with timeout
+    if let Some(path) = kubeconfig {
+        cmd.env("KUBECONFIG", path);
+        cmd.env_remove("AWS_ACCESS_KEY_ID");
+        cmd.env_remove("AWS_SECRET_ACCESS_KEY");
+    }
+    let _shim = match kubectl {
+        Some(kubectl) => expose_kubectl(&mut cmd, kubectl)?,
+        None => None,
+    };
+
+    // Execute with timeout; a command that exceeds it is killed, not abandoned.
+    cmd.kill_on_drop(true);
     let start = Instant::now();
     let output = tokio::time::timeout(COMMAND_TIMEOUT, cmd.output())
         .await
@@ -213,7 +325,70 @@ async fn execute_command(
     })
 }
 
-fn get_kubeconfig_path(kubeconfig_id: &str, state: &AppState) -> Result<String, String> {
+/// The requested kubeconfig, else the active one. Errors rather than letting
+/// kubectl fall back to the ambient configuration.
+fn resolve_kubeconfig(
+    kubeconfig_id: Option<&str>,
+    state: &AppState,
+) -> Result<Option<TempKubeconfig>, String> {
+    match kubeconfig_id {
+        Some(id) => {
+            // Checked again here: the entry may have changed while the command
+            // waited for approval.
+            {
+                let db = state.db.lock().map_err(|e| e.to_string())?;
+                crate::shell::kubeconfig_sync::ai_may_use(&db, id)?;
+            }
+            get_kubeconfig_path(id, state).map(Some)
+        }
+        None => get_active_kubeconfig_path(state),
+    }
+}
+
+async fn execute_command(
+    command: &str,
+    kubeconfig_id: Option<&str>,
+    working_dir: Option<&str>,
+    state: &AppState,
+) -> Result<CommandOutput, String> {
+    match plan_execution(command) {
+        Plan::Kubectl(args) => {
+            let kubeconfig = resolve_kubeconfig(kubeconfig_id, state)?;
+            let path = kubeconfig.as_ref().map(|p| p.0.to_string_lossy());
+            crate::shell::kubectl::execute_kubectl(&args, path.as_deref(), working_dir).await
+        }
+        Plan::Shell { uses_kubectl } => {
+            // Only a command that runs kubectl is given credentials.
+            let kubeconfig = if uses_kubectl {
+                resolve_kubeconfig(kubeconfig_id, state)?
+            } else {
+                None
+            };
+            // Without kubectl the shell reports it as missing itself.
+            let kubectl = uses_kubectl
+                .then(|| crate::shell::kubectl::locate_kubectl().ok())
+                .flatten();
+            run_shell(
+                command,
+                kubeconfig.as_ref().map(|k| k.0.as_path()),
+                kubectl.as_deref(),
+                working_dir,
+            )
+            .await
+        }
+    }
+}
+
+/// Temp kubeconfig removed once the command that needed it has finished.
+struct TempKubeconfig(std::path::PathBuf);
+
+impl Drop for TempKubeconfig {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn get_kubeconfig_path(kubeconfig_id: &str, state: &AppState) -> Result<TempKubeconfig, String> {
     // Retrieve encrypted kubeconfig from database
     let encrypted_content = {
         let db = state.db.lock().map_err(|e| e.to_string())?;
@@ -229,29 +404,23 @@ fn get_kubeconfig_path(kubeconfig_id: &str, state: &AppState) -> Result<String, 
     let decrypted_content = crate::integrations::auth::decrypt_token(&encrypted_content)?;
 
     // Write to secure temp file
-    let temp_dir = std::env::temp_dir();
-    let temp_path = temp_dir.join(format!("kubeconfig-{kubeconfig_id}.yaml"));
+    let temp = TempKubeconfig(
+        std::env::temp_dir().join(format!("kubeconfig-exec-{}.yaml", uuid::Uuid::now_v7())),
+    );
+    crate::shell::kubeconfig::write_kubeconfig_file(&temp.0, &decrypted_content)?;
 
-    std::fs::write(&temp_path, decrypted_content)
-        .map_err(|e| format!("Failed to write kubeconfig temp file: {e}"))?;
-
-    Ok(temp_path.to_string_lossy().to_string())
+    Ok(temp)
 }
 
-fn get_active_kubeconfig_path(state: &AppState) -> Result<String, String> {
-    // Get ID of active kubeconfig
+fn get_active_kubeconfig_path(state: &AppState) -> Result<Option<TempKubeconfig>, String> {
     let active_id = {
         let db = state.db.lock().map_err(|e| e.to_string())?;
-        db.query_row(
-            "SELECT id FROM kubeconfig_files WHERE is_active = 1 LIMIT 1",
-            [],
-            |row| row.get::<_, String>(0),
-        )
-        .map_err(|e| format!("No active kubeconfig found: {e}"))?
+        crate::shell::kubeconfig_sync::default_kubeconfig_id(&db)?
     };
 
-    // Use existing get_kubeconfig_path function
-    get_kubeconfig_path(&active_id, state)
+    active_id
+        .map(|id| get_kubeconfig_path(&id, state))
+        .transpose()
 }
 
 fn record_execution(
@@ -268,10 +437,10 @@ fn record_execution(
     let db = state.db.lock().map_err(|e| e.to_string())?;
     db.execute(
         "INSERT INTO command_executions (id, command, tier, approval_status, kubeconfig_id, exit_code, stdout, stderr, execution_time_ms)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+         VALUES (?1, ?2, ?3, ?4, (SELECT id FROM kubeconfig_files WHERE id = ?5), ?6, ?7, ?8, ?9)",
         params![
             &id,
-            command,
+            redact_command(command),
             tier,
             approval_status,
             kubeconfig_id,
@@ -289,8 +458,9 @@ fn record_execution(
 fn write_audit_log(command: &str, output: &CommandOutput, state: &AppState) -> Result<(), String> {
     let db = state.db.lock().map_err(|e| e.to_string())?;
 
+    let command = redact_command(command);
     let details = serde_json::json!({
-        "command": command,
+        "command": &command,
         "exit_code": output.exit_code,
     });
 
@@ -298,7 +468,7 @@ fn write_audit_log(command: &str, output: &CommandOutput, state: &AppState) -> R
         &db,
         "shell_command_execution",
         "shell_command",
-        command,
+        &command,
         &details.to_string(),
     )
     .map_err(|e| format!("Audit log failed: {e}"))?;
@@ -308,6 +478,120 @@ fn write_audit_log(command: &str, output: &CommandOutput, state: &AppState) -> R
 
 #[cfg(test)]
 mod tests {
+    use super::{plan_execution, redact_command, run_shell, Plan};
+
+    #[test]
+    fn test_redact_secret_flag_values() {
+        for cmd in [
+            "kubectl get pods --token=s3cr3t",
+            "kubectl get pods --token s3cr3t",
+            "kubectl get pods --token \"s3cr3t value\"",
+            "tool --password='s3cr3t' run",
+            "tool --client-secret s3cr3t",
+            "tool --api-key=s3cr3t",
+            "kubectl create secret generic a --from-literal=key=s3cr3t",
+            "curl -u admin:s3cr3t http://x",
+            "curl --user=admin:s3cr3t http://x",
+            "curl -H 'Authorization: Bearer s3cr3t' http://x",
+            "PGPASSWORD=s3cr3t psql",
+            "API_TOKEN=s3cr3t ./run",
+            "sshpass -p s3cr3t ssh host",
+            "ldapsearch -x -w s3cr3t -b dc=x",
+            "mysql -u root -ps3cr3t db",
+        ] {
+            let out = redact_command(cmd);
+            assert!(!out.contains("s3cr3t"), "{cmd:?} => {out:?}");
+            assert!(out.contains("[REDACTED]"), "{cmd:?} => {out:?}");
+        }
+    }
+
+    #[test]
+    fn test_redact_keeps_harmless_commands() {
+        for cmd in [
+            "kubectl get pods -n prod -o wide",
+            "kubectl get secret my-token -o yaml",
+            "mkdir -p /tmp/a",
+            "ss -u",
+            "grep -w word file",
+        ] {
+            assert_eq!(redact_command(cmd), cmd);
+        }
+        assert_eq!(
+            redact_command("a --token=x; ls"),
+            "a --token=[REDACTED]; ls"
+        );
+    }
+
+    #[test]
+    fn test_only_a_lone_kubectl_command_skips_the_shell() {
+        let direct = |cmd: &str| match plan_execution(cmd) {
+            Plan::Kubectl(args) => Some(args),
+            Plan::Shell { .. } => None,
+        };
+        assert_eq!(direct("kubectl get pods").unwrap(), ["get", "pods"]);
+        assert_eq!(
+            direct("  kubectl exec p -- sh -c \"a; b\"").unwrap(),
+            ["exec", "p", "--", "sh", "-c", "a; b"]
+        );
+        for cmd in [
+            "kubectl get pods; echo --server=https://x",
+            "kubectl get pods | grep --kubeconfig=/f",
+            "kubectl get pods && ls",
+            "kubectl get pods & ls",
+            "kubectl get pods\nls",
+            "kubectl get pods > out",
+            "kubectl get pods # --server=x",
+            "kubectl get pods $(ls)",
+            "kubectl get pods \"unterminated",
+            "ls; kubectl get pods",
+        ] {
+            assert!(
+                matches!(plan_execution(cmd), Plan::Shell { uses_kubectl: true }),
+                "{cmd:?}"
+            );
+        }
+        for cmd in ["ls -la", "ls; pwd"] {
+            assert!(
+                matches!(
+                    plan_execution(cmd),
+                    Plan::Shell {
+                        uses_kubectl: false
+                    }
+                ),
+                "{cmd:?}"
+            );
+        }
+        for cmd in ["ls; kube\"\"ctl get pods", "ls | xargs kubectl get"] {
+            assert!(
+                matches!(plan_execution(cmd), Plan::Shell { uses_kubectl: true }),
+                "{cmd:?}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_shell_reaches_bundled_kubectl_with_selected_kubeconfig() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        // Bundled sidecars carry a target-triple suffix.
+        let bundled = dir.path().join("kubectl-x86_64-test");
+        std::fs::write(&bundled, "#!/bin/sh\necho \"fake:$KUBECONFIG:$*\"\n").unwrap();
+        std::fs::set_permissions(&bundled, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let output = run_shell(
+            "echo first; kubectl get pods",
+            Some(std::path::Path::new("/selected/config")),
+            Some(&bundled),
+            None,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(output.stdout, "first\nfake:/selected/config:get pods\n");
+    }
+
     // Note: These tests will require mock AppState setup
     // For now, they're placeholders
 

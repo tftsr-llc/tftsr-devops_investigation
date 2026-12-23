@@ -6,55 +6,12 @@
 // - List command execution history
 // - Check kubectl installation status
 
+use crate::shell::kubeconfig_sync::{SyncSettings, SyncSummary};
 use crate::shell::KubeconfigInfo;
 use crate::state::{AppState, ApprovalResponse};
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use tauri::State;
-
-/// RAII guard for a temp kubeconfig file. Removes the file when dropped
-/// unless `disarm()` has been called — used on the error path of session
-/// start so the file isn't leaked if kubectl resolution or session
-/// registration fails after we've written it. On the success path we call
-/// `disarm()` and the PTY session itself becomes responsible for the file's
-/// lifetime (it lives in `std::env::temp_dir()` which is OS-cleaned).
-struct KubeconfigGuard {
-    path: Option<std::path::PathBuf>,
-}
-
-impl KubeconfigGuard {
-    fn new(path: std::path::PathBuf) -> Self {
-        Self { path: Some(path) }
-    }
-
-    /// Return the path as a string without transferring ownership.
-    fn path_str(&self) -> String {
-        self.path
-            .as_ref()
-            .expect("KubeconfigGuard path already taken")
-            .to_string_lossy()
-            .into_owned()
-    }
-
-    /// Transfer ownership: caller is now responsible for the file.
-    /// Returns the path string for use with the PTY session.
-    fn disarm(mut self) -> String {
-        let path = self.path.take().expect("KubeconfigGuard already disarmed");
-        path.to_string_lossy().into_owned()
-    }
-}
-
-impl Drop for KubeconfigGuard {
-    fn drop(&mut self) {
-        if let Some(path) = self.path.take() {
-            if let Err(e) = std::fs::remove_file(&path) {
-                if e.kind() != std::io::ErrorKind::NotFound {
-                    tracing::warn!("Failed to remove temp kubeconfig {}: {e}", path.display());
-                }
-            }
-        }
-    }
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CommandExecution {
@@ -127,7 +84,7 @@ pub fn list_kubeconfigs(state: State<'_, AppState>) -> Result<Vec<KubeconfigInfo
     let db = state.db.lock().map_err(|e| e.to_string())?;
 
     let mut stmt = db
-        .prepare("SELECT id, name, context, cluster_url, is_active FROM kubeconfig_files ORDER BY uploaded_at DESC")
+        .prepare("SELECT id, name, context, cluster_url, is_active, source_path FROM kubeconfig_files ORDER BY uploaded_at DESC")
         .map_err(|e| format!("Failed to prepare statement: {e}"))?;
 
     let configs = stmt
@@ -138,6 +95,7 @@ pub fn list_kubeconfigs(state: State<'_, AppState>) -> Result<Vec<KubeconfigInfo
                 context: row.get(2)?,
                 cluster_url: row.get(3)?,
                 is_active: row.get::<_, i32>(4)? != 0,
+                source_path: row.get(5)?,
             })
         })
         .map_err(|e| format!("Failed to query kubeconfigs: {e}"))?
@@ -152,29 +110,64 @@ pub fn activate_kubeconfig(id: String, state: State<'_, AppState>) -> Result<(),
     crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let db = state.db.lock().map_err(|e| e.to_string())?;
 
-    // Deactivate all configs
-    db.execute("UPDATE kubeconfig_files SET is_active = 0", [])
-        .map_err(|e| format!("Failed to deactivate configs: {e}"))?;
+    crate::shell::kubeconfig_sync::activate(&db, &id)
+}
 
-    // Activate the specified config
-    db.execute(
-        "UPDATE kubeconfig_files SET is_active = 1 WHERE id = ?1",
-        params![&id],
-    )
-    .map_err(|e| format!("Failed to activate config: {e}"))?;
+#[tauri::command]
+pub async fn delete_kubeconfig(id: String, state: State<'_, AppState>) -> Result<(), String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
+    {
+        let db = state.db.lock().map_err(|e| e.to_string())?;
+        crate::shell::kubeconfig_sync::delete_entry(&db, &id)?;
+    }
+    state.clusters.lock().await.remove(&id);
 
     Ok(())
 }
 
 #[tauri::command]
-pub fn delete_kubeconfig(id: String, state: State<'_, AppState>) -> Result<(), String> {
+pub fn get_kubeconfig_sync_settings(state: State<'_, AppState>) -> Result<SyncSettings, String> {
     crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let db = state.db.lock().map_err(|e| e.to_string())?;
+    crate::shell::kubeconfig_sync::load_settings(&db)
+}
 
-    db.execute("DELETE FROM kubeconfig_files WHERE id = ?1", params![&id])
-        .map_err(|e| format!("Failed to delete kubeconfig: {e}"))?;
-
+#[tauri::command]
+pub async fn set_kubeconfig_watch_dir(
+    app: tauri::AppHandle,
+    dir: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
+    let dir = crate::shell::kubeconfig_sync::validate_watch_dir(dir.as_deref())?;
+    {
+        let db = state.db.lock().map_err(|e| e.to_string())?;
+        crate::shell::kubeconfig_sync::change_watch_dir(&db, dir.as_deref())?;
+    }
+    crate::shell::kubeconfig_sync::run_sync(&app, &state).await?;
     Ok(())
+}
+
+#[tauri::command]
+pub fn set_kubeconfig_verify_certificates(
+    enabled: bool,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
+    let db = state.db.lock().map_err(|e| e.to_string())?;
+    crate::shell::kubeconfig_sync::change_verify_certificates(&db, enabled)?;
+    // Only once it is stored and audited.
+    crate::shell::kubeconfig::set_verify_certificates(enabled);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn sync_kubeconfigs(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<SyncSummary, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
+    crate::shell::kubeconfig_sync::run_sync(&app, &state).await
 }
 
 #[tauri::command]
@@ -320,6 +313,56 @@ pub struct PtySessionInfo {
     pub created_at: String,
 }
 
+/// Encrypted kubeconfig for an exec/attach session: that of the cluster the
+/// pod belongs to, so a same-named pod elsewhere is never reached. Ids that are
+/// not saved kubeconfigs fall back to the active one.
+fn pod_session_kubeconfig(
+    db: &rusqlite::Connection,
+    cluster_id: &str,
+) -> Result<Option<String>, String> {
+    crate::shell::kubeconfig_sync::require_chosen(db, cluster_id)?;
+    let content_of = |id: &str| {
+        db.query_row(
+            "SELECT encrypted_content FROM kubeconfig_files WHERE id = ?1",
+            params![id],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(|e| format!("Failed to query kubeconfig: {e}"))
+    };
+    if let Some(own) = content_of(cluster_id)? {
+        return Ok(Some(own));
+    }
+    match crate::shell::kubeconfig_sync::default_kubeconfig_id(db)? {
+        Some(id) => content_of(&id),
+        None => Ok(None),
+    }
+}
+
+/// Encrypted kubeconfig and name for a shell session: the named one, or the
+/// active one.
+fn shell_session_kubeconfig(
+    db: &rusqlite::Connection,
+    kubeconfig_id: Option<&str>,
+) -> Result<Option<(String, String)>, String> {
+    let id = match kubeconfig_id {
+        Some(id) => {
+            crate::shell::kubeconfig_sync::require_chosen(db, id)?;
+            Some(id.to_string())
+        }
+        None => crate::shell::kubeconfig_sync::default_kubeconfig_id(db)?,
+    };
+    id.map(|id| {
+        db.query_row(
+            "SELECT encrypted_content, name FROM kubeconfig_files WHERE id = ?1",
+            params![id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(|_| format!("No saved kubeconfig with id '{id}'"))
+    })
+    .transpose()
+}
+
 /// Start an interactive kubectl exec session with PTY support
 #[tauri::command]
 pub async fn start_pty_exec_session(
@@ -331,39 +374,20 @@ pub async fn start_pty_exec_session(
     container: Option<String>,
 ) -> Result<String, String> {
     crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
-    // Get active kubeconfig — the guard ensures the temp file is removed
-    // if anything between here and `disarm()` fails.
-    let kubeconfig_guard: Option<KubeconfigGuard> = {
+    // The file is removed when the session (or a failed start) drops it.
+    let kubeconfig = {
         let db = state.db.lock().map_err(|e| e.to_string())?;
-        let mut stmt = db
-            .prepare("SELECT encrypted_content FROM kubeconfig_files WHERE is_active = 1 LIMIT 1")
-            .map_err(|e| format!("Failed to query active kubeconfig: {e}"))?;
-
-        let encrypted: Option<String> = stmt.query_row([], |row| row.get(0)).ok();
-
-        if let Some(enc) = encrypted {
-            let content = crate::integrations::auth::decrypt_token(&enc)
-                .map_err(|e| format!("Failed to decrypt kubeconfig: {e}"))?;
-
-            // Write to temp file
-            let temp_path =
-                std::env::temp_dir().join(format!("kubeconfig-{}.yaml", uuid::Uuid::now_v7()));
-            std::fs::write(&temp_path, content)
-                .map_err(|e| format!("Failed to write kubeconfig: {e}"))?;
-
-            Some(KubeconfigGuard::new(temp_path))
-        } else {
-            None
-        }
+        pod_session_kubeconfig(&db, &cluster_id)?
+            .map(|enc| {
+                let content = crate::integrations::auth::decrypt_token(&enc)
+                    .map_err(|e| format!("Failed to decrypt kubeconfig: {e}"))?;
+                crate::shell::session_kubeconfig::write(&content)
+            })
+            .transpose()?
     };
 
-    // Locate kubectl — if this fails, the guard cleans up the temp kubeconfig.
     let kubectl_path =
         crate::shell::kubectl::locate_kubectl().map_err(|e| format!("kubectl not found: {e}"))?;
-
-    // Obtain path string without disarming; the guard remains active so the
-    // file is cleaned up if session start fails below.
-    let kubeconfig_path = kubeconfig_guard.as_ref().map(|g| g.path_str());
 
     // Start session
     let params = crate::shell::session::SessionParams {
@@ -372,7 +396,7 @@ pub async fn start_pty_exec_session(
         pod,
         container,
         kubectl_path: kubectl_path.to_string_lossy().to_string(),
-        kubeconfig_path,
+        kubeconfig,
     };
 
     let session_id = state
@@ -380,13 +404,6 @@ pub async fn start_pty_exec_session(
         .start_exec_session(app, params)
         .await
         .map_err(|e| format!("Failed to start exec session: {e}"))?;
-
-    // Session started — disarm the guard so the file outlives this function.
-    // The PTY process needs the kubeconfig for the full session duration;
-    // temp dir is OS-cleaned on reboot.
-    if let Some(g) = kubeconfig_guard {
-        g.disarm();
-    }
 
     Ok(session_id)
 }
@@ -402,39 +419,20 @@ pub async fn start_pty_attach_session(
     container: Option<String>,
 ) -> Result<String, String> {
     crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
-    // Get active kubeconfig — the guard ensures the temp file is removed
-    // if anything between here and `disarm()` fails.
-    let kubeconfig_guard: Option<KubeconfigGuard> = {
+    // The file is removed when the session (or a failed start) drops it.
+    let kubeconfig = {
         let db = state.db.lock().map_err(|e| e.to_string())?;
-        let mut stmt = db
-            .prepare("SELECT encrypted_content FROM kubeconfig_files WHERE is_active = 1 LIMIT 1")
-            .map_err(|e| format!("Failed to query active kubeconfig: {e}"))?;
-
-        let encrypted: Option<String> = stmt.query_row([], |row| row.get(0)).ok();
-
-        if let Some(enc) = encrypted {
-            let content = crate::integrations::auth::decrypt_token(&enc)
-                .map_err(|e| format!("Failed to decrypt kubeconfig: {e}"))?;
-
-            // Write to temp file
-            let temp_path =
-                std::env::temp_dir().join(format!("kubeconfig-{}.yaml", uuid::Uuid::now_v7()));
-            std::fs::write(&temp_path, content)
-                .map_err(|e| format!("Failed to write kubeconfig: {e}"))?;
-
-            Some(KubeconfigGuard::new(temp_path))
-        } else {
-            None
-        }
+        pod_session_kubeconfig(&db, &cluster_id)?
+            .map(|enc| {
+                let content = crate::integrations::auth::decrypt_token(&enc)
+                    .map_err(|e| format!("Failed to decrypt kubeconfig: {e}"))?;
+                crate::shell::session_kubeconfig::write(&content)
+            })
+            .transpose()?
     };
 
-    // Locate kubectl — if this fails, the guard cleans up the temp kubeconfig.
     let kubectl_path =
         crate::shell::kubectl::locate_kubectl().map_err(|e| format!("kubectl not found: {e}"))?;
-
-    // Obtain path string without disarming; the guard remains active so the
-    // file is cleaned up if session start fails below.
-    let kubeconfig_path = kubeconfig_guard.as_ref().map(|g| g.path_str());
 
     // Start session
     let params = crate::shell::session::SessionParams {
@@ -443,7 +441,7 @@ pub async fn start_pty_attach_session(
         pod,
         container,
         kubectl_path: kubectl_path.to_string_lossy().to_string(),
-        kubeconfig_path,
+        kubeconfig,
     };
 
     let session_id = state
@@ -451,11 +449,6 @@ pub async fn start_pty_attach_session(
         .start_attach_session(app, params)
         .await
         .map_err(|e| format!("Failed to start attach session: {e}"))?;
-
-    // Session started — disarm the guard so the file outlives this function.
-    if let Some(g) = kubeconfig_guard {
-        g.disarm();
-    }
 
     Ok(session_id)
 }
@@ -475,56 +468,29 @@ pub async fn start_pty_shell_session(
 ) -> Result<String, String> {
     crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
 
-    // Resolve the kubeconfig to export, if any — the guard ensures the temp
-    // file is removed if anything between here and `disarm()` fails.
-    let resolved: Option<(KubeconfigGuard, String)> = {
+    // Resolve the kubeconfig to export, if any.
+    let resolved = {
         let db = state.db.lock().map_err(|e| e.to_string())?;
 
-        let row: Option<(String, String)> = match &kubeconfig_id {
-            Some(id) => Some(
-                db.query_row(
-                    "SELECT encrypted_content, name FROM kubeconfig_files WHERE id = ?1",
-                    params![id],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
-                .map_err(|_| format!("No saved kubeconfig with id '{id}'"))?,
-            ),
-            None => db
-                .query_row(
-                    "SELECT encrypted_content, name FROM kubeconfig_files WHERE is_active = 1 LIMIT 1",
-                    [],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
-                .ok(),
-        };
+        let row = shell_session_kubeconfig(&db, kubeconfig_id.as_deref())?;
 
         match row {
             Some((encrypted, name)) => {
                 let content = crate::integrations::auth::decrypt_token(&encrypted)
                     .map_err(|e| format!("Failed to decrypt kubeconfig: {e}"))?;
-                let temp_path =
-                    std::env::temp_dir().join(format!("kubeconfig-{}.yaml", uuid::Uuid::now_v7()));
-                std::fs::write(&temp_path, content)
-                    .map_err(|e| format!("Failed to write kubeconfig: {e}"))?;
-                Some((KubeconfigGuard::new(temp_path), name))
+                Some((crate::shell::session_kubeconfig::write(&content)?, name))
             }
             None => None,
         }
     };
 
-    let kubeconfig_path = resolved.as_ref().map(|(g, _)| g.path_str());
-    let kubeconfig_label = resolved.as_ref().map(|(_, name)| name.clone());
+    let (kubeconfig, kubeconfig_label) = resolved.unzip();
 
     let session_id = state
         .pty_sessions
-        .start_shell_session(app, kubeconfig_path, kubeconfig_label, cwd)
+        .start_shell_session(app, kubeconfig, kubeconfig_label, cwd)
         .await
         .map_err(|e| format!("Failed to start shell session: {e}"))?;
-
-    // Session started — disarm the guard so the file outlives this function.
-    if let Some((g, _)) = resolved {
-        g.disarm();
-    }
 
     Ok(session_id)
 }
@@ -767,6 +733,22 @@ mod tests {
     /// local terminal spawned fine but every command needed to *use* it
     /// (stdin/resize/terminate) failed, orphaning the child process.
     #[test]
+    fn pod_session_uses_the_kubeconfig_of_its_own_cluster() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::db::migrations::run_migrations(&conn).unwrap();
+        for (id, active) in [("viewed", 0), ("active", 1)] {
+            conn.execute(
+                "INSERT INTO kubeconfig_files (id, name, encrypted_content, context, cluster_url, is_active)
+                 VALUES (?1, ?1, ?1, 'c', 'u', ?2)",
+                rusqlite::params![id, active],
+            )
+            .unwrap();
+        }
+        let got = super::pod_session_kubeconfig(&conn, "viewed").unwrap();
+        assert_eq!(got.as_deref(), Some("viewed"));
+    }
+
+    #[test]
     fn unentitled_caller_may_drive_a_local_terminal_session() {
         assert_eq!(
             require_for_pty_session(&unlicensed(), Some(SessionType::LocalTerminal), true),
@@ -918,5 +900,34 @@ mod tests {
             "guard emitted {real:?}, which no longer starts with {ENTITLEMENT_REQUIRED_PREFIX:?}"
         );
         assert_eq!(k8s_visibility_from_guard(Err(real)), Ok(false));
+    }
+
+    fn db_with_imported_and_manual() -> rusqlite::Connection {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::db::migrations::run_migrations(&conn).unwrap();
+        conn.execute_batch(
+            "INSERT INTO kubeconfig_files (id, name, encrypted_content, context, source_path)
+             VALUES ('imported', 'imported', 'enc', 'c', '/k/config');
+             INSERT INTO kubeconfig_files (id, name, encrypted_content, context)
+             VALUES ('manual', 'manual', 'enc', 'c');",
+        )
+        .unwrap();
+        conn
+    }
+
+    #[test]
+    fn pty_sessions_refuse_an_imported_kubeconfig_that_is_not_active() {
+        let conn = db_with_imported_and_manual();
+        let err = shell_session_kubeconfig(&conn, Some("imported")).unwrap_err();
+        assert!(err.contains("Activate"), "{err}");
+        assert!(pod_session_kubeconfig(&conn, "imported").is_err());
+        assert!(shell_session_kubeconfig(&conn, Some("manual")).is_ok());
+        assert!(pod_session_kubeconfig(&conn, "manual").is_ok());
+        // Cluster ids that are not saved kubeconfigs are not this check's business.
+        assert!(pod_session_kubeconfig(&conn, "other").is_ok());
+
+        crate::shell::kubeconfig_sync::activate(&conn, "imported").unwrap();
+        assert!(shell_session_kubeconfig(&conn, Some("imported")).is_ok());
+        assert!(pod_session_kubeconfig(&conn, "imported").is_ok());
     }
 }

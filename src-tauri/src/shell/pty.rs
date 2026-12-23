@@ -12,6 +12,7 @@
 use anyhow::{Context, Result};
 use portable_pty::{native_pty_system, CommandBuilder, PtySize};
 use std::io::{Read, Write};
+use tokio::sync::mpsc;
 use tracing::{debug, warn};
 
 /// Resolves the interactive shell binary for a generic terminal session.
@@ -65,12 +66,49 @@ fn validate_windows_shell_choice(choice: &str) -> Result<&'static str> {
     }
 }
 
-/// PTY session handle with I/O streams
+/// Output chunks buffered before the reader thread pauses the child.
+const OUTPUT_BACKLOG: usize = 64;
+
+/// PTY session handle with I/O streams.
+///
+/// PTY reads and writes block, so each has its own thread and the session
+/// talks to them over channels.
 pub struct PtySession {
-    /// PTY pair (master + child)
-    pair: portable_pty::PtyPair,
+    master: Box<dyn portable_pty::MasterPty + Send>,
     /// Child process handle
     child: Box<dyn portable_pty::Child + Send + Sync>,
+    input: std::sync::mpsc::Sender<Vec<u8>>,
+    output: mpsc::Receiver<std::io::Result<Vec<u8>>>,
+}
+
+fn read_loop(mut reader: Box<dyn Read + Send>, output: mpsc::Sender<std::io::Result<Vec<u8>>>) {
+    let mut buffer = [0u8; 4096];
+    loop {
+        match reader.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(n) => {
+                if output.blocking_send(Ok(buffer[..n].to_vec())).is_err() {
+                    break;
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            // Linux reports EIO once the child side has closed.
+            Err(e) if e.raw_os_error() == Some(5) => break,
+            Err(e) => {
+                let _ = output.blocking_send(Err(e));
+                break;
+            }
+        }
+    }
+}
+
+fn write_loop(mut writer: Box<dyn Write + Send>, input: std::sync::mpsc::Receiver<Vec<u8>>) {
+    for data in input {
+        if let Err(e) = writer.write_all(&data).and_then(|()| writer.flush()) {
+            warn!("Failed to write to PTY stdin: {e}");
+            break;
+        }
+    }
 }
 
 impl PtySession {
@@ -116,7 +154,35 @@ impl PtySession {
             child.process_id()
         );
 
-        Ok(Self { pair, child })
+        // Holding the slave open would keep the reader from ever seeing EOF.
+        drop(pair.slave);
+
+        let reader = pair
+            .master
+            .try_clone_reader()
+            .context("PTY reader unavailable")?;
+        // The writer can be taken only once.
+        let writer = pair
+            .master
+            .take_writer()
+            .context("PTY writer unavailable")?;
+        let (output_tx, output) = mpsc::channel(OUTPUT_BACKLOG);
+        let (input, input_rx) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .name("pty-read".into())
+            .spawn(move || read_loop(reader, output_tx))
+            .context("Failed to start PTY reader")?;
+        std::thread::Builder::new()
+            .name("pty-write".into())
+            .spawn(move || write_loop(writer, input_rx))
+            .context("Failed to start PTY writer")?;
+
+        Ok(Self {
+            master: pair.master,
+            child,
+            input,
+            output,
+        })
     }
 
     /// Spawn a new PTY session with the given command and arguments
@@ -244,45 +310,35 @@ impl PtySession {
         Self::spawn(kubectl_path, args, env)
     }
 
-    /// Write data to PTY stdin
-    pub fn write(&mut self, data: &[u8]) -> Result<()> {
-        let mut writer = self
-            .pair
-            .master
-            .take_writer()
-            .context("PTY writer unavailable")?;
-        writer
-            .write_all(data)
-            .context("Failed to write to PTY stdin")?;
-        writer.flush().context("Failed to flush PTY stdin")?;
-        Ok(())
+    /// OS process id of the child.
+    pub fn process_id(&self) -> Option<u32> {
+        self.child.process_id()
     }
 
-    /// Read available data from PTY stdout/stderr (non-blocking)
-    pub fn read(&mut self) -> Result<Vec<u8>> {
-        let mut reader = self
-            .pair
-            .master
-            .try_clone_reader()
-            .context("PTY reader unavailable")?;
-        let mut buffer = vec![0u8; 4096];
+    /// Queue data for PTY stdin; never blocks.
+    pub fn write(&mut self, data: &[u8]) -> Result<()> {
+        self.input
+            .send(data.to_vec())
+            .context("PTY input is closed")
+    }
 
-        // Non-blocking read with timeout
-        match reader.read(&mut buffer) {
-            Ok(n) if n > 0 => {
-                buffer.truncate(n);
-                Ok(buffer)
-            }
-            Ok(_) => Ok(Vec::new()), // No data available
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(Vec::new()),
-            Err(e) => Err(e).context("Failed to read from PTY"),
+    /// Output already received, or empty; never blocks.
+    pub fn read(&mut self) -> Result<Vec<u8>> {
+        match self.output.try_recv() {
+            Ok(chunk) => chunk.context("Failed to read from PTY"),
+            Err(_) => Ok(Vec::new()),
         }
+    }
+
+    /// The next output chunk; `None` once the PTY has closed.
+    pub async fn recv(&mut self) -> Option<Result<Vec<u8>>> {
+        let chunk = self.output.recv().await?;
+        Some(chunk.context("Failed to read from PTY"))
     }
 
     /// Resize the PTY
     pub fn resize(&self, rows: u16, cols: u16) -> Result<()> {
-        self.pair
-            .master
+        self.master
             .resize(PtySize {
                 rows,
                 cols,
@@ -301,11 +357,12 @@ impl PtySession {
         }
     }
 
-    /// Kill the child process
+    /// Kill the child process and reap it.
     pub fn kill(&mut self) -> Result<()> {
         self.child
             .kill()
-            .context("Failed to kill PTY child process")
+            .context("Failed to kill PTY child process")?;
+        self.wait().map(|_| ())
     }
 
     /// Wait for the child process to exit

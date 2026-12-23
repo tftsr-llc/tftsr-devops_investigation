@@ -784,6 +784,30 @@ pub fn run_migrations(conn: &Connection) -> anyhow::Result<()> {
             "051_add_database_connections_use_global_jump_server",
             "ALTER TABLE database_connections ADD COLUMN use_global_jump_server INTEGER NOT NULL DEFAULT 0;",
         ),
+        (
+            // Set only on entries auto-imported from disk; NULL for manual uploads.
+            "052_add_kubeconfig_source_path",
+            "ALTER TABLE kubeconfig_files ADD COLUMN source_path TEXT;",
+        ),
+        (
+            // SHA-256 of the source file as last imported, to detect changes.
+            "053_add_kubeconfig_source_hash",
+            "ALTER TABLE kubeconfig_files ADD COLUMN source_hash TEXT;",
+        ),
+        (
+            "054_create_kubeconfig_sync",
+            "CREATE TABLE IF NOT EXISTS kubeconfig_sync_settings (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                watch_dir TEXT,
+                verify_certificates INTEGER NOT NULL DEFAULT 0,
+                active_lost INTEGER NOT NULL DEFAULT 0
+            );
+            INSERT OR IGNORE INTO kubeconfig_sync_settings (id) VALUES (1);
+            CREATE TABLE IF NOT EXISTS kubeconfig_sync_dismissed (
+                source_path TEXT PRIMARY KEY,
+                source_hash TEXT NOT NULL
+            );",
+        ),
     ];
 
     for (name, sql) in migrations {

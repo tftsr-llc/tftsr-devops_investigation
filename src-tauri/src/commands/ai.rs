@@ -1263,6 +1263,14 @@ async fn execute_tool_call(
     }
 }
 
+/// Entity id and details for the audit entry of an AI shell command, with
+/// secret values masked.
+fn shell_audit_record(tool: &str, command: &str) -> (String, String) {
+    let command = crate::shell::executor::redact_command(command);
+    let details = serde_json::json!({ "tool": tool, "command": command }).to_string();
+    (command, details)
+}
+
 async fn execute_shell_tool_call(
     tool_call: &crate::ai::ToolCall,
     app_handle: &tauri::AppHandle,
@@ -1279,7 +1287,12 @@ async fn execute_shell_tool_call(
 
     let working_directory = args.get("working_directory").and_then(|v| v.as_str());
     let kubeconfig_id = match args.get("kubeconfig_id").and_then(|v| v.as_str()) {
-        Some(reference) => Some(resolve_kubeconfig_reference(app_state, reference)?),
+        Some(reference) => {
+            let id = resolve_kubeconfig_reference(app_state, reference)?;
+            let db = app_state.db.lock().map_err(|e| e.to_string())?;
+            crate::shell::kubeconfig_sync::ai_may_use(&db, &id)?;
+            Some(id)
+        }
         None => None,
     };
 
@@ -1299,16 +1312,13 @@ async fn execute_shell_tool_call(
     // Audit log
     {
         let db = app_state.db.lock().map_err(|e| e.to_string())?;
-        let details = serde_json::json!({
-            "tool": tool_call.name,
-            "command": command,
-        });
+        let (entity, details) = shell_audit_record(&tool_call.name, command);
         crate::audit::log::write_audit_event(
             &db,
             "shell_tool_call",
             "shell_command",
-            command,
-            &details.to_string(),
+            &entity,
+            &details,
         )
         .map_err(|e| format!("Audit log failed: {e}"))?;
     }
@@ -1701,6 +1711,14 @@ async fn execute_mcp_tool_call(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn shell_tool_audit_record_redacts_secrets() {
+        let (entity, details) =
+            super::shell_audit_record("execute_shell_command", "kubectl get pods --token=abc123");
+        assert!(!entity.contains("abc123"));
+        assert!(!details.contains("abc123"));
+    }
+
     use super::*;
 
     #[test]
