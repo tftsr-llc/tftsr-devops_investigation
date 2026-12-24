@@ -293,7 +293,8 @@ impl RdpClientSession {
                     // Frame arrival time lets the session answer the server's bandwidth
                     // measurement truthfully (None would report 0 kbps).
                     let received_at = framed.last_read_at();
-                    let outputs = active_stage.process(&mut image, action, &payload, received_at)?;
+                    let outputs =
+                        active_stage.process(&mut image, action, &payload, received_at)?;
                     for out in outputs {
                         match out {
                             ActiveStageOutput::ResponseFrame(data) => {
@@ -757,10 +758,16 @@ fn blocking_tls_upgrade(
     rustls::StreamOwned<rustls::ClientConnection, TcpStream>,
     Vec<u8>,
 )> {
-    let mut config = rustls::ClientConfig::builder()
-        .dangerous()
-        .with_custom_certificate_verifier(Arc::new(NoCertificateVerification))
-        .with_no_client_auth();
+    // Explicit provider (aws_lc_rs, the one enabled in Cargo.toml) instead of the
+    // process-default lookup that rustls deprecated.
+    let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .context("select TLS protocol versions")?
+    .dangerous()
+    .with_custom_certificate_verifier(Arc::new(NoCertificateVerification))
+    .with_no_client_auth();
 
     // CredSSP does not support TLS session resumption.
     config.resumption = rustls::client::Resumption::disabled();

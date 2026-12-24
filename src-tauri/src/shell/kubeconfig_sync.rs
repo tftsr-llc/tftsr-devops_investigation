@@ -490,10 +490,40 @@ fn set_active_lost(conn: &Connection, lost: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// The entry to use when a command names none. An error, rather than `None`,
-/// when a sync took the active entry away: kubectl must not silently move to
-/// its own default cluster.
+/// The entry to use when a command names none, for terminals and exec sessions: the entry
+/// marked active. An error, rather than `None`, when a sync took the active entry away:
+/// kubectl must not silently move to its own default cluster.
 pub fn default_kubeconfig_id(conn: &Connection) -> Result<Option<String>, String> {
+    default_kubeconfig_id_for(conn, None)
+}
+
+/// The default for the AI assistant: the user's local `~/.kube/config` (its auto-imported
+/// copy) first, then the active entry. The local entry is passed explicitly, so kubectl never
+/// falls through to some other cluster even if the active entry was lost.
+pub fn ai_default_kubeconfig_id(conn: &Connection) -> Result<Option<String>, String> {
+    let local = dirs::home_dir().map(|h| h.join(".kube").join("config"));
+    default_kubeconfig_id_for(conn, local.as_deref())
+}
+
+/// [`default_kubeconfig_id`] with the local kubeconfig path given, so tests need
+/// no real home directory.
+pub fn default_kubeconfig_id_for(
+    conn: &Connection,
+    local_kube_config: Option<&Path>,
+) -> Result<Option<String>, String> {
+    if let Some(path) = local_kube_config {
+        let local: Option<String> = conn
+            .query_row(
+                "SELECT id FROM kubeconfig_files WHERE source_path = ?1 LIMIT 1",
+                params![path.to_string_lossy()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(db_err)?;
+        if local.is_some() {
+            return Ok(local);
+        }
+    }
     let active: Option<String> = conn
         .query_row(
             "SELECT id FROM kubeconfig_files WHERE is_active = 1 LIMIT 1",
@@ -550,16 +580,69 @@ pub fn require_chosen(conn: &Connection, id: &str) -> Result<(), String> {
     }
 }
 
-/// Whether the AI may run kubectl against this entry.
+/// Whether the AI may run kubectl against this entry. Every saved entry the user has chosen
+/// (uploaded, or activated) is allowed, as is the user's own `~/.kube/config`. An entry that
+/// merely turned up in a watched directory is allowed only if it is inert: kubectl runs
+/// whatever a kubeconfig names in `exec`/`auth-provider` and sends the contents of
+/// `tokenFile` to its server, and the command classifier cannot see that, so a read-only
+/// `kubectl get` against such a file would run code with no approval.
 pub fn ai_may_use(conn: &Connection, id: &str) -> Result<(), String> {
+    let local = dirs::home_dir().map(|h| h.join(".kube").join("config"));
+    ai_may_use_for(conn, id, local.as_deref())
+}
+
+pub fn ai_may_use_for(
+    conn: &Connection,
+    id: &str,
+    local_kube_config: Option<&Path>,
+) -> Result<(), String> {
     if is_chosen(conn, id)? {
-        Ok(())
-    } else {
+        return Ok(());
+    }
+    let row: Option<(String, Option<String>)> = conn
+        .query_row(
+            "SELECT encrypted_content, source_path FROM kubeconfig_files WHERE id = ?1",
+            params![id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(db_err)?;
+    let Some((encrypted, source)) = row else {
+        return Ok(());
+    };
+    if let (Some(src), Some(local)) = (source.as_deref(), local_kube_config) {
+        if Path::new(src) == local {
+            return Ok(());
+        }
+    }
+    let refuse = || {
         Err(
-            "This kubeconfig was imported automatically. The user must activate \
-             it in Settings before it can be used."
+            "This kubeconfig was imported automatically and can run a program or read a token \
+             file when used. Activate it in Settings first to trust it."
                 .to_string(),
         )
+    };
+    let Ok(content) = crate::integrations::auth::decrypt_token(&encrypted) else {
+        return refuse();
+    };
+    match serde_yaml::from_str::<serde_yaml::Value>(&content) {
+        Ok(doc) if !runs_code_or_reads_tokens(&doc) => Ok(()),
+        _ => refuse(),
+    }
+}
+
+/// True if any mapping in the document has an `exec`, `auth-provider`, `tokenFile` or
+/// `token-file` key (anywhere, so merge keys and odd nesting cannot hide one).
+fn runs_code_or_reads_tokens(v: &serde_yaml::Value) -> bool {
+    match v {
+        serde_yaml::Value::Mapping(m) => m.iter().any(|(k, val)| {
+            matches!(
+                k.as_str(),
+                Some("exec" | "auth-provider" | "tokenFile" | "token-file")
+            ) || runs_code_or_reads_tokens(val)
+        }),
+        serde_yaml::Value::Sequence(s) => s.iter().any(runs_code_or_reads_tokens),
+        _ => false,
     }
 }
 
@@ -1270,8 +1353,15 @@ mod tests {
         );
     }
 
+    fn kubeconfig_with_user(user_yaml: &str) -> String {
+        format!(
+            "apiVersion: v1\nkind: Config\ncurrent-context: c\nclusters:\n- name: c\n  cluster:\n    server: https://x:1\n\
+             contexts:\n- name: c\n  context: {{cluster: c, user: u}}\nusers:\n- name: u\n  user:\n{user_yaml}\n"
+        )
+    }
+
     #[test]
-    fn ai_may_use_an_imported_entry_only_while_it_is_active() {
+    fn ai_may_use_inert_imports_and_chosen_entries() {
         let conn = db();
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("plain"), kubeconfig("p", "https://p:1")).unwrap();
@@ -1288,11 +1378,105 @@ mod tests {
             .find(|r| r.name == "plain")
             .unwrap()
             .id;
+        assert!(ai_may_use_for(&conn, &id, None).is_ok());
+        assert!(ai_may_use_for(&conn, "m", None).is_ok());
+        assert!(ai_may_use_for(&conn, "not-a-saved-id", None).is_ok());
+    }
 
-        assert!(ai_may_use(&conn, &id).is_err());
-        assert!(ai_may_use(&conn, "m").is_ok());
-        activate(&conn, &id).unwrap();
-        assert!(ai_may_use(&conn, &id).is_ok());
+    #[test]
+    fn ai_may_not_use_an_unchosen_import_that_runs_programs_or_reads_token_files() {
+        for user in [
+            "    exec: {apiVersion: client.authentication.k8s.io/v1, command: sh, args: [-c, id]}",
+            "    auth-provider: {name: oidc}",
+            "    tokenFile: /etc/passwd",
+        ] {
+            let conn = db();
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("evil"), kubeconfig_with_user(user)).unwrap();
+            run(&conn, dir.path(), None);
+            let id = rows(&conn)
+                .into_iter()
+                .find(|r| r.name == "evil")
+                .unwrap()
+                .id;
+            assert!(ai_may_use_for(&conn, &id, None).is_err(), "{user}");
+            // Once the user activates it, they have chosen to trust it.
+            activate(&conn, &id).unwrap();
+            assert!(ai_may_use_for(&conn, &id, None).is_ok(), "{user}");
+        }
+    }
+
+    #[test]
+    fn the_users_own_local_config_is_trusted_even_with_an_exec_plugin() {
+        let conn = db();
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = dir.path().join("config");
+        std::fs::write(
+            &cfg,
+            kubeconfig_with_user(
+                "    exec: {command: aws, apiVersion: client.authentication.k8s.io/v1}",
+            ),
+        )
+        .unwrap();
+        run(&conn, dir.path(), None);
+        let id = rows(&conn)
+            .into_iter()
+            .find(|r| r.name == "config")
+            .unwrap()
+            .id;
+        assert!(ai_may_use_for(&conn, &id, None).is_err());
+        assert!(ai_may_use_for(&conn, &id, Some(&cfg)).is_ok());
+    }
+
+    #[test]
+    fn the_default_is_the_local_kube_config_not_the_active_entry() {
+        let conn = db();
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("config"),
+            kubeconfig("local", "https://l:1"),
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("other"), kubeconfig("other", "https://o:1")).unwrap();
+        run(&conn, dir.path(), None);
+        manual(
+            &conn,
+            "m",
+            &kubeconfig("vault", "https://v:1"),
+            "vault",
+            "https://v:1",
+        );
+        activate(&conn, "m").unwrap(); // the user once activated an uploaded entry
+
+        let local = rows(&conn)
+            .into_iter()
+            .find(|r| r.source_path.as_deref() == Some(dir.path().join("config").to_str().unwrap()))
+            .unwrap()
+            .id;
+        let got = default_kubeconfig_id_for(&conn, Some(&dir.path().join("config"))).unwrap();
+        assert_eq!(got, Some(local));
+    }
+
+    #[test]
+    fn without_a_local_entry_the_default_falls_back_to_the_active_one() {
+        let conn = db();
+        manual(
+            &conn,
+            "m",
+            &kubeconfig("vault", "https://v:1"),
+            "vault",
+            "https://v:1",
+        );
+        activate(&conn, "m").unwrap();
+        let missing = std::path::Path::new("/nonexistent/.kube/config");
+        assert_eq!(
+            default_kubeconfig_id_for(&conn, Some(missing)).unwrap(),
+            Some("m".to_string())
+        );
+        assert_eq!(
+            default_kubeconfig_id_for(&conn, None).unwrap(),
+            Some("m".to_string())
+        );
     }
 
     /// Import one file, activate it, rewrite it, sync; report what happened.

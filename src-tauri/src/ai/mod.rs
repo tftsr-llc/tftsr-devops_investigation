@@ -4,10 +4,13 @@
 pub mod agents;
 pub mod anthropic;
 pub mod gemini;
+pub mod grounding;
+pub mod kubeconfig_locator;
 pub mod mistral;
 pub mod ollama;
 pub mod openai;
 pub mod provider;
+pub mod proxmox_tool;
 pub mod tools;
 
 pub use provider::*;

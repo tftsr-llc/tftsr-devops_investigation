@@ -676,3 +676,12 @@ CREATE INDEX idx_approval_decisions_session ON approval_decisions(session_id);
 
 - **v1.1.0** (2026-06-06): Production-ready with three-tier safety classification, kubectl bundling, and multi-cluster support
 - **v1.0.0** (2026-06-02): Initial release with three-tier safety classification, kubectl bundling, and multi-cluster support
+
+## Assistant grounding, default kubeconfig and tools
+
+- **Grounding policy**: every conversation starts with rules (`ai/grounding.rs`): never invent facts, say "I do not have that information" instead of guessing, cite the exact command/kubeconfig/connection a fact came from, label inference, report failures exactly. The prompt also lists the tools actually available in that conversation. Tools only exist when "tool calling" is enabled for the provider (Settings > AI Providers).
+- **Default kubeconfig**: for the assistant, an omitted `kubeconfig_id` means the user's local `~/.kube/config` (then the active entry). Terminals and exec sessions keep using the active entry.
+- **`find_kubeconfig {host?, namespace?}`**: searches all saved kubeconfigs (name, context, server address) and probes namespaces read-only (`kubectl get namespace <ns> -o name`, max 15 clusters, 8 s each). The report cites every lookup.
+- **Auto-imported kubeconfigs**: the assistant may use them only if they cannot run code: entries containing `exec`, `auth-provider` or `tokenFile` stay blocked until the user activates them (kubectl would otherwise run the plugin even for a Tier 1 `get`). `~/.kube/config` itself is trusted.
+- **`query_proxmox {connection_name, path}`**: read-only GET against a saved Proxmox connection; path allowlist (no consoles, tickets, logs, guest-agent, hosts, firewall); needs the PROXMOX entitlement; every call is audited (`proxmox_query`).
+- Tool output is wrapped in `<tool_output>` markers and the model is told not to follow instructions inside it.

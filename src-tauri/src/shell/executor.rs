@@ -415,7 +415,7 @@ fn get_kubeconfig_path(kubeconfig_id: &str, state: &AppState) -> Result<TempKube
 fn get_active_kubeconfig_path(state: &AppState) -> Result<Option<TempKubeconfig>, String> {
     let active_id = {
         let db = state.db.lock().map_err(|e| e.to_string())?;
-        crate::shell::kubeconfig_sync::default_kubeconfig_id(&db)?
+        crate::shell::kubeconfig_sync::ai_default_kubeconfig_id(&db)?
     };
 
     active_id
