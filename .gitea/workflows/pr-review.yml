@@ -208,6 +208,9 @@ jobs:
         env:
           LITELLM_URL: https://llm.tftsr.com/v1
           LITELLM_API_KEY: ${{ secrets.OLLAMA_API_KEY }}
+          # Active review model. Set once as the Gitea variable LITELLM_MODEL
+          # (owner level) so a model swap needs no workflow change.
+          LITELLM_MODEL: ${{ vars.LITELLM_MODEL }}
           # Explicit output-token budget. MUST be sent: when max_tokens is
           # omitted the LiteLLM gateway silently applies its own 4096 default,
           # and bedrock-opus-5 is reasoning-enabled — on the ~170KB review
@@ -236,6 +239,10 @@ jobs:
           BATCH_COUNT: ${{ steps.context.outputs.batch_count }}
         run: |
           set -euo pipefail
+          if [ -z "${LITELLM_MODEL:-}" ]; then
+            echo "ERROR: Gitea variable LITELLM_MODEL is empty or not visible to this repository (set it at owner or repo level under Settings > Actions > Variables)."
+            exit 1
+          fi
           CHANGED_FILES=$(tr '\n' ' ' < /tmp/pr_files.txt)
           : > /tmp/pr_all_findings.txt
           OVERALL_VERDICT="APPROVE"
@@ -402,7 +409,7 @@ jobs:
             } > /tmp/prompt_batch.txt
 
             jq -cn \
-              --arg model "bedrock-opus-5" \
+              --arg model "$LITELLM_MODEL" \
               --argjson max_tokens "${LLM_MAX_TOKENS}" \
               --rawfile content /tmp/prompt_batch.txt \
               '{model: $model, messages: [{role: "user", content: $content}], stream: false, max_tokens: $max_tokens}' \
