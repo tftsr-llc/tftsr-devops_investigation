@@ -10,6 +10,7 @@ pub mod mistral;
 pub mod ollama;
 pub mod openai;
 pub mod provider;
+pub mod proxmox_modify;
 pub mod proxmox_tool;
 pub mod tools;
 

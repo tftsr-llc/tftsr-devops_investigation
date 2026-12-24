@@ -1285,6 +1285,9 @@ async fn execute_tool_call(
             crate::ai::kubeconfig_locator::execute(tool_call, app_handle, app_state).await
         }
         "query_proxmox" => crate::ai::proxmox_tool::execute(tool_call, app_state).await,
+        "modify_proxmox" => {
+            crate::ai::proxmox_tool::execute_modify(tool_call, app_handle, app_state).await
+        }
         name if name.starts_with("mcp_") => execute_mcp_tool_call(tool_call, app_state).await,
         _ => {
             let error = format!("Unknown tool: {}", tool_call.name);
@@ -2108,6 +2111,22 @@ mod tests {
         assert_eq!(sanitized.len(), 2);
         assert_eq!(sanitized[0].tool_calls, None); // Stripped from assistant
         assert_eq!(sanitized[1].tool_calls, None); // Already None, but verified
+    }
+
+    #[test]
+    fn every_registered_tool_has_a_dispatch_handler() {
+        // A tool the model is offered but that execute_tool_call does not handle would fail
+        // at runtime with "unknown tool". Adding a tool to get_available_tools without a
+        // handler must fail here. (MCP tools are dispatched by the `mcp_` prefix.)
+        let source = include_str!("ai.rs");
+        let dispatch = &source[source.find("async fn execute_tool_call(").unwrap()..];
+        for tool in crate::ai::tools::get_available_tools(&[], &[], &[]) {
+            assert!(
+                dispatch.contains(&format!("\"{}\" =>", tool.name)),
+                "tool `{}` is registered but has no handler in execute_tool_call",
+                tool.name
+            );
+        }
     }
 
     #[test]

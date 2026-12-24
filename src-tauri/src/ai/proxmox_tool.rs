@@ -40,12 +40,13 @@ const ALLOWED_CLUSTER_CHILDREN: &[&str] = &[
 /// tickets, action endpoints).
 const DENIED_SEGMENTS: &[&str] = &[
     "vncproxy",
-    // Log contents, guest-agent RPCs and host network/hosts files are not inventory data.
-    "syslog",
-    "journal",
-    "agent",
-    "hosts",
-    "firewall",
+    // Guest-agent endpoints that read or write files or run programs inside the guest
+    // (the rest of the agent API is read-only status and stays available).
+    "cloudinit",
+    "file-read",
+    "file-write",
+    "exec",
+    "exec-status",
     "vncwebsocket",
     "vncshell",
     "termproxy",
@@ -130,15 +131,51 @@ pub fn tool_definition(conns: &[ProxmoxConnectionSummary]) -> Tool {
         },
     );
 
+    properties.insert(
+        "params".to_string(),
+        ParameterProperty {
+            prop_type: "object".to_string(),
+            description: "Optional query parameters as simple values, e.g. {\"limit\": 200, \"start\": 0} for /nodes/<node>/syslog or /nodes/<node>/journal (also since, until, lastentries, service) or {\"limit\": 500} for /nodes/<node>/tasks/<upid>/log.".to_string(),
+            enum_values: None,
+        },
+    );
+
     Tool {
         name: "query_proxmox".to_string(),
-        description: "Read-only query of a saved Proxmox VE/PBS connection: performs an HTTP GET on an allowlisted Proxmox API path and returns the real JSON data. Results are real data from the live system and must be cited, never invented or extrapolated. This tool cannot create, modify, or delete anything, cannot open consoles, and cannot read credentials or tickets. Use it to inspect cluster status, nodes, VMs, containers, storage, and tasks.".to_string(),
+        description: "Read-only query of a saved Proxmox VE/PBS connection: performs an HTTP GET on an allowlisted Proxmox API path and returns the real JSON data. Results are real data from the live system and must be cited, never invented or extrapolated. This tool cannot create, modify, or delete anything, cannot open consoles, and cannot read credentials or tickets (modify_proxmox does changes). Use it to inspect cluster status, nodes, VMs, containers, storage, tasks and logs (/nodes/<node>/syslog, /nodes/<node>/journal, /nodes/<node>/tasks/<upid>/log). To change something use modify_proxmox.".to_string(),
         parameters: ToolParameters {
             param_type: "object".to_string(),
             properties,
             required: vec!["connection_name".to_string(), "path".to_string()],
         },
     }
+}
+
+/// Tool definition for `modify_proxmox`.
+pub fn modify_tool_definition(conns: &[ProxmoxConnectionSummary]) -> Tool {
+    let mut t = tool_definition(conns);
+    t.name = "modify_proxmox".to_string();
+    t.description = "Change something on a saved Proxmox connection (POST/PUT/DELETE). Every change is shown to the user and runs only after they approve it. Supported with approval: guest power actions (start, stop, shutdown, reboot, reset, suspend, resume), snapshots (create, rollback, delete), clone, migrate, guest sizing/name/network settings and disk grow, backups (vzdump), host service start/restart/reload, stopping a task. Only the documented parameters of each action are accepted. Creating or destroying guests, disks, storage, cluster/HA changes, stopping services, node reboot/shutdown and anything else not listed is refused. Use query_proxmox first to confirm the target exists, and report exactly what Proxmox returned.".to_string();
+    if let Some(p) = t.parameters.properties.get_mut("path") {
+        p.description = "Proxmox API path, e.g. /nodes/<node>/qemu/<vmid>/status/shutdown or /nodes/<node>/qemu/<vmid>/snapshot.".to_string();
+    }
+    if let Some(p) = t.parameters.properties.get_mut("params") {
+        p.description = "Request parameters as simple values, e.g. {\"snapname\": \"before-upgrade\"} or {\"newid\": 120, \"name\": \"copy\"}. Credentials are not accepted.".to_string();
+    }
+    t.parameters.properties.insert(
+        "method".to_string(),
+        ParameterProperty {
+            prop_type: "string".to_string(),
+            description: "HTTP method of the change.".to_string(),
+            enum_values: Some(vec![
+                "POST".to_string(),
+                "PUT".to_string(),
+                "DELETE".to_string(),
+            ]),
+        },
+    );
+    t.parameters.required.push("method".to_string());
+    t
 }
 
 /// Validate and normalise an API path. Only allowlisted GET paths pass.
@@ -296,13 +333,37 @@ fn audit(
     outcome: &str,
     bytes: usize,
 ) {
-    // The model controls both strings: bound what lands in the audit table.
+    audit_event(
+        state,
+        "proxmox_query",
+        "query_proxmox",
+        connection,
+        path,
+        outcome,
+        bytes,
+        None,
+    );
+}
+
+/// One audit row. The model controls every string here, so each is bounded.
+#[allow(clippy::too_many_arguments)]
+fn audit_event(
+    state: &crate::state::AppState,
+    event_type: &str,
+    tool: &str,
+    connection: &str,
+    path: &str,
+    outcome: &str,
+    bytes: usize,
+    params: Option<&std::collections::BTreeMap<String, String>>,
+) {
     let connection: String = connection.chars().take(MAX_PATH_LEN).collect();
     let path: String = path.chars().take(MAX_PATH_LEN).collect();
     let details = serde_json::json!({
-        "tool": "query_proxmox",
+        "tool": tool,
         "connection": connection,
         "path": path,
+        "params": params,
         "outcome": outcome,
         "bytes_returned": bytes,
     })
@@ -310,12 +371,12 @@ fn audit(
     if let Ok(db) = state.db.lock() {
         if let Err(e) = crate::audit::log::write_audit_event(
             &db,
-            "proxmox_query",
+            event_type,
             "proxmox_connection",
             &connection,
             &details,
         ) {
-            tracing::warn!("Failed to write Proxmox query audit event: {e}");
+            tracing::warn!("Failed to write Proxmox audit event: {e}");
         }
     }
 }
@@ -335,7 +396,18 @@ pub async fn execute(
         }
     };
 
-    match fetch(state, &name, &path).await {
+    let params = match parse_params(
+        &tool_call.arguments,
+        crate::ai::proxmox_modify::validate_read_params,
+    ) {
+        Ok(p) => p,
+        Err(e) => {
+            audit(state, &name, &path, "rejected", 0);
+            return Err(format!("Parameters rejected: {e}"));
+        }
+    };
+
+    match fetch(state, &name, &path, &params).await {
         Ok(output) => {
             audit(state, &name, &path, "success", output.len());
             Ok(output)
@@ -347,7 +419,17 @@ pub async fn execute(
     }
 }
 
-async fn fetch(state: &crate::state::AppState, name: &str, path: &str) -> Result<String, String> {
+/// A ready-to-use client for the named connection (cached, ticket refreshed when stale).
+async fn connected_client(
+    state: &crate::state::AppState,
+    name: &str,
+) -> Result<
+    (
+        std::sync::Arc<tokio::sync::Mutex<crate::proxmox::ProxmoxClient>>,
+        String,
+    ),
+    String,
+> {
     crate::licensing::guard::require(state, crate::licensing::guard::Entitlement::Proxmox)?;
 
     // Resolve the saved connection; the std MutexGuard is dropped before any await.
@@ -378,16 +460,32 @@ async fn fetch(state: &crate::state::AppState, name: &str, path: &str) -> Result
         }
     };
 
-    let mut guard = client.lock().await;
-    if guard.ticket_needs_refresh() {
-        let password = decrypt_password(&row.encrypted_credentials)?;
-        guard
-            .authenticate(&password)
-            .await
-            .map_err(|e| format!("Failed to re-authenticate with Proxmox '{}': {e}", row.name))?;
+    {
+        let mut guard = client.lock().await;
+        if guard.ticket_needs_refresh() {
+            let password = decrypt_password(&row.encrypted_credentials)?;
+            guard.authenticate(&password).await.map_err(|e| {
+                format!("Failed to re-authenticate with Proxmox '{}': {e}", row.name)
+            })?;
+        }
     }
+    Ok((client, format!("{} @ {}:{}", row.name, row.url, row.port)))
+}
+
+async fn fetch(
+    state: &crate::state::AppState,
+    name: &str,
+    path: &str,
+    params: &std::collections::BTreeMap<String, String>,
+) -> Result<String, String> {
+    let (client, _) = connected_client(state, name).await?;
+    let guard = client.lock().await;
+    let query: Vec<(&str, &str)> = params
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
     let data: serde_json::Value = guard
-        .get(path, guard.ticket.as_deref())
+        .get_with_params(path, &query, guard.ticket.as_deref())
         .await
         .map_err(|e| format!("Proxmox GET {path} failed: {e}"))?;
     drop(guard);
@@ -397,16 +495,188 @@ async fn fetch(state: &crate::state::AppState, name: &str, path: &str) -> Result
     Ok(truncate_output(&pretty, MAX_OUTPUT_CHARS))
 }
 
+/// The optional `params` object of a tool call, validated.
+type ParamValidator = fn(
+    &serde_json::Map<String, serde_json::Value>,
+) -> Result<std::collections::BTreeMap<String, String>, String>;
+
+fn parse_params(
+    arguments: &str,
+    parse_with: ParamValidator,
+) -> Result<std::collections::BTreeMap<String, String>, String> {
+    let args: serde_json::Value = serde_json::from_str(arguments)
+        .map_err(|e| format!("Failed to parse tool arguments: {e}"))?;
+    match args.get("params") {
+        None | Some(serde_json::Value::Null) => Ok(Default::default()),
+        Some(serde_json::Value::Object(m)) => parse_with(m),
+        Some(_) => Err("params must be an object of simple values".to_string()),
+    }
+}
+
+/// `modify_proxmox`: POST/PUT/DELETE on a saved connection. Tier 2 changes run only after
+/// the user approves them; Tier 3 (destructive or unlisted) changes are refused. Every exit
+/// leaves an audit row (event `proxmox_modify`).
+pub async fn execute_modify(
+    tool_call: &ToolCall,
+    app_handle: &tauri::AppHandle,
+    state: &crate::state::AppState,
+) -> Result<String, String> {
+    use crate::ai::proxmox_modify::{approval_text, check_keys, classify_mutation, Gate, Method};
+
+    let args: serde_json::Value = serde_json::from_str(&tool_call.arguments)
+        .map_err(|e| format!("Failed to parse tool arguments: {e}"))?;
+    let (name, raw_path) = parse_args(&tool_call.arguments)?;
+    let method = args
+        .get("method")
+        .and_then(|v| v.as_str())
+        .and_then(Method::parse)
+        .ok_or_else(|| "method must be POST, PUT or DELETE".to_string())?;
+    let rec = |connection: &str, path: &str, outcome: &str, params: Option<&_>, bytes: usize| {
+        audit_event(
+            state,
+            "proxmox_modify",
+            "modify_proxmox",
+            connection,
+            path,
+            &format!("{} {outcome}", method.as_str()),
+            bytes,
+            params,
+        )
+    };
+
+    let path = match validate_path(&raw_path) {
+        Ok(p) => p,
+        Err(e) => {
+            rec(&name, &raw_path, "rejected (path)", None, 0);
+            return Err(format!("Path rejected: {e}"));
+        }
+    };
+    let params = match parse_params(
+        &tool_call.arguments,
+        crate::ai::proxmox_modify::validate_params,
+    ) {
+        Ok(p) => p,
+        Err(e) => {
+            rec(&name, &path, "rejected (parameters)", None, 0);
+            return Err(format!("Parameters rejected: {e}"));
+        }
+    };
+
+    let (reason, keys) = match classify_mutation(method, &path) {
+        Gate::Deny(why) => {
+            rec(&name, &path, "denied (tier 3)", Some(&params), 0);
+            return Err(format!("Refused: {why}."));
+        }
+        Gate::Approve { reason, keys } => (reason, keys),
+    };
+    if let Err(e) = check_keys(&params, keys) {
+        rec(
+            &name,
+            &path,
+            "rejected (parameter not allowed)",
+            Some(&params),
+            0,
+        );
+        return Err(format!("Parameters rejected: {e}"));
+    }
+
+    // Resolve and pin the connection before asking, so the dialog names the real target
+    // and an edit made while the dialog is open cannot redirect the change.
+    let (client, canonical) = match connected_client(state, &name).await {
+        Ok(c) => c,
+        Err(e) => {
+            rec(&name, &path, "failed (connection)", Some(&params), 0);
+            return Err(e);
+        }
+    };
+    rec(&canonical, &path, "requested", Some(&params), 0);
+
+    let shown = approval_text(&canonical, method, &path, &params);
+    let classification = crate::shell::classifier::ClassificationResult {
+        tier: crate::shell::classifier::CommandTier::Tier2,
+        components: Vec::new(),
+        reasoning: reason.clone(),
+        risk_factors: if reason.starts_with("IRREVERSIBLE") {
+            vec!["proxmox_change".to_string(), "irreversible".to_string()]
+        } else {
+            vec!["proxmox_change".to_string()]
+        },
+    };
+    let approved =
+        match crate::shell::executor::request_approval(&shown, &classification, app_handle, state)
+            .await
+        {
+            Ok(a) => a,
+            Err(e) => {
+                rec(
+                    &canonical,
+                    &path,
+                    &format!("approval failed: {e}"),
+                    Some(&params),
+                    0,
+                );
+                return Err(e);
+            }
+        };
+    if !approved {
+        rec(&canonical, &path, "declined by user", Some(&params), 0);
+        return Err(format!("Declined by the user: {shown}"));
+    }
+
+    let guard = client.lock().await;
+    let ticket = guard.ticket.clone();
+    let body = serde_json::to_value(&params).map_err(|e| e.to_string())?;
+    let result: Result<serde_json::Value, _> = match method {
+        Method::Post => guard.post(&path, &body, ticket.as_deref()).await,
+        Method::Put => guard.put(&path, &body, ticket.as_deref()).await,
+        // DELETE endpoints on the approval list take no parameters (checked above).
+        Method::Delete => guard.delete(&path, ticket.as_deref()).await,
+    };
+    drop(guard);
+    match result {
+        Ok(data) => {
+            let text = serde_json::to_string_pretty(&data).unwrap_or_default();
+            let outcome = format!(
+                "approved, success: {}",
+                text.chars().take(120).collect::<String>()
+            );
+            rec(&canonical, &path, &outcome, Some(&params), text.len());
+            Ok(format!(
+                "Done: {shown}\nProxmox returned (a task id such as UPID means the task was started; \
+                 check it with query_proxmox):\n{}",
+                truncate_output(&text, MAX_OUTPUT_CHARS)
+            ))
+        }
+        Err(e) => {
+            rec(&canonical, &path, "approved, failure", Some(&params), 0);
+            Err(format!("Proxmox {} {path} failed: {e}", method.as_str()))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
-    fn rejects_log_agent_and_host_file_paths() {
+    fn logs_and_read_only_status_paths_are_readable() {
         for p in [
             "/nodes/pve1/syslog",
             "/nodes/pve1/journal",
-            "/nodes/pve1/qemu/100/agent/get-fsinfo",
+            "/nodes/pve1/tasks/UPID:pve1:0001:0002:0003:qmstart:100:root@pam:/log",
+            "/nodes/pve1/qemu/100/agent/get-osinfo",
             "/nodes/pve1/hosts",
+            "/nodes/pve1/network",
             "/nodes/pve1/firewall/rules",
+        ] {
+            assert!(validate_path(p).is_ok(), "{p}");
+        }
+    }
+
+    #[test]
+    fn guest_agent_file_and_exec_endpoints_stay_blocked() {
+        for p in [
+            "/nodes/pve1/qemu/100/agent/file-read",
+            "/nodes/pve1/qemu/100/agent/exec",
+            "/nodes/pve1/qemu/100/agent/exec-status",
         ] {
             assert!(validate_path(p).is_err(), "{p}");
         }

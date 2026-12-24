@@ -32,6 +32,7 @@ pub fn get_available_tools(
         get_find_kubeconfig_tool(),
         get_execute_database_query_tool(db_connections),
         crate::ai::proxmox_tool::tool_definition(proxmox_connections),
+        crate::ai::proxmox_tool::modify_tool_definition(proxmox_connections),
     ]
 }
 
@@ -284,6 +285,7 @@ mod tests {
                 "execute_database_query",
                 "execute_shell_command",
                 "find_kubeconfig",
+                "modify_proxmox",
                 "query_proxmox"
             ]
         );
