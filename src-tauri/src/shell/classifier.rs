@@ -388,6 +388,8 @@ const KUBECTL_SAFE_VALUE_FLAGS: &[&str] = &[
     "--api-version",
     "--chunk-size",
     "--container",
+    // Picks a context inside the kubeconfig already chosen; cannot name a server or credentials.
+    "--context",
     "--field-selector",
     "--label-columns",
     "--limit-bytes",
@@ -642,8 +644,50 @@ fn is_safe_kubectl_value(flag: &str, value: &str) -> bool {
     true
 }
 
+/// The shell splits `-o jsonpath='{range .items[*]}{.a}{end}'` on spaces, and a quoted value
+/// would otherwise be refused outright (quotes can hide a flag). A quote is accepted only as
+/// the opening of an output-format value (`jsonpath=`, `go-template=`, ...), it must close,
+/// and what it encloses may not contain a quote, backslash, `$` or backtick. The value is
+/// returned as one argument without the quotes. `None` means a quote was used any other way.
+fn merge_quoted_output_templates(args: &[String]) -> Option<Vec<String>> {
+    let mut out = Vec::new();
+    let mut words = args.iter();
+    while let Some(word) = words.next() {
+        if !word.contains(['"', '\'', '\\']) {
+            out.push(word.clone());
+            continue;
+        }
+        let at = word.find(['"', '\''])?;
+        let (head, rest) = word.split_at(at);
+        let value_head = head
+            .strip_prefix("--output=")
+            .or_else(|| head.strip_prefix("-o="))
+            .or_else(|| head.strip_prefix("-o"))
+            .unwrap_or(head);
+        if !KUBECTL_SAFE_OUTPUT_PREFIXES.contains(&value_head) {
+            return None;
+        }
+        let quote = rest.chars().next()?;
+        let mut inner = rest[1..].to_string();
+        while !inner.ends_with(quote) {
+            inner.push(' ');
+            inner.push_str(words.next()?);
+        }
+        inner.pop();
+        if inner.contains(['"', '\'', '\\', '`', '$']) {
+            return None;
+        }
+        out.push(format!("{head}{inner}"));
+    }
+    Some(out)
+}
+
 /// Allowlist check for the arguments of a read-only kubectl subcommand.
 fn kubectl_args_are_safe(subcommand: &str, args: &[String]) -> bool {
+    let Some(merged) = merge_quoted_output_templates(args) else {
+        return false;
+    };
+    let args = merged.as_slice();
     if args
         .iter()
         .any(|a| a.contains(['"', '\'', '\\']) || is_expandable(a))
@@ -1189,6 +1233,22 @@ impl CommandClassifier {
         let command = parts[0].to_string();
         let mut subcommand = None;
         let mut args = Vec::new();
+        // `kubectl --context X get ...`: the context flag may lead; move it behind the
+        // subcommand so the subcommand is still recognised and the flag is still vetted.
+        let mut parts = parts;
+        if command == "kubectl" && parts.len() > 2 {
+            let n = if parts[1] == "--context" {
+                2
+            } else if parts[1].starts_with("--context=") {
+                1
+            } else {
+                0
+            };
+            if n > 0 && parts.len() > n + 1 {
+                let lead: Vec<&str> = parts.drain(1..1 + n).collect();
+                parts.extend(lead);
+            }
+        }
 
         // Commands for which the second token is the subcommand
         if matches!(
@@ -1669,7 +1729,6 @@ mod tests {
                 "kubectl get pods --kubeconfig=/tmp/k",
                 "kubectl get pods --token=abc",
                 "kubectl get pods --insecure-skip-tls-verify",
-                "kubectl get pods --context prod",
                 "kubectl get pods --cluster other",
                 "kubectl get pods --user admin",
                 "kubectl get pods --as=system:admin",
@@ -1715,7 +1774,6 @@ mod tests {
                 "kubectl get pods --ser${x}ver=x",
                 "kubectl get pods {--server=x,-A}",
                 "kubectl get pods *",
-                "kubectl get pods -o jsonpath='{.items[0]}'",
             ],
         );
     }
@@ -2001,5 +2059,38 @@ mod tests {
                 "kubectl get pods | grep \"Running$\"",
             ],
         );
+    }
+    #[test]
+    fn kubectl_get_with_quoted_output_templates_and_context_is_tier1() {
+        let c = CommandClassifier::new();
+        for cmd in [
+            "kubectl get nodes -o jsonpath='{.items[*].metadata.name}'",
+            "kubectl get pods -A -o jsonpath=\"{.items[*].metadata.name}\"",
+            "kubectl get pods -o go-template='{{range .items}}{{.metadata.name}} {{end}}'",
+            "kubectl get nodes -o custom-columns='NAME:.metadata.name,IP:.status.addresses[0].address'",
+            "kubectl --context k3s-prod get nodes",
+            "kubectl get nodes --context=k3s-prod -o wide",
+        ] {
+            assert_eq!(c.classify(cmd).tier, CommandTier::Tier1, "{cmd}");
+        }
+    }
+
+    #[test]
+    fn kubectl_quoting_and_context_do_not_open_the_dangerous_flags() {
+        let c = CommandClassifier::new();
+        for cmd in [
+            "kubectl get nodes --server=https://evil:6443",
+            "kubectl get nodes --kubeconfig=/etc/x",
+            "kubectl get nodes --token=abc",
+            "kubectl get nodes --as=admin",
+            "kubectl get nodes -o jsonpath='{.a}$(id)'",
+            "kubectl get nodes -o jsonpath='{.a}`id`'",
+            "kubectl get nodes -o jsonpath-file=/etc/passwd",
+            "kubectl get nodes -o 'name; rm -rf x'",
+            "kubectl get nodes -o jsonpath='{.a}'; rm x",
+            "kubectl --context=x delete pod p",
+        ] {
+            assert_ne!(c.classify(cmd).tier, CommandTier::Tier1, "{cmd}");
+        }
     }
 }
