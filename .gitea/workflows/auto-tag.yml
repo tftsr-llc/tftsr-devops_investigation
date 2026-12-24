@@ -1219,8 +1219,23 @@ jobs:
           fi
           echo "Successfully downloaded $DOWNLOADED_COUNT asset(s)"
 
-          echo "Uploading assets to kohaku:trcaa-releases/stable/$VERSION/..."
-          rclone copy /tmp/release-assets "kohaku:trcaa-releases/stable/$VERSION/"
+          # Upload with a signed curl PUT instead of rclone: rclone 1.60 always sends
+          # "x-amz-acl: private" and SeaweedFS answers 403 AccessDenied to any ACL header.
+          s3put() { # file, object key (relative to the bucket)
+            enc=$(python3 -c 'import sys,urllib.parse;print(urllib.parse.quote(sys.argv[1]))' "$2")
+            curl -fsS --retry 3 --retry-all-errors -X PUT -T "$1" \
+              --aws-sigv4 "aws:amz:us-east-1:s3" \
+              --user "$RCLONE_CONFIG_KOHAKU_ACCESS_KEY_ID:$RCLONE_CONFIG_KOHAKU_SECRET_ACCESS_KEY" \
+              -H "x-amz-content-sha256: UNSIGNED-PAYLOAD" \
+              "https://ai-hub-files.tftsr.com/trcaa-releases/$enc" -o /dev/null
+          }
+
+          echo "Uploading assets to trcaa-releases/stable/$VERSION/..."
+          for f in /tmp/release-assets/*; do
+            [ -f "$f" ] || continue
+            echo "  $(basename "$f")"
+            s3put "$f" "stable/$VERSION/$(basename "$f")"
+          done
 
           # Manifest shape deliberately matches what trcaa-website's releases.ts
           # already parses (tag_name + assets[].name/.browser_download_url) —
@@ -1229,7 +1244,7 @@ jobs:
             --arg base "https://trcaa.tftsr.com/downloads/stable/$VERSION" \
             '{tag_name, body, assets: [.assets[] | {name, browser_download_url: ($base + "/" + .name)}]}' \
             > /tmp/latest.json
-          rclone copyto /tmp/latest.json "kohaku:trcaa-releases/stable/latest.json"
+          s3put /tmp/latest.json "stable/latest.json"
           echo "Published $TAG to the stable channel."
       - name: Prune old stable versions (keep last 3)
         run: |
@@ -1239,5 +1254,5 @@ jobs:
             | sort -rV | tail -n +4 | while read -r old; do
               [ -n "$old" ] || continue
               echo "Pruning old stable release: $old"
-              rclone purge "kohaku:trcaa-releases/stable/$old/"
+              rclone purge "kohaku:trcaa-releases/stable/$old/" || echo "WARN: could not prune $old"
             done
