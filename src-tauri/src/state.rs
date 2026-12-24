@@ -82,19 +82,10 @@ impl std::fmt::Debug for ProviderConfig {
 /// `PiiType` variants (some backend types have no dedicated frontend toggle
 /// and are folded into a related id — e.g. MacAddress rides with hostname).
 fn default_pii_patterns() -> HashMap<String, bool> {
-    [
-        "email",
-        "ip_address",
-        "phone",
-        "ssn",
-        "credit_card",
-        "hostname",
-        "password",
-        "api_key",
-    ]
-    .into_iter()
-    .map(|id| (id.to_string(), true))
-    .collect()
+    crate::pii::detector::PII_TOGGLE_IDS
+        .iter()
+        .map(|id| (id.to_string(), true))
+        .collect()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -290,7 +290,11 @@ impl RdpClientSession {
 
             match framed.read_pdu() {
                 Ok((action, payload)) => {
-                    let outputs = active_stage.process(&mut image, action, &payload)?;
+                    // Frame arrival time lets the session answer the server's bandwidth
+                    // measurement truthfully (None would report 0 kbps).
+                    let received_at = framed.last_read_at();
+                    let outputs =
+                        active_stage.process(&mut image, action, &payload, received_at)?;
                     for out in outputs {
                         match out {
                             ActiveStageOutput::ResponseFrame(data) => {
@@ -411,6 +415,9 @@ impl RdpClientSession {
                 None,
             )
             .context("connect_finalize (TLS)")?
+            // A server redirection (load balancer hand-off) is not supported here.
+            .into_connected()
+            .context("server redirected the RDP connection (unsupported)")?
         };
 
         // Handshake done: shorten the read timeout so the active loop wakes
@@ -490,12 +497,16 @@ impl RdpClientSession {
                 None,
             )
             .context("connect_finalize (SSH)")?
+            // A server redirection (load balancer hand-off) is not supported here.
+            .into_connected()
+            .context("server redirected the RDP connection (unsupported)")?
         };
         Ok((conn, framed))
     }
 
     // ── Connector config ──────────────────────────────────────────────────────
 
+    #[allow(deprecated)] // Config::enable_audio_playback is deprecated but still required
     fn build_connector_config(&self) -> connector::Config {
         connector::Config {
             credentials: Credentials::UsernamePassword {
@@ -530,7 +541,18 @@ impl RdpClientSession {
             enable_server_pointer: true,
             request_data: None,
             autologon: false,
+            // Same behavior as before: no audio playback on the client. The legacy flag is
+            // still a required field of Config; audio_playback_mode takes precedence.
             enable_audio_playback: false,
+            audio_playback_mode: Some(connector::AudioPlaybackMode::Disabled),
+            redirect_multiple_audio_devices: false,
+            desktop_physical_size: None,
+            desktop_orientation: None,
+            device_scale_factor: None,
+            monitor_extended_layout: None,
+            relative_mouse_input: false,
+            dynamic_time_zone: None,
+            rdp_version: ironrdp::pdu::gcc::RdpVersion::V5_PLUS,
             // No audio-capture path is wired up anywhere else in this app (no rdpsnd/microphone
             // redirection code exists), so leave client mic capture disabled.
             enable_audio_capture: false,
@@ -736,10 +758,16 @@ fn blocking_tls_upgrade(
     rustls::StreamOwned<rustls::ClientConnection, TcpStream>,
     Vec<u8>,
 )> {
-    let mut config = rustls::ClientConfig::builder()
-        .dangerous()
-        .with_custom_certificate_verifier(Arc::new(NoCertificateVerification))
-        .with_no_client_auth();
+    // Explicit provider (aws_lc_rs, the one enabled in Cargo.toml) instead of the
+    // process-default lookup that rustls deprecated.
+    let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .context("select TLS protocol versions")?
+    .dangerous()
+    .with_custom_certificate_verifier(Arc::new(NoCertificateVerification))
+    .with_no_client_auth();
 
     // CredSSP does not support TLS session resumption.
     config.resumption = rustls::client::Resumption::disabled();

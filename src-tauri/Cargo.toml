@@ -111,7 +111,7 @@ ssh2 = { version = "0.9", features = ["vendored-openssl"] }
 # only; only the npm/WASM package is tagged), so this pins to a specific
 # master commit rather than a semver version. Bump the rev here when picking
 # up newer upstream fixes.
-ironrdp = { git = "https://github.com/Devolutions/IronRDP.git", rev = "6897974688ffd5e6a588e417dc9ddf753b0beba3", features = [
+ironrdp = { git = "https://github.com/Devolutions/IronRDP.git", rev = "148a65df2f089d6ee436b2519f02b5dbb81ea157", features = [
     "svc",
     "cliprdr",
     "graphics",
@@ -120,24 +120,24 @@ ironrdp = { git = "https://github.com/Devolutions/IronRDP.git", rev = "689797468
     "session",
     "displaycontrol",
 ] }
-ironrdp-async = { git = "https://github.com/Devolutions/IronRDP.git", rev = "6897974688ffd5e6a588e417dc9ddf753b0beba3" }
-ironrdp-tokio = { git = "https://github.com/Devolutions/IronRDP.git", rev = "6897974688ffd5e6a588e417dc9ddf753b0beba3" }
-ironrdp-graphics = { git = "https://github.com/Devolutions/IronRDP.git", rev = "6897974688ffd5e6a588e417dc9ddf753b0beba3" }
-ironrdp-input = { git = "https://github.com/Devolutions/IronRDP.git", rev = "6897974688ffd5e6a588e417dc9ddf753b0beba3" }
-ironrdp-cliprdr = { git = "https://github.com/Devolutions/IronRDP.git", rev = "6897974688ffd5e6a588e417dc9ddf753b0beba3" }
-ironrdp-blocking = { git = "https://github.com/Devolutions/IronRDP.git", rev = "6897974688ffd5e6a588e417dc9ddf753b0beba3" }
+ironrdp-async = { git = "https://github.com/Devolutions/IronRDP.git", rev = "148a65df2f089d6ee436b2519f02b5dbb81ea157" }
+ironrdp-tokio = { git = "https://github.com/Devolutions/IronRDP.git", rev = "148a65df2f089d6ee436b2519f02b5dbb81ea157" }
+ironrdp-graphics = { git = "https://github.com/Devolutions/IronRDP.git", rev = "148a65df2f089d6ee436b2519f02b5dbb81ea157" }
+ironrdp-input = { git = "https://github.com/Devolutions/IronRDP.git", rev = "148a65df2f089d6ee436b2519f02b5dbb81ea157" }
+ironrdp-cliprdr = { git = "https://github.com/Devolutions/IronRDP.git", rev = "148a65df2f089d6ee436b2519f02b5dbb81ea157" }
+ironrdp-blocking = { git = "https://github.com/Devolutions/IronRDP.git", rev = "148a65df2f089d6ee436b2519f02b5dbb81ea157" }
 # ironrdp-session 0.10 (bundled by ironrdp 0.16) is required to render slow-path
 # graphics/pointer updates that xrdp-style servers send — older releases abort
 # the session with "unhandled PDU: Update PDU", leaving a black screen. This
 # generation raises the MSRV to 1.89; the PR test gate runs on nightly and the
 # release builder images are pinned to a matching Rust in .docker/.
-ironrdp-tls = { git = "https://github.com/Devolutions/IronRDP.git", rev = "6897974688ffd5e6a588e417dc9ddf753b0beba3", features = ["rustls"] }
-ironrdp-pdu = { git = "https://github.com/Devolutions/IronRDP.git", rev = "6897974688ffd5e6a588e417dc9ddf753b0beba3" }
-ironrdp-svc = { git = "https://github.com/Devolutions/IronRDP.git", rev = "6897974688ffd5e6a588e417dc9ddf753b0beba3" }
+ironrdp-tls = { git = "https://github.com/Devolutions/IronRDP.git", rev = "148a65df2f089d6ee436b2519f02b5dbb81ea157", features = ["rustls"] }
+ironrdp-pdu = { git = "https://github.com/Devolutions/IronRDP.git", rev = "148a65df2f089d6ee436b2519f02b5dbb81ea157" }
+ironrdp-svc = { git = "https://github.com/Devolutions/IronRDP.git", rev = "148a65df2f089d6ee436b2519f02b5dbb81ea157" }
 x509-cert = { version = "0.3", features = ["std"] }
 tokio-rustls = "0.26"
 rustls = { version = "0.23", features = ["aws_lc_rs"] }
-sspi = "0.21"
+sspi = "0.24"
 image = "0.25"
 # Database drivers for v3.0.0 database management feature
 # Using native-tls with vendored-openssl to avoid system OpenSSL dependencies in CI

@@ -5,6 +5,10 @@ use std::collections::HashMap;
 pub struct KubeconfigSummary {
     pub name: String,
     pub context: String,
+    /// API server address, so a named host can be matched to a kubeconfig.
+    pub server: String,
+    /// True for the entry used when no kubeconfig is named: the local ~/.kube/config.
+    pub is_default: bool,
 }
 
 /// A saved database connection, as surfaced to the AI for selection by name.
@@ -20,12 +24,46 @@ pub struct DatabaseConnectionSummary {
 pub fn get_available_tools(
     kubeconfigs: &[KubeconfigSummary],
     db_connections: &[DatabaseConnectionSummary],
+    proxmox_connections: &[crate::ai::proxmox_tool::ProxmoxConnectionSummary],
 ) -> Vec<Tool> {
     vec![
         get_add_ado_comment_tool(),
         get_execute_shell_command_tool(kubeconfigs),
+        get_find_kubeconfig_tool(),
         get_execute_database_query_tool(db_connections),
+        crate::ai::proxmox_tool::tool_definition(proxmox_connections),
+        crate::ai::proxmox_tool::modify_tool_definition(proxmox_connections),
     ]
+}
+
+/// Tool definition for locating the kubeconfig that owns a named host or namespace.
+fn get_find_kubeconfig_tool() -> Tool {
+    let mut properties = HashMap::new();
+    properties.insert(
+        "host".to_string(),
+        ParameterProperty {
+            prop_type: "string".to_string(),
+            description: "Host name, IP address, cluster or context name to look for (case-insensitive substring of a saved kubeconfig's name, context or server address).".to_string(),
+            enum_values: None,
+        },
+    );
+    properties.insert(
+        "namespace".to_string(),
+        ParameterProperty {
+            prop_type: "string".to_string(),
+            description: "Namespace to look for. Each saved kubeconfig (or only the ones the host matched) is asked read-only whether it has this namespace.".to_string(),
+            enum_values: None,
+        },
+    );
+    Tool {
+        name: "find_kubeconfig".to_string(),
+        description: "Search ALL saved kubeconfigs for the one that matches a host or namespace the user named. Read-only. Use it when the user names a specific host, cluster or namespace; otherwise do not call it and use the default local ~/.kube/config. Returns which kubeconfig matched and the exact lookups that showed it.".to_string(),
+        parameters: ToolParameters {
+            param_type: "object".to_string(),
+            properties,
+            required: vec![],
+        },
+    }
 }
 
 /// Load saved kubeconfigs from the DB for tool-schema generation. Returns an
@@ -36,14 +74,22 @@ pub fn list_kubeconfig_summaries(state: &crate::state::AppState) -> Vec<Kubeconf
         Ok(db) => db,
         Err(_) => return Vec::new(),
     };
-    let mut stmt = match db.prepare("SELECT name, context FROM kubeconfig_files ORDER BY name") {
+    let default_id = crate::shell::kubeconfig_sync::ai_default_kubeconfig_id(&db)
+        .ok()
+        .flatten();
+    let mut stmt = match db.prepare(
+        "SELECT id, name, context, COALESCE(cluster_url, '') FROM kubeconfig_files ORDER BY name",
+    ) {
         Ok(stmt) => stmt,
         Err(_) => return Vec::new(),
     };
     let rows = stmt.query_map([], |row| {
+        let id: String = row.get(0)?;
         Ok(KubeconfigSummary {
-            name: row.get(0)?,
-            context: row.get(1)?,
+            is_default: default_id.as_deref() == Some(id.as_str()),
+            name: row.get(1)?,
+            context: row.get(2)?,
+            server: row.get(3)?,
         })
     });
     match rows {
@@ -144,7 +190,7 @@ fn get_execute_shell_command_tool(kubeconfigs: &[KubeconfigSummary]) -> Tool {
     let kubeconfig_description = if kubeconfigs.is_empty() {
         "Name of a saved kubeconfig to target a specific cluster for kubectl commands. No kubeconfigs are currently saved, so omit this parameter.".to_string()
     } else {
-        "Name of a saved kubeconfig to target a specific cluster for kubectl commands. Omit to use the default/active kubeconfig.".to_string()
+        "Name of a saved kubeconfig to target a specific cluster for kubectl commands. Omit it to use the user's local ~/.kube/config, which is the default. Set it only when the user names a specific host, cluster or namespace (use find_kubeconfig to locate the right one).".to_string()
     };
     let kubeconfig_names: Vec<String> = kubeconfigs.iter().map(|k| k.name.clone()).collect();
 
@@ -214,5 +260,65 @@ fn get_execute_database_query_tool(connections: &[DatabaseConnectionSummary]) ->
             properties,
             required: vec!["connection_name".to_string(), "query".to_string()],
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names(tools: &[Tool]) -> Vec<String> {
+        let mut n: Vec<String> = tools.iter().map(|t| t.name.clone()).collect();
+        n.sort();
+        n
+    }
+
+    #[test]
+    fn every_app_tool_is_registered_even_when_nothing_is_saved() {
+        // The database and Proxmox tools must exist whether or not connections are
+        // saved yet: the model needs to know they exist to say "no connection saved".
+        let tools = get_available_tools(&[], &[], &[]);
+        assert_eq!(
+            names(&tools),
+            vec![
+                "add_ado_comment",
+                "execute_database_query",
+                "execute_shell_command",
+                "find_kubeconfig",
+                "modify_proxmox",
+                "query_proxmox"
+            ]
+        );
+    }
+
+    #[test]
+    fn shell_tool_says_the_default_is_the_local_kube_config() {
+        let tools = get_available_tools(
+            &[KubeconfigSummary {
+                name: "default".into(),
+                context: "k3s".into(),
+                server: "https://172.0.0.61:6443".into(),
+                is_default: true,
+            }],
+            &[],
+            &[],
+        );
+        let shell = tools
+            .iter()
+            .find(|t| t.name == "execute_shell_command")
+            .unwrap();
+        let d = &shell.parameters.properties["kubeconfig_id"].description;
+        assert!(d.contains("~/.kube/config"), "{d}");
+        assert!(!d.to_lowercase().contains("active kubeconfig"), "{d}");
+    }
+
+    #[test]
+    fn find_kubeconfig_takes_an_optional_host_and_namespace() {
+        let tools = get_available_tools(&[], &[], &[]);
+        let t = tools.iter().find(|t| t.name == "find_kubeconfig").unwrap();
+        assert!(t.parameters.required.is_empty());
+        assert!(t.parameters.properties.contains_key("host"));
+        assert!(t.parameters.properties.contains_key("namespace"));
+        assert!(t.description.to_lowercase().contains("read-only"));
     }
 }

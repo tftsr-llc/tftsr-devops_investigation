@@ -232,12 +232,75 @@ jobs:
       - name: Install libsodium
         run: |
           apt-get update && apt-get install -y libsodium-dev pkg-config
+      # sccache (S3 on in-cluster SeaweedFS) speeds up Rust compiles. Release-only
+      # on purpose: these jobs run after merge to protected branches, whereas a
+      # cache writable by PR builds could be poisoned; "beta" is a separate
+      # key namespace so a beta cache can never feed stable builds. Every failure
+      # path below (no secrets, endpoint unreachable, bad download/checksum)
+      # exits 0 without exporting anything, so the build proceeds exactly as it
+      # did before sccache and is never failed by the cache.
+      - name: Set up sccache
+        env:
+          SCCACHE_S3_ACCESS_KEY: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
+          SCCACHE_S3_SECRET_KEY: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
+        run: |
+          SCCACHE_VERSION=0.23.0
+          SCCACHE_SHA256=14a7dbbc66390341a5107c442d01e2c79b384d9730eaa5e480c7fbb75133fecb
+          SCCACHE_ENDPOINT=http://seaweedfs-s3.seaweedfs.svc.cluster.local:9000
+          if [ -z "${SCCACHE_S3_ACCESS_KEY:-}" ] || [ -z "${SCCACHE_S3_SECRET_KEY:-}" ]; then
+            echo "sccache: S3 credentials not configured; building without it"
+            exit 0
+          fi
+          echo "::add-mask::${SCCACHE_S3_ACCESS_KEY}"
+          echo "::add-mask::${SCCACHE_S3_SECRET_KEY}"
+          # Any HTTP response counts as reachable; only a connect/timeout failure does not.
+          if ! curl -s -o /dev/null --max-time 5 "$SCCACHE_ENDPOINT"; then
+            echo "sccache: $SCCACHE_ENDPOINT unreachable; building without it"
+            exit 0
+          fi
+          DEST="$(mktemp -d)" || exit 0
+          TARBALL="sccache-v${SCCACHE_VERSION}-x86_64-unknown-linux-musl.tar.gz"
+          if ! curl -fsSL --max-time 120 -o "$DEST/$TARBALL" \
+            "https://github.com/mozilla/sccache/releases/download/v${SCCACHE_VERSION}/$TARBALL"; then
+            echo "sccache: download failed; building without it"
+            exit 0
+          fi
+          if ! (cd "$DEST" && echo "$SCCACHE_SHA256  $TARBALL" | sha256sum -c -); then
+            echo "sccache: checksum mismatch; building without it"
+            exit 0
+          fi
+          if ! tar -xzf "$DEST/$TARBALL" -C "$DEST" --strip-components=1 \
+            || ! "$DEST/sccache" --version; then
+            echo "sccache: install failed; building without it"
+            exit 0
+          fi
+          {
+            echo "RUSTC_WRAPPER=$DEST/sccache"
+            echo "SCCACHE_BUCKET=ci-sccache"
+            echo "SCCACHE_ENDPOINT=$SCCACHE_ENDPOINT"
+            echo "SCCACHE_REGION=us-east-1"
+            echo "SCCACHE_S3_USE_SSL=false"
+            echo "SCCACHE_S3_KEY_PREFIX=beta/linux-amd64"
+            echo "SCCACHE_IGNORE_SERVER_IO_ERROR=1"
+            echo "CARGO_INCREMENTAL=0"
+            printf 'AWS_ACCESS_KEY_ID=%s\n' "$SCCACHE_S3_ACCESS_KEY"
+            printf 'AWS_SECRET_ACCESS_KEY=%s\n' "$SCCACHE_S3_SECRET_KEY"
+          } >> "$GITHUB_ENV"
+          echo "sccache: enabled (beta/linux-amd64)"
       - name: Build
         env:
           APPIMAGE_EXTRACT_AND_RUN: "1"
         run: |
           npm ci --legacy-peer-deps
           CI=true npx tauri build --target x86_64-unknown-linux-gnu
+      - name: Show sccache stats
+        if: always()
+        run: |
+          if [ -n "${SCCACHE_BUCKET:-}" ] && [ -x "${RUSTC_WRAPPER:-}" ]; then
+            "$RUSTC_WRAPPER" --show-stats || true
+            "$RUSTC_WRAPPER" --stop-server || true
+          fi
+          exit 0
       - name: Upload artifacts
         env:
           RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
@@ -331,6 +394,61 @@ jobs:
       - name: Install libsodium
         run: |
           apt-get update && apt-get install -y libsodium-dev pkg-config
+      # sccache (S3 on in-cluster SeaweedFS) speeds up Rust compiles. Release-only
+      # on purpose: these jobs run after merge to protected branches, whereas a
+      # cache writable by PR builds could be poisoned; "beta" is a separate
+      # key namespace so a beta cache can never feed stable builds. Every failure
+      # path below (no secrets, endpoint unreachable, bad download/checksum)
+      # exits 0 without exporting anything, so the build proceeds exactly as it
+      # did before sccache and is never failed by the cache.
+      - name: Set up sccache
+        env:
+          SCCACHE_S3_ACCESS_KEY: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
+          SCCACHE_S3_SECRET_KEY: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
+        run: |
+          SCCACHE_VERSION=0.23.0
+          SCCACHE_SHA256=14a7dbbc66390341a5107c442d01e2c79b384d9730eaa5e480c7fbb75133fecb
+          SCCACHE_ENDPOINT=http://seaweedfs-s3.seaweedfs.svc.cluster.local:9000
+          if [ -z "${SCCACHE_S3_ACCESS_KEY:-}" ] || [ -z "${SCCACHE_S3_SECRET_KEY:-}" ]; then
+            echo "sccache: S3 credentials not configured; building without it"
+            exit 0
+          fi
+          echo "::add-mask::${SCCACHE_S3_ACCESS_KEY}"
+          echo "::add-mask::${SCCACHE_S3_SECRET_KEY}"
+          # Any HTTP response counts as reachable; only a connect/timeout failure does not.
+          if ! curl -s -o /dev/null --max-time 5 "$SCCACHE_ENDPOINT"; then
+            echo "sccache: $SCCACHE_ENDPOINT unreachable; building without it"
+            exit 0
+          fi
+          DEST="$(mktemp -d)" || exit 0
+          TARBALL="sccache-v${SCCACHE_VERSION}-x86_64-unknown-linux-musl.tar.gz"
+          if ! curl -fsSL --max-time 120 -o "$DEST/$TARBALL" \
+            "https://github.com/mozilla/sccache/releases/download/v${SCCACHE_VERSION}/$TARBALL"; then
+            echo "sccache: download failed; building without it"
+            exit 0
+          fi
+          if ! (cd "$DEST" && echo "$SCCACHE_SHA256  $TARBALL" | sha256sum -c -); then
+            echo "sccache: checksum mismatch; building without it"
+            exit 0
+          fi
+          if ! tar -xzf "$DEST/$TARBALL" -C "$DEST" --strip-components=1 \
+            || ! "$DEST/sccache" --version; then
+            echo "sccache: install failed; building without it"
+            exit 0
+          fi
+          {
+            echo "RUSTC_WRAPPER=$DEST/sccache"
+            echo "SCCACHE_BUCKET=ci-sccache"
+            echo "SCCACHE_ENDPOINT=$SCCACHE_ENDPOINT"
+            echo "SCCACHE_REGION=us-east-1"
+            echo "SCCACHE_S3_USE_SSL=false"
+            echo "SCCACHE_S3_KEY_PREFIX=beta/windows-amd64"
+            echo "SCCACHE_IGNORE_SERVER_IO_ERROR=1"
+            echo "CARGO_INCREMENTAL=0"
+            printf 'AWS_ACCESS_KEY_ID=%s\n' "$SCCACHE_S3_ACCESS_KEY"
+            printf 'AWS_SECRET_ACCESS_KEY=%s\n' "$SCCACHE_S3_SECRET_KEY"
+          } >> "$GITHUB_ENV"
+          echo "sccache: enabled (beta/windows-amd64)"
       - name: Build
         env:
           CC_x86_64_pc_windows_gnu: x86_64-w64-mingw32-gcc
@@ -342,6 +460,14 @@ jobs:
         run: |
           npm ci --legacy-peer-deps
           CI=true npx tauri build --target x86_64-pc-windows-gnu
+      - name: Show sccache stats
+        if: always()
+        run: |
+          if [ -n "${SCCACHE_BUCKET:-}" ] && [ -x "${RUSTC_WRAPPER:-}" ]; then
+            "$RUSTC_WRAPPER" --show-stats || true
+            "$RUSTC_WRAPPER" --stop-server || true
+          fi
+          exit 0
       - name: Upload artifacts
         env:
           RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
@@ -611,6 +737,61 @@ jobs:
           cat /sys/fs/cgroup/memory.max 2>/dev/null || cat /sys/fs/cgroup/memory/memory.limit_in_bytes 2>/dev/null || echo "not readable in this cgroup mode"
           echo "--- free -m ---"
           free -m || true
+      # sccache (S3 on in-cluster SeaweedFS) speeds up Rust compiles. Release-only
+      # on purpose: these jobs run after merge to protected branches, whereas a
+      # cache writable by PR builds could be poisoned; "beta" is a separate
+      # key namespace so a beta cache can never feed stable builds. Every failure
+      # path below (no secrets, endpoint unreachable, bad download/checksum)
+      # exits 0 without exporting anything, so the build proceeds exactly as it
+      # did before sccache and is never failed by the cache.
+      - name: Set up sccache
+        env:
+          SCCACHE_S3_ACCESS_KEY: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
+          SCCACHE_S3_SECRET_KEY: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
+        run: |
+          SCCACHE_VERSION=0.23.0
+          SCCACHE_SHA256=14a7dbbc66390341a5107c442d01e2c79b384d9730eaa5e480c7fbb75133fecb
+          SCCACHE_ENDPOINT=http://seaweedfs-s3.seaweedfs.svc.cluster.local:9000
+          if [ -z "${SCCACHE_S3_ACCESS_KEY:-}" ] || [ -z "${SCCACHE_S3_SECRET_KEY:-}" ]; then
+            echo "sccache: S3 credentials not configured; building without it"
+            exit 0
+          fi
+          echo "::add-mask::${SCCACHE_S3_ACCESS_KEY}"
+          echo "::add-mask::${SCCACHE_S3_SECRET_KEY}"
+          # Any HTTP response counts as reachable; only a connect/timeout failure does not.
+          if ! curl -s -o /dev/null --max-time 5 "$SCCACHE_ENDPOINT"; then
+            echo "sccache: $SCCACHE_ENDPOINT unreachable; building without it"
+            exit 0
+          fi
+          DEST="$(mktemp -d)" || exit 0
+          TARBALL="sccache-v${SCCACHE_VERSION}-x86_64-unknown-linux-musl.tar.gz"
+          if ! curl -fsSL --max-time 120 -o "$DEST/$TARBALL" \
+            "https://github.com/mozilla/sccache/releases/download/v${SCCACHE_VERSION}/$TARBALL"; then
+            echo "sccache: download failed; building without it"
+            exit 0
+          fi
+          if ! (cd "$DEST" && echo "$SCCACHE_SHA256  $TARBALL" | sha256sum -c -); then
+            echo "sccache: checksum mismatch; building without it"
+            exit 0
+          fi
+          if ! tar -xzf "$DEST/$TARBALL" -C "$DEST" --strip-components=1 \
+            || ! "$DEST/sccache" --version; then
+            echo "sccache: install failed; building without it"
+            exit 0
+          fi
+          {
+            echo "RUSTC_WRAPPER=$DEST/sccache"
+            echo "SCCACHE_BUCKET=ci-sccache"
+            echo "SCCACHE_ENDPOINT=$SCCACHE_ENDPOINT"
+            echo "SCCACHE_REGION=us-east-1"
+            echo "SCCACHE_S3_USE_SSL=false"
+            echo "SCCACHE_S3_KEY_PREFIX=beta/linux-arm64"
+            echo "SCCACHE_IGNORE_SERVER_IO_ERROR=1"
+            echo "CARGO_INCREMENTAL=0"
+            printf 'AWS_ACCESS_KEY_ID=%s\n' "$SCCACHE_S3_ACCESS_KEY"
+            printf 'AWS_SECRET_ACCESS_KEY=%s\n' "$SCCACHE_S3_SECRET_KEY"
+          } >> "$GITHUB_ENV"
+          echo "sccache: enabled (beta/linux-arm64)"
       - name: Build
         env:
           CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
@@ -687,6 +868,14 @@ jobs:
           trap 'kill -- -"$SAMPLER_PID" 2>/dev/null || kill "$SAMPLER_PID" 2>/dev/null || true' EXIT
           npm ci --legacy-peer-deps
           CI=true npx tauri build --target aarch64-unknown-linux-gnu --bundles deb,rpm
+      - name: Show sccache stats
+        if: always()
+        run: |
+          if [ -n "${SCCACHE_BUCKET:-}" ] && [ -x "${RUSTC_WRAPPER:-}" ]; then
+            "$RUSTC_WRAPPER" --show-stats || true
+            "$RUSTC_WRAPPER" --stop-server || true
+          fi
+          exit 0
       - name: Report memory usage after build
         if: always()
         run: |
@@ -798,31 +987,6 @@ jobs:
             apt-get update -qq && apt-get install -y -qq --no-install-recommends rclone
           }
           rclone version | head -1
-      - name: Diagnose S3 write access (temporary)
-        # Temporary: a tiny object is uploaded to _probe/ several ways so one run shows which
-        # rclone request shape SeaweedFS rejects. Authorization headers are filtered out of the
-        # dump; the probe objects are deleted afterwards. Never fails the job.
-        # TODO: remove this step once the AccessDenied upload failure is fixed.
-        continue-on-error: true
-        run: |
-          set -u
-          printf 'probe\n' > /tmp/probe.txt
-          D="kohaku:trcaa-releases/_probe"
-          probe() {
-            name="$1"; shift
-            echo "=== probe: $name"
-            if rclone copyto /tmp/probe.txt "$D/$name.txt" "$@" -vv --dump headers 2>&1 \
-              | grep -viE 'authorization|x-amz-security-token|from environment variable|secret|^\s*$' \
-              | grep -iE 'PUT |HTTP/|x-amz-|Content-|ERROR|Failed|NOTICE: .*(acl|config)' | head -30; then :; fi
-            rclone deletefile "$D/$name.txt" >/dev/null 2>&1 || echo "WARN: probe $name not deleted"
-          }
-          rclone lsf "kohaku:trcaa-releases/beta/" --max-depth 1 2>&1 | head -3 || true
-          probe default
-          probe acl-empty --s3-acl ""
-          probe no-checksum --s3-no-head --ignore-checksum
-          probe single-part --s3-upload-cutoff 5G
-          echo "=== leftovers in _probe/ (should be empty):"
-          rclone lsf "$D/" 2>&1 | head -5
       - name: Ensure python3 is available
         run: |
           set -eu
@@ -911,8 +1075,23 @@ jobs:
           fi
           echo "Successfully downloaded $DOWNLOADED_COUNT asset(s)"
 
-          echo "Uploading assets to kohaku:trcaa-releases/beta/$VERSION/..."
-          rclone copy /tmp/release-assets "kohaku:trcaa-releases/beta/$VERSION/"
+          # Upload with a signed curl PUT instead of rclone: rclone 1.60 always sends
+          # "x-amz-acl: private" and SeaweedFS answers 403 AccessDenied to any ACL header.
+          s3put() { # file, object key (relative to the bucket)
+            enc=$(python3 -c 'import sys,urllib.parse;print(urllib.parse.quote(sys.argv[1]))' "$2")
+            curl -fsS --retry 3 --retry-all-errors -X PUT -T "$1" \
+              --aws-sigv4 "aws:amz:us-east-1:s3" \
+              --user "$RCLONE_CONFIG_KOHAKU_ACCESS_KEY_ID:$RCLONE_CONFIG_KOHAKU_SECRET_ACCESS_KEY" \
+              -H "x-amz-content-sha256: UNSIGNED-PAYLOAD" \
+              "https://ai-hub-files.tftsr.com/trcaa-releases/$enc" -o /dev/null
+          }
+
+          echo "Uploading assets to trcaa-releases/beta/$VERSION/..."
+          for f in /tmp/release-assets/*; do
+            [ -f "$f" ] || continue
+            echo "  $(basename "$f")"
+            s3put "$f" "beta/$VERSION/$(basename "$f")"
+          done
 
           # Manifest shape deliberately matches what trcaa-website's releases.ts
           # already parses (tag_name + assets[].name/.browser_download_url) —
@@ -921,7 +1100,7 @@ jobs:
             --arg base "https://trcaa.tftsr.com/downloads/beta/$VERSION" \
             '{tag_name, body, assets: [.assets[] | {name, browser_download_url: ($base + "/" + .name)}]}' \
             > /tmp/latest.json
-          rclone copyto /tmp/latest.json "kohaku:trcaa-releases/beta/latest.json"
+          s3put /tmp/latest.json "beta/latest.json"
           echo "Published $TAG to the beta channel."
       - name: Prune old beta versions (keep last 3)
         run: |
@@ -931,5 +1110,5 @@ jobs:
             | sort -rV | tail -n +4 | while read -r old; do
               [ -n "$old" ] || continue
               echo "Pruning old beta release: $old"
-              rclone purge "kohaku:trcaa-releases/beta/$old/"
+              rclone purge "kohaku:trcaa-releases/beta/$old/" || echo "WARN: could not prune $old"
             done
