@@ -798,6 +798,31 @@ jobs:
             apt-get update -qq && apt-get install -y -qq --no-install-recommends rclone
           }
           rclone version | head -1
+      - name: Diagnose S3 write access (temporary)
+        # Temporary: a tiny object is uploaded to _probe/ several ways so one run shows which
+        # rclone request shape SeaweedFS rejects. Authorization headers are filtered out of the
+        # dump; the probe objects are deleted afterwards. Never fails the job.
+        # TODO: remove this step once the AccessDenied upload failure is fixed.
+        continue-on-error: true
+        run: |
+          set -u
+          printf 'probe\n' > /tmp/probe.txt
+          D="kohaku:trcaa-releases/_probe"
+          probe() {
+            name="$1"; shift
+            echo "=== probe: $name"
+            if rclone copyto /tmp/probe.txt "$D/$name.txt" "$@" -vv --dump headers 2>&1 \
+              | grep -viE 'authorization|x-amz-security-token|from environment variable|secret|^\s*$' \
+              | grep -iE 'PUT |HTTP/|x-amz-|Content-|ERROR|Failed|NOTICE: .*(acl|config)' | head -30; then :; fi
+            rclone deletefile "$D/$name.txt" >/dev/null 2>&1 || echo "WARN: probe $name not deleted"
+          }
+          rclone lsf "kohaku:trcaa-releases/beta/" --max-depth 1 2>&1 | head -3 || true
+          probe default
+          probe acl-empty --s3-acl ""
+          probe no-checksum --s3-no-head --ignore-checksum
+          probe single-part --s3-upload-cutoff 5G
+          echo "=== leftovers in _probe/ (should be empty):"
+          rclone lsf "$D/" 2>&1 | head -5
       - name: Ensure python3 is available
         run: |
           set -eu
