@@ -4,6 +4,124 @@ All notable changes to TRCAA are documented here.
 Commit types shown: feat, fix, perf, docs, refactor.
 CI, chore, and build changes are excluded.
 
+## [4.0.1] — 2026-12-24
+
+### Bug Fixes
+- **ci**: Repoint gitea-runner workflows off the dead 172.0.0.29 host
+- **ai**: Serialize ToolCall in OpenAI-compliant format
+- **ci**: Drop external --dns override in pr-review.yml, use internal DNS
+- **lint**: Silence clippy double_must_use false positive on async-trait
+- **ci**: Use pre-built harbor images for Rust jobs in test.yml
+- **ci**: Drop external --dns override in pr-review.yml, use internal DNS
+- **ci**: Repoint release-beta.yml off the dead 172.0.0.29 host
+- **ci**: Statically link OpenSSL in macOS arm64 builds
+- **ci**: Use plutil instead of defaults read for the otool guard
+- **licensing**: Allow first-time activation on fingerprint-scoped keys
+- **review**: Close DB query classifier bypass; harden updater download
+- **review**: Address remaining PR #221 suggestions
+- Sanitize control chars in release JSON for publish-downloads job
+- **review**: Restore RELEASE_TOKEN auth, fix jq sanitization, tighten asset-count guard
+- **review**: Guarantee python3 present, make asset-count safe against newlines in filenames
+- Sanitize control chars in release JSON for release-beta.yml publish-downloads job
+- Mitigate rust-tests OOM kill under CI's 2GiB DinD memory limit
+- **review**: Constrain dependency debuginfo, dedupe job-count knobs
+- **review**: Drop codegen-units override, add job timeout
+- Sanitize the RELEASE_ID lookup, not just the second fetch
+- Mitigate build-linux-arm64 OOM under CI's 2GiB DinD limit
+- **review**: Add timeout, memory diagnostic, soften claims
+- **review**: Raise timeout to 180m, add post-build peak-memory diagnostic
+- **review**: Stream live memory samples during build, not after
+- **review**: Trap+process-group kill for the in-build memory sampler
+- **review**: Set -m before backgrounding sampler, not after
+- Use printf instead of echo to avoid dash re-interpreting escaped JSON
+- **review**: Shrink auto-tag.yml comment to a pointer, not a duplicate
+- **ai-providers**: Address automated pr-review findings
+- **ci**: Complete rust 1.98 toolchain bump per runbook
+- **ci**: Backport DOCKER_HOST fix to beta's build-images.yml
+- **security**: Redact secrets in Debug impls across integrations, proxmox, rdp, websocket
+- **jump-server**: Redact secrets, continue DB tunnel integration
+- **security**: Redact secrets in Debug for NewRemoteConnection/Credentials, VncConsoleSession
+- **db-ssh-tunnel**: Persist use_global_jump_server column + gate jump-server creds on auth method
+- **remote**: Wire the RDP/VNC "use global jump server" switch end-to-end
+- **terminal**: Stop Ctrl+W closing local terminal tabs; plug unmount PTY leak
+- **jump-server**: Review suggestions C, E, F, G, H
+- **db**: Split migration 050 into two independently-tracked migrations
+- **rdp**: Migrate rdp_client.rs to current upstream IronRDP API
+- **db**: Seed jump-server checkbox from saved connection
+- **terminal**: Per-session-type entitlement check for PTY session commands
+- **remote**: Gate use_global_jump_server on ssh_enabled in handleAdd/handleEdit
+- **db**: Release DB mutex before SSH handshake; bound jump-server connect
+- **terminal**: Don't swallow non-entitlement errors in list_pty_sessions
+- **ci**: Extract reasoning-model text from all content fields in pr-review
+- **ci**: Send explicit max_tokens so pr-review is not capped at 4096
+- **ci**: Name output truncation as its own pr-review failure mode
+- **ci**: Never let a truncated review post as a clean APPROVE
+- **ci**: Count and floor zero-text truncation, not just partial
+- **ci**: Anchor verdict parsing to the **Verdict** line, not a phrase grep
+- **test**: Raise vitest global timeout so loaded CI stops flaking
+- **ci**: Let verdict lines carry trailing rationale, keep aggregation monotonic
+- **ci**: Let heading/blockquote verdict lines vote
+- **ci**: Give release cargo caches disjoint key namespaces
+- **ci**: Narrow release cache keys to src-tauri/Cargo.lock
+- **terminal**: Move Terminal into Tools as a route, un-hide the bottom panel
+- **terminal**: Give every xterm instance DOM focus so terminals accept input
+- **terminal**: Prune sessionShellsRef mirror on dispose; drop duplicate xterm CSS import
+- **terminal**: Re-fit on container resize, and stop the diagnostics panel starving the terminal
+- **terminal**: Scope diagnostics DOM lookups to their own container
+- **terminal**: Close 4 more false-healthy edges found in re-review
+- **terminal**: Close 4 more false-healthy edges found in re-review
+- **ci**: Publish release downloads with rclone instead of the retired mc download
+- **ci**: Clear all workflow lint findings and close ref injection in pr-review
+- **chat**: Ground answers, expose Proxmox/DB tools, default to local kubeconfig
+- **shell**: Keep read-only kubectl on Tier 1 with quoted output templates and --context
+- **release**: Upload release assets with signed curl instead of rclone
+- **ci**: Repoint gitea-runner workflows off the dead 172.0.0.29 host
+- **ci**: Drop external --dns override in pr-review.yml, use internal DNS
+- **ci**: Set DOCKER_HOST for docker build/push in job containers
+- **ci**: Use DinD's docker0 bridge gateway, not localhost, for DOCKER_HOST
+
+### Documentation
+- Update release line to v4.0.x
+- **team**: Phase 7 design — LAN shared audit trail (TEAM_AUDIT)
+- **team**: Switch Phase 7 transport to PSK Noise (XXpsk3) per sign-off
+- **team**: 7g — user guide + design status; Phase 7 complete
+- **team**: Design doc references feat/licensing-v4 (branch consolidated)
+- **ci**: Clarify OPENSSL_STATIC/OPENSSL_NO_VENDOR mechanism in PR review
+- **ci**: Address pr-review findings on #234
+- **ci**: Record the revert-and-fail proof for each verdict guard
+- **terminal**: Cite @xterm/xterm v6 as the focus evidence baseline
+- **terminal**: How to read the on-screen diagnostics, for the user and for us
+- **plan**: Hypervisors tab (VMware, Hyper-V) research and implementation plan
+
+### Features
+- **licensing**: Entitlement guard core + enforcement-flag command
+- **licensing**: Server-side entitlement guards on all paid commands
+- **licensing**: Frontend entitlement gating over the Rust guards
+- **team**: 7a — identity derivation + peer store + migrations
+- **team**: 7b — Noise XXpsk3 transport + TOFU pairing
+- **team**: 7c — read-only pull sync + audit chain verification
+- **team**: 7d — mDNS discovery + supervisor
+- **team**: 7e — Tauri commands, gating, audit logging, AppState wiring
+- **team**: 7f — Team activity page (frontend)
+- **offload**: 8a — offload config + sink trait + PgSink + schema DDL
+- **offload**: 8b — resumable, idempotent, outage-tolerant worker
+- **offload**: 8c — Tauri commands, gating, settings UI
+- **offload**: 8d — DBA guide, server-side verification SQL, PG integration test; Phase 8 complete
+- Portal-based Actions menus, PTY terminal, AI kubeconfig/DB tools, PII settings, public updater
+- **ai-providers**: Dynamic live model dropdown + Gemini/Mistral in Type selector
+- **jump-server**: Global SSH jump/bastion server core + IPC commands
+- **jump-server**: Opt-in global jump server routing for DB SSH tunnels
+- **jump-server**: Settings UI + DB/RDP connection form wiring
+- **shell**: Add local terminal tool backend (PTY, session, command)
+- **terminal**: Add local terminal tool frontend (tab, store, wiring)
+- **terminal**: Report terminal state on screen so the packaged app self-diagnoses
+- **kubernetes**: Automatic kubeconfig import, dock terminal and fixes
+- **chat**: Readable Proxmox logs and approval-gated Proxmox changes
+- **pii**: Apply PII settings to tool output; one toggle list for every pattern type
+
+### Refactoring
+- **terminal**: Migrate off deprecated xterm v5 onto @xterm/* v6
+
 ## [3.5.0] — 2026-07-11
 
 ### Bug Fixes
@@ -15,6 +133,8 @@ CI, chore, and build changes are excluded.
 - **proxmox**: Backend fixes for Ceph, APT, syslog, tasks, and DB migration
 - **ci**: Embed the correct release version in built binaries
 - **proxmox**: Address code review findings (task UPID, Ceph pool create, selection persistence, Certificates page)
+- **licensing**: Hardcode production Keygen defaults; add wiki docs
+- Restore website source files dropped by history scrub, untrack logs
 
 ### Documentation
 - **wiki**: Document Ceph/APT/syslog/task-log/updater/CI changes
@@ -22,6 +142,11 @@ CI, chore, and build changes are excluded.
 ### Features
 - **proxmox**: Shared frontend utilities for formatting, polling, and nav
 - **proxmox**: Tools nav group, VM search/sort, Ceph UI, task log search
+- **licensing**: Add license-enforcement feature flag, fingerprint + offline verification
+- **licensing**: Online license client, grace period, revalidation scheduler
+- **licensing**: Wire commands, AppState, DB migration, and startup scheduler
+- **licensing**: Frontend License settings page, store, and status banner
+- **vault**: Stand up 3-node HA Vault cluster for TRCAA secrets
 
 ## [3.1.0] — 2026-07-03
 
