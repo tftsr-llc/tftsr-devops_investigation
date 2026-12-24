@@ -24,6 +24,16 @@ pub fn hash_content(text: &str) -> String {
     format!("{:x}", Sha256::digest(text.as_bytes()))
 }
 
+/// Redact `text` according to the user's PII settings: enabled pattern types are replaced,
+/// disabled ones are left alone. Returns the text and how many spans were replaced.
+pub fn redact_with_settings(
+    text: &str,
+    enabled: &std::collections::HashMap<String, bool>,
+) -> (String, usize) {
+    let spans = crate::pii::detector::PiiDetector::from_enabled(enabled).detect(text);
+    (apply_redactions(text, &spans), spans.len())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -48,5 +58,31 @@ mod tests {
         let text = "No PII here";
         let redacted = apply_redactions(text, &[]);
         assert_eq!(redacted, text);
+    }
+
+    #[test]
+    fn settings_decide_what_is_redacted() {
+        use std::collections::HashMap;
+        let text = "node 172.16.4.9 owner admin@example.com";
+        let mut enabled: HashMap<String, bool> = HashMap::new();
+        let (out, n) = redact_with_settings(text, &enabled);
+        assert!(
+            !out.contains("172.16.4.9") && !out.contains("admin@example.com"),
+            "{out}"
+        );
+        assert!(n >= 2);
+
+        enabled.insert("ip_address".into(), false);
+        let (out, _) = redact_with_settings(text, &enabled);
+        assert!(
+            out.contains("172.16.4.9"),
+            "disabled type must pass through: {out}"
+        );
+        assert!(!out.contains("admin@example.com"), "{out}");
+
+        enabled.insert("email".into(), false);
+        enabled.insert("hostname".into(), false);
+        let (out, n) = redact_with_settings(text, &enabled);
+        assert_eq!((out.as_str(), n), (text, 0));
     }
 }
