@@ -1,6 +1,6 @@
 // SQL Editor Page with Multi-Tab Support
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { Button, Input, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui';
 import { Play, Save, FileText, Database, Wand2 } from 'lucide-react';
 import { MonacoSQLEditor } from '@/components/Database/MonacoSQLEditor';
@@ -48,20 +48,7 @@ export function SQLEditor() {
 
   const activeTab = getActiveTab();
 
-  useEffect(() => {
-    loadConnections();
-    if (editorTabs.length > 0 && !activeTabId) {
-      switchTab(editorTabs[0].id);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (activeTab?.connectionId) {
-      loadQueryHistory(activeTab.connectionId);
-    }
-  }, [activeTab?.connectionId]);
-
-  const loadConnections = async () => {
+  const loadConnections = useCallback(async () => {
     try {
       const conns = await listDatabaseConnectionsCmd();
       setConnections(conns);
@@ -71,16 +58,38 @@ export function SQLEditor() {
     } catch (error) {
       toast.error('Failed to load connections: ' + String(error));
     }
-  };
+  }, [activeTab, updateTabConnection, setConnections]);
 
-  const loadQueryHistory = async (connectionId: string) => {
+  const loadQueryHistory = useCallback(async (connectionId: string) => {
     try {
       const history = await getQueryHistoryCmd(connectionId, 50);
       setQueryHistory(history);
     } catch (error) {
       console.error('Failed to load query history:', error);
     }
-  };
+  }, [setQueryHistory]);
+
+  // Run once on mount: load the connection list and, if tabs were restored
+  // from persisted state with none marked active, select the first one.
+  // `editorTabs`, `activeTabId`, and `switchTab` are deliberately left out
+  // of the dependency array: `editorTabs` gets a new reference on nearly
+  // every edit/tab interaction, so including it (or `activeTabId`, which
+  // changes on every tab switch) would make this effect re-run continuously
+  // instead of once at mount, repeatedly reloading connections and
+  // re-selecting the first tab out from under the user.
+  useEffect(() => {
+    loadConnections();
+    if (editorTabs.length > 0 && !activeTabId) {
+      switchTab(editorTabs[0].id);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (activeTab?.connectionId) {
+      loadQueryHistory(activeTab.connectionId);
+    }
+  }, [activeTab?.connectionId, loadQueryHistory]);
 
   const handleExecute = async () => {
     const tab = getActiveTab();

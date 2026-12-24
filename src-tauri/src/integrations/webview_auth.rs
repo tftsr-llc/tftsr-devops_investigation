@@ -7,7 +7,13 @@ pub struct ExtractedCredentials {
     pub service: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// `Debug` is implemented manually (never derived) to redact `value` --
+/// session cookie values are bearer credentials for the authenticated
+/// session, matching `SshTunnelConfig`'s redaction pattern in
+/// `remote/ssh_tunnel.rs`. Because `ExtractedCredentials` derives `Debug`
+/// and contains a `Vec<Cookie>`, this redaction also protects every cookie
+/// logged transitively through it.
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Cookie {
     pub name: String,
     pub value: String,
@@ -16,6 +22,20 @@ pub struct Cookie {
     pub secure: bool,
     pub http_only: bool,
     pub expires: Option<i64>,
+}
+
+impl std::fmt::Debug for Cookie {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Cookie")
+            .field("name", &self.name)
+            .field("value", &"<redacted>")
+            .field("domain", &self.domain)
+            .field("path", &self.path)
+            .field("secure", &self.secure)
+            .field("http_only", &self.http_only)
+            .field("expires", &self.expires)
+            .finish()
+    }
 }
 
 /// Open an embedded browser window for the user to log in and extract cookies.
@@ -327,5 +347,22 @@ mod tests {
         let deserialized: Vec<Cookie> = serde_json::from_str(&json).unwrap();
         assert_eq!(deserialized.len(), 1);
         assert_eq!(deserialized[0].name, "test");
+    }
+
+    #[test]
+    fn cookie_debug_redacts_value() {
+        let cookie = Cookie {
+            name: "session".to_string(),
+            value: "plaintext-session-secret".to_string(),
+            domain: "example.com".to_string(),
+            path: "/".to_string(),
+            secure: true,
+            http_only: true,
+            expires: None,
+        };
+        let rendered = format!("{cookie:?}");
+        assert!(!rendered.contains("plaintext-session-secret"));
+        assert!(rendered.contains("<redacted>"));
+        assert!(rendered.contains("example.com"));
     }
 }

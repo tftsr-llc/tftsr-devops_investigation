@@ -105,8 +105,8 @@ mod tests {
     #[test]
     fn test_locate_helm_finds_binary() {
         let result = locate_helm();
-        if result.is_ok() {
-            assert!(result.unwrap().exists(), "helm path should exist if found");
+        if let Ok(path) = result {
+            assert!(path.exists(), "helm path should exist if found");
         }
         // Test passes whether helm is found or not
     }

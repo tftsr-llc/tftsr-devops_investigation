@@ -1,25 +1,29 @@
 name: Test
 
 on:
-  push:
-    branches:
-      - master
-      - beta
   pull_request:
 
 jobs:
   rust-fmt-check:
-    runs-on: ubuntu-latest
+    runs-on: linux-amd64
     container:
-      image: rustlang/rust:nightly
+      image: harbor.tftsr.com/tftsr/tftsr-linux-amd64:rust1.98-node22
     env:
-      SODIUM_LIB_DIR: /usr/lib/x86_64-linux-gnu
+      # Pin CARGO_HOME instead of trusting the image's value. Verified by running
+      # the job images directly: tftsr-linux-amd64 and tftsr-windows-cross both
+      # inherit CARGO_HOME=/usr/local/cargo from `rust:1.98-slim`, while
+      # tftsr-linux-arm64 leaves it unset (so cargo defaults to ~/.cargo). The
+      # images disagree, so any hard-coded cache path is a silent no-op on at
+      # least one of them. Pinning it here makes the cached path image-independent.
+      CARGO_HOME: ${{ github.workspace }}/.cargo
     steps:
       - name: Checkout
+        env:
+          GITEA_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -eux
           git init
-          git remote add origin https://gogs.tftsr.com/sarman/tftsr-devops_investigation.git
+          git remote add origin "https://x-access-token:${GITEA_TOKEN}@gogs.tftsr.com/sarman/tftsr-devops_investigation.git"
           if [ -n "${GITHUB_SHA:-}" ] && git fetch --depth=1 origin "$GITHUB_SHA"; then
             echo "Fetched commit SHA: $GITHUB_SHA"
           elif [ -n "${GITHUB_REF_NAME:-}" ] && git fetch --depth=1 origin "$GITHUB_REF_NAME"; then
@@ -33,24 +37,22 @@ jobs:
             echo "Fetched fallback ref: master"
           fi
           git checkout FETCH_HEAD
-      - name: Install Node.js
-        run: |
-          apt-get update && apt-get install -y curl
-          curl -fsSL https://deb.nodesource.com/setup_22.x | bash -
-          apt-get install -y nodejs
-      - name: Install system dependencies
-        run: |
-          apt-get update && apt-get install -y \
-            libwebkit2gtk-4.1-dev \
-            libssl-dev \
-            libgtk-3-dev \
-            libayatana-appindicator3-dev \
-            librsvg2-dev \
-            libdbus-1-dev \
-            libsodium-dev \
-            pkg-config
-      - name: Install Rust components
-        run: rustup component add rustfmt
+      # fmt only needs the crates index/sources to resolve a lockfile -- it never
+      # compiles anything, so target/ is neither saved NOR restorable here: this
+      # job's key namespace (`linux-amd64-cargo-fmt-`) is disjoint from the build
+      # jobs' (`linux-amd64-cargo-build-`), so a cold fmt key can never restore a
+      # multi-GB target/ archive it would not use.
+      # $CARGO_HOME/bin is excluded from all Rust caches in this file so a restored
+      # cache can never clobber the toolchain baked into the container image.
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ github.workspace }}/.cargo/registry
+            ${{ github.workspace }}/.cargo/git
+          key: linux-amd64-cargo-fmt-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: |
+            linux-amd64-cargo-fmt-
       - name: Install dependencies with retry
         run: |
           for i in 1 2 3; do
@@ -64,29 +66,24 @@ jobs:
           exit 1
       - name: Update version from Git
         run: node scripts/update-version.mjs
-      - name: Clone IronRDP patch
-        run: |
-          # Clone from our fork until upstream PR #1398 merges
-          # https://github.com/Devolutions/IronRDP/pull/1398
-          # Using branch ref (not commit hash) to get latest Copilot review fixes
-          # TODO: Revert to upstream crates.io version once PR merges
-          git clone --depth=1 --branch=fix/rdp6-bitmap-stride-mismatch https://github.com/armconsol/IronRDP.git /tmp/ironrdp-patch
-          echo "IronRDP patch cloned from armconsol/IronRDP fix branch"
       - run: cargo generate-lockfile --manifest-path src-tauri/Cargo.toml
       - run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
 
   rust-clippy:
-    runs-on: ubuntu-latest
+    runs-on: linux-amd64
     container:
-      image: rustlang/rust:nightly
+      image: harbor.tftsr.com/tftsr/tftsr-linux-amd64:rust1.98-node22
     env:
-      SODIUM_LIB_DIR: /usr/lib/x86_64-linux-gnu
+      # See rust-fmt-check for why CARGO_HOME is pinned rather than inherited.
+      CARGO_HOME: ${{ github.workspace }}/.cargo
     steps:
       - name: Checkout
+        env:
+          GITEA_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -eux
           git init
-          git remote add origin https://gogs.tftsr.com/sarman/tftsr-devops_investigation.git
+          git remote add origin "https://x-access-token:${GITEA_TOKEN}@gogs.tftsr.com/sarman/tftsr-devops_investigation.git"
           if [ -n "${GITHUB_SHA:-}" ] && git fetch --depth=1 origin "$GITHUB_SHA"; then
             echo "Fetched commit SHA: $GITHUB_SHA"
           elif [ -n "${GITHUB_REF_NAME:-}" ] && git fetch --depth=1 origin "$GITHUB_REF_NAME"; then
@@ -100,41 +97,40 @@ jobs:
             echo "Fetched fallback ref: master"
           fi
           git checkout FETCH_HEAD
-      - name: Install system dependencies
-        run: |
-          apt-get update && apt-get install -y \
-            libwebkit2gtk-4.1-dev \
-            libssl-dev \
-            libgtk-3-dev \
-            libayatana-appindicator3-dev \
-            librsvg2-dev \
-            libdbus-1-dev \
-            libsodium-dev \
-            pkg-config
-      - name: Install clippy
-        run: rustup component add clippy
-      - name: Clone IronRDP patch
-        run: |
-          # Clone from our fork until upstream PR #1398 merges
-          # https://github.com/Devolutions/IronRDP/pull/1398
-          # Using branch ref (not commit hash) to get latest Copilot review fixes
-          # TODO: Revert to upstream crates.io version once PR merges
-          git clone --depth=1 --branch=fix/rdp6-bitmap-stride-mismatch https://github.com/armconsol/IronRDP.git /tmp/ironrdp-patch
-          echo "IronRDP patch cloned from armconsol/IronRDP fix branch"
+      # Shares the `linux-amd64-cargo-build-` restore prefix with rust-tests so
+      # whichever job saves first warms the other's dependency builds. Keys are
+      # distinct per job (-clippy / -tests suffix) on purpose: these two jobs run
+      # in parallel (no `needs:`), so a single shared key would have them race to
+      # save the same entry. See PR description for the full rationale.
+      - name: Cache cargo registry and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ github.workspace }}/.cargo/registry
+            ${{ github.workspace }}/.cargo/git
+            src-tauri/target
+          key: linux-amd64-cargo-build-clippy-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: |
+            linux-amd64-cargo-build-clippy-
+            linux-amd64-cargo-build-
       - run: cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings
 
   rust-tests:
-    runs-on: ubuntu-latest
+    runs-on: linux-amd64
+    timeout-minutes: 90
     container:
-      image: rustlang/rust:nightly
+      image: harbor.tftsr.com/tftsr/tftsr-linux-amd64:rust1.98-node22
     env:
-      SODIUM_LIB_DIR: /usr/lib/x86_64-linux-gnu
+      # See rust-fmt-check for why CARGO_HOME is pinned rather than inherited.
+      CARGO_HOME: ${{ github.workspace }}/.cargo
     steps:
       - name: Checkout
+        env:
+          GITEA_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -eux
           git init
-          git remote add origin https://gogs.tftsr.com/sarman/tftsr-devops_investigation.git
+          git remote add origin "https://x-access-token:${GITEA_TOKEN}@gogs.tftsr.com/sarman/tftsr-devops_investigation.git"
           if [ -n "${GITHUB_SHA:-}" ] && git fetch --depth=1 origin "$GITHUB_SHA"; then
             echo "Fetched commit SHA: $GITHUB_SHA"
           elif [ -n "${GITHUB_REF_NAME:-}" ] && git fetch --depth=1 origin "$GITHUB_REF_NAME"; then
@@ -148,29 +144,51 @@ jobs:
             echo "Fetched fallback ref: master"
           fi
           git checkout FETCH_HEAD
-      - name: Install system dependencies
-        run: |
-          apt-get update && apt-get install -y \
-            libwebkit2gtk-4.1-dev \
-            libssl-dev \
-            libgtk-3-dev \
-            libayatana-appindicator3-dev \
-            librsvg2-dev \
-            libdbus-1-dev \
-            libsodium-dev \
-            pkg-config
-      - name: Clone IronRDP patch
-        run: |
-          # Clone from our fork until upstream PR #1398 merges
-          # https://github.com/Devolutions/IronRDP/pull/1398
-          # Using branch ref (not commit hash) to get latest Copilot review fixes
-          # TODO: Revert to upstream crates.io version once PR merges
-          git clone --depth=1 --branch=fix/rdp6-bitmap-stride-mismatch https://github.com/armconsol/IronRDP.git /tmp/ironrdp-patch
-          echo "IronRDP patch cloned from armconsol/IronRDP fix branch"
-      - run: cargo test --manifest-path src-tauri/Cargo.toml -- --test-threads=1
-
-      - name: Run shell module tests
-        run: 'cargo test --manifest-path src-tauri/Cargo.toml "shell::" -- --test-threads=1'
+      # Mirror of rust-clippy's cache. The shared `linux-amd64-cargo-build-`
+      # restore prefix means a warm clippy cache seeds this job's dependency
+      # artifacts (and vice versa, whichever finishes first). Note clippy and
+      # test do NOT share final-crate artifacts -- clippy compiles via a
+      # different rustc wrapper and its metadata hashes differ -- so the win
+      # here is on the ~700 dependency crates, not on the tftsr crate itself.
+      - name: Cache cargo registry and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ github.workspace }}/.cargo/registry
+            ${{ github.workspace }}/.cargo/git
+            src-tauri/target
+          key: linux-amd64-cargo-build-tests-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: |
+            linux-amd64-cargo-build-tests-
+            linux-amd64-cargo-build-
+      - name: Run rust tests
+        env:
+          # CI's DinD runner container caps memory at 2GiB shared across every
+          # job container on that pod (tftsr-infra ansible/roles/
+          # svc_gitea_runner/defaults/main.yml, svc_gitea_runner_dind_resources).
+          # This step's signature in CI runs 5554/5564/5568/5571 -- log always
+          # stops dead at "Compiling reqwest v0.12.28", job "fails" ~15min
+          # later with zero further output -- is consistent with an OOM kill
+          # (not yet independently confirmed; no local toolchain/Docker was
+          # available to reproduce directly. See PR #225.)
+          #
+          # Changing one variable at a time so a pass/fail is actually
+          # attributable: CARGO_BUILD_JOBS=1 caps cross-crate parallelism,
+          # and CARGO_INCREMENTAL=0 drops incremental's on-disk cache
+          # overhead (no benefit in a fresh CI container that never reuses
+          # it). Deliberately NOT setting *_CODEGEN_UNITS=1 here: with
+          # CARGO_BUILD_JOBS already serializing crate-level compilation,
+          # forcing a single codegen unit per crate would hold one very
+          # large LLVM module in memory per rustc invocation instead of many
+          # smaller ones processed sequentially -- plausibly RAISING peak
+          # RSS on exactly the large crates (tauri, webkit2gtk, sqlx, ...)
+          # this is meant to help, per pr-review.yml's feedback on this PR.
+          # timeout-minutes: 90 on this job (see above) makes a slow-but-
+          # eventually-successful build distinguishable in the next run's
+          # logs from another silent OOM kill.
+          CARGO_BUILD_JOBS: "1"
+          CARGO_INCREMENTAL: "0"
+        run: cargo test --manifest-path src-tauri/Cargo.toml -- --test-threads=1
 
   frontend-typecheck:
     runs-on: ubuntu-latest
@@ -178,11 +196,13 @@ jobs:
       image: node:22-alpine
     steps:
       - name: Checkout
+        env:
+          GITEA_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -eux
           apk add --no-cache git
           git init
-          git remote add origin https://gogs.tftsr.com/sarman/tftsr-devops_investigation.git
+          git remote add origin "https://x-access-token:${GITEA_TOKEN}@gogs.tftsr.com/sarman/tftsr-devops_investigation.git"
           if [ -n "${GITHUB_SHA:-}" ] && git fetch --depth=1 origin "$GITHUB_SHA"; then
             echo "Fetched commit SHA: $GITHUB_SHA"
           elif [ -n "${GITHUB_REF_NAME:-}" ] && git fetch --depth=1 origin "$GITHUB_REF_NAME"; then
@@ -222,11 +242,13 @@ jobs:
       image: node:22-alpine
     steps:
       - name: Checkout
+        env:
+          GITEA_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -eux
           apk add --no-cache git
           git init
-          git remote add origin https://gogs.tftsr.com/sarman/tftsr-devops_investigation.git
+          git remote add origin "https://x-access-token:${GITEA_TOKEN}@gogs.tftsr.com/sarman/tftsr-devops_investigation.git"
           if [ -n "${GITHUB_SHA:-}" ] && git fetch --depth=1 origin "$GITHUB_SHA"; then
             echo "Fetched commit SHA: $GITHUB_SHA"
           elif [ -n "${GITHUB_REF_NAME:-}" ] && git fetch --depth=1 origin "$GITHUB_REF_NAME"; then
@@ -263,11 +285,13 @@ jobs:
   validate-ci-images:
     runs-on: ubuntu-latest
     container:
-      image: alpine:3.21
+      image: alpine:3.24
     steps:
       - name: Install git
         run: apk add --no-cache git
       - name: Checkout
+        env:
+          GITEA_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         # Gitea Actions (act_runner) is GitHub Actions-compatible and exposes the same
         # environment variables: GITHUB_SHA, GITHUB_REF_NAME, GITHUB_REF. This is
         # intentional — see https://docs.gitea.com/usage/actions/act-runner.
@@ -276,7 +300,7 @@ jobs:
         run: |
           set -eux
           git init
-          git remote add origin https://gogs.tftsr.com/sarman/tftsr-devops_investigation.git
+          git remote add origin "https://x-access-token:${GITEA_TOKEN}@gogs.tftsr.com/sarman/tftsr-devops_investigation.git"
           if [ -n "${GITHUB_SHA:-}" ] && git fetch --depth=1 origin "$GITHUB_SHA"; then
             echo "Fetched commit SHA: $GITHUB_SHA"
           elif [ -n "${GITHUB_REF_NAME:-}" ] && git fetch --depth=1 origin "$GITHUB_REF_NAME"; then

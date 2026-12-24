@@ -7,14 +7,13 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, fireEvent, waitFor, renderHook } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { invoke } from "@tauri-apps/api/core";
 import { BrowserRouter } from "react-router-dom";
 
 import { PodList } from "@/components/Kubernetes/PodList";
 import { useBottomPanelStore, BottomPanelTabType } from "@/stores/bottomPanelStore";
 import { ResourceActionMenu } from "@/components/Kubernetes/ResourceActionMenu";
-import { useSmartPosition } from "@/hooks/useSmartPosition";
 import { YamlEditor } from "@/components/Kubernetes/YamlEditor";
 import { EditResourceModal } from "@/components/Kubernetes/EditResourceModal";
 import type { PodInfo } from "@/lib/tauriCommands";
@@ -99,119 +98,117 @@ describe("PodList – bottom dock logs integration", () => {
   });
 });
 
-// ─── 2. Smart Positioning for ResourceActionMenu ─────────────────────────────
+// ─── 2. Portal positioning for ResourceActionMenu ────────────────────────────
+// Menu content is rendered via createPortal into document.body with inline
+// `position: fixed` top/left, computed from the trigger's rect and the
+// rendered menu's offsetHeight — so it can't be clipped by an ancestor's
+// overflow, only by the true viewport edges.
 
-describe("ResourceActionMenu – smart positioning", () => {
+describe("ResourceActionMenu – portal positioning", () => {
   const originalGetBoundingClientRect = Element.prototype.getBoundingClientRect;
+  let offsetHeightSpy: ReturnType<typeof vi.spyOn> | undefined;
 
-  beforeEach(() => {
-    // Mock getBoundingClientRect
-    Element.prototype.getBoundingClientRect = vi.fn(() => ({
-      top: 0,
-      left: 0,
-      right: 0,
-      bottom: 0,
-      width: 0,
-      height: 0,
-      x: 0,
-      y: 0,
-      toJSON: () => {},
-    }));
-  });
+  const mockTriggerRect = (rect: Partial<DOMRect>) => {
+    Element.prototype.getBoundingClientRect = vi.fn(function (this: Element) {
+      // The component reads the rect off its wrapping div (the `ref` in
+      // ResourceActionMenu), not the <button> inside it.
+      if (this.classList.contains("relative") && this.classList.contains("inline-block")) {
+        return {
+          top: 0,
+          left: 0,
+          right: 0,
+          bottom: 0,
+          width: 0,
+          height: 0,
+          x: 0,
+          y: 0,
+          toJSON: () => {},
+          ...rect,
+        } as DOMRect;
+      }
+      return {
+        top: 0,
+        left: 0,
+        right: 0,
+        bottom: 0,
+        width: 0,
+        height: 0,
+        x: 0,
+        y: 0,
+        toJSON: () => {},
+      } as DOMRect;
+    });
+  };
 
   afterEach(() => {
     // Restore so the global prototype patch can't leak into other suites.
     Element.prototype.getBoundingClientRect = originalGetBoundingClientRect;
+    offsetHeightSpy?.mockRestore();
+    offsetHeightSpy = undefined;
   });
 
-  it("flips menu upward when near bottom of viewport", async () => {
-    const actions = [
-      { label: "Edit", icon: () => null, onClick: vi.fn() },
-      { label: "Delete", icon: () => null, onClick: vi.fn() },
-    ];
-
+  it("renders the menu content into document.body, not the trigger's own subtree", async () => {
+    const actions = [{ label: "Edit", icon: () => null, onClick: vi.fn() }];
     render(<ResourceActionMenu actions={actions} />);
 
-    const button = screen.getByLabelText("Actions");
-
-    // Mock the menu being near bottom (spaceBelow < 20px)
-    Element.prototype.getBoundingClientRect = vi.fn(function(this: Element) {
-      if (this.classList.contains("absolute")) {
-        return {
-          top: window.innerHeight - 100,
-          left: 0,
-          right: 200,
-          bottom: window.innerHeight + 100, // extends below viewport
-          width: 200,
-          height: 200,
-          x: 0,
-          y: window.innerHeight - 100,
-          toJSON: () => {},
-        };
-      }
-      return {
-        top: 0,
-        left: 0,
-        right: 0,
-        bottom: 0,
-        width: 0,
-        height: 0,
-        x: 0,
-        y: 0,
-        toJSON: () => {},
-      };
-    });
-
-    fireEvent.click(button);
+    fireEvent.click(screen.getByLabelText("Actions"));
 
     await waitFor(() => {
-      const menu = screen.getByText("Edit").closest("div.absolute");
-      expect(menu).toHaveClass("bottom-full");
+      const item = screen.getByText("Edit");
+      const contentNode = item.closest("div[style]");
+      expect(contentNode?.parentElement).toBe(document.body);
     });
   });
 
-  it("keeps menu downward when sufficient space below", async () => {
-    const actions = [
-      { label: "Edit", icon: () => null, onClick: vi.fn() },
-    ];
-
-    render(<ResourceActionMenu actions={actions} />);
-
-    const button = screen.getByLabelText("Actions");
-
-    // Mock the menu having plenty of space below
-    Element.prototype.getBoundingClientRect = vi.fn(function(this: Element) {
-      if (this.classList.contains("absolute")) {
-        return {
-          top: 100,
-          left: 0,
-          right: 200,
-          bottom: 300, // plenty of space below
-          width: 200,
-          height: 200,
-          x: 0,
-          y: 100,
-          toJSON: () => {},
-        };
-      }
-      return {
-        top: 0,
-        left: 0,
-        right: 0,
-        bottom: 0,
-        width: 0,
-        height: 0,
-        x: 0,
-        y: 0,
-        toJSON: () => {},
-      };
+  it("flips upward and stays above the viewport bottom when there isn't room below", async () => {
+    const actions = [{ label: "Edit", icon: () => null, onClick: vi.fn() }];
+    offsetHeightSpy = vi
+      .spyOn(HTMLElement.prototype, "offsetHeight", "get")
+      .mockReturnValue(200);
+    mockTriggerRect({
+      top: window.innerHeight - 40,
+      bottom: window.innerHeight - 10,
+      left: 100,
+      right: 140,
     });
 
-    fireEvent.click(button);
+    render(<ResourceActionMenu actions={actions} />);
+    fireEvent.click(screen.getByLabelText("Actions"));
 
     await waitFor(() => {
-      const menu = screen.getByText("Edit").closest("div.absolute");
-      expect(menu).toHaveClass("top-full");
+      const contentNode = screen.getByText("Edit").closest("div[style]") as HTMLElement;
+      expect(contentNode.style.position).toBe("fixed");
+      expect(parseFloat(contentNode.style.top)).toBeLessThan(window.innerHeight - 40);
+    });
+  });
+
+  it("keeps the menu below the trigger when there is enough room", async () => {
+    const actions = [{ label: "Edit", icon: () => null, onClick: vi.fn() }];
+    offsetHeightSpy = vi
+      .spyOn(HTMLElement.prototype, "offsetHeight", "get")
+      .mockReturnValue(80);
+    mockTriggerRect({ top: 100, bottom: 130, left: 0, right: 40 });
+
+    render(<ResourceActionMenu actions={actions} />);
+    fireEvent.click(screen.getByLabelText("Actions"));
+
+    await waitFor(() => {
+      const contentNode = screen.getByText("Edit").closest("div[style]") as HTMLElement;
+      expect(parseFloat(contentNode.style.top)).toBeGreaterThanOrEqual(130);
+    });
+  });
+
+  it("closes when clicking outside both the trigger and the portaled content", async () => {
+    const actions = [{ label: "Edit", icon: () => null, onClick: vi.fn() }];
+    render(<ResourceActionMenu actions={actions} />);
+
+    fireEvent.click(screen.getByLabelText("Actions"));
+    await screen.findByText("Edit");
+
+    fireEvent.mouseDown(document.body);
+
+    await waitFor(() => {
+      expect(screen.queryByText("Edit")).not.toBeInTheDocument();
     });
   });
 });
@@ -290,52 +287,5 @@ describe("YamlEditor – loading race condition fix", () => {
       const yamlContainer = container.querySelector(".flex.flex-col.gap-2");
       expect(yamlContainer).toBeInTheDocument();
     });
-  });
-});
-
-// ─── useSmartPosition Hook ────────────────────────────────────────────────────
-
-describe("useSmartPosition hook", () => {
-  const originalGetBoundingClientRect = Element.prototype.getBoundingClientRect;
-
-  afterEach(() => {
-    Element.prototype.getBoundingClientRect = originalGetBoundingClientRect;
-  });
-
-  function makeRef(bottom: number): React.RefObject<HTMLDivElement> {
-    const el = document.createElement("div");
-    el.getBoundingClientRect = vi.fn(
-      () =>
-        ({
-          top: bottom - 200,
-          bottom,
-          left: 0,
-          right: 200,
-          width: 200,
-          height: 200,
-          x: 0,
-          y: bottom - 200,
-          toJSON: () => {},
-        }) as DOMRect
-    );
-    return { current: el };
-  }
-
-  it("flips upward when the element extends past the viewport bottom", () => {
-    const ref = makeRef(window.innerHeight + 150);
-    const { result } = renderHook(() => useSmartPosition(true, ref));
-    expect(result.current).toBe(true);
-  });
-
-  it("stays downward when there is ample space below", () => {
-    const ref = makeRef(100);
-    const { result } = renderHook(() => useSmartPosition(true, ref));
-    expect(result.current).toBe(false);
-  });
-
-  it("does not flip while the menu is closed", () => {
-    const ref = makeRef(window.innerHeight + 150);
-    const { result } = renderHook(() => useSmartPosition(false, ref));
-    expect(result.current).toBe(false);
   });
 });

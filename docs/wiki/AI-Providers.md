@@ -15,6 +15,50 @@ pub trait Provider {
 
 ---
 
+## Dynamic Model Discovery
+
+**Status:** ✅ **Implemented**
+
+The **Model** field in Settings → AI Providers is a live dropdown for
+any provider with a real discovery endpoint, instead of free-text-only
+entry.
+
+| Provider | Discovery endpoint | Dropdown behavior |
+|----------|--------------------|--------------------|
+| OpenAI | `GET /models` | Live dropdown + "Custom model..." escape hatch |
+| Azure OpenAI | ⚠️ **Not supported yet** — Azure's discovery endpoint needs `?api-version=` + an `api-key` header, a different shape than the generic OpenAI path this PR wires up | Falls back to free-text entry |
+| Anthropic | `GET /v1/models` | Live dropdown + "Custom model..." |
+| Google Gemini | `GET /v1beta/models` (filtered to `generateContent`-capable models) | Live dropdown + "Custom model..." |
+| Mistral AI | `GET /v1/models` | Live dropdown + "Custom model..." |
+| Custom (OpenAI-compatible format) | `GET /models` on the configured URL | Live dropdown + "Custom model..." |
+| Custom REST / GenAI formats | None — no standard discovery contract | **Unchanged**: curated hardcoded dropdown + free-text fallback |
+| Ollama | Local `/api/tags` | **Unchanged**: existing dedicated Ollama dropdown |
+
+**Behavior:**
+- The frontend calls `list_provider_models` (Tauri command) once an
+  API key is present, either automatically (editing an existing
+  provider) or via the **"Refresh models"** button (adding a new
+  provider / after typing a new key).
+- On success, the live model IDs populate a dropdown, sorted
+  alphabetically, with a **"Custom model..."** option that reveals a
+  free-text field for anything not in the list (previews, deprecated
+  IDs, etc).
+- On failure (no discovery endpoint for that provider/format, bad key,
+  network error), the UI falls back to the original free-text `Model`
+  input with a small inline note.
+- **Custom REST's existing curated ~19-model dropdown is intentionally
+  untouched** — it never calls the dynamic discovery endpoint, since
+  Custom REST gateways have no standard `/models` contract.
+
+**Backend:** `Provider::list_models()` on the `ai::provider::Provider`
+trait (default: returns an error — "no discovery support"). Overridden
+in `ai/openai.rs`, `ai/anthropic.rs`, `ai/gemini.rs`, and
+`ai/mistral.rs`. Exposed via the `list_provider_models` Tauri command
+in `commands/ai.rs`, wired to `listProviderModelsCmd()` in
+`src/lib/tauriCommands.ts`.
+
+---
+
 ## Supported Providers
 
 ### 1. OpenAI-Compatible
@@ -62,21 +106,13 @@ Covers: OpenAI, Azure OpenAI, LM Studio, vLLM, **LiteLLM (AWS Bedrock)**, and an
 
 ---
 
-## Transport Security Notes
-
-- Provider clients use TLS certificate verification via `reqwest`
-- Provider calls are configured with explicit request timeouts to avoid indefinite hangs
-- Credentials are sent in headers (not URL query strings)
-
----
-
 ### 4. Mistral AI
 
 | Field | Value |
 |-------|-------|
 | `config.name` | `"mistral"` |
 | Default URL | `https://api.mistral.ai/v1/chat/completions` |
-| Auth | `Authorization: Bearer <api_key>` |
+| Auth | `Authorization: Bearer *** |
 | Max tokens | 4096 |
 
 **Models:** `mistral-large-latest`, `mistral-medium-latest`, `mistral-small-latest`, `open-mistral-nemo`
@@ -358,5 +394,6 @@ You can always manually toggle the `supports_tool_calling` checkbox:
 1. Create `src-tauri/src/ai/{name}.rs` implementing the `Provider` trait
 2. Add a match arm in `ai/provider.rs::create_provider()`
 3. Add the model list in `commands/ai.rs::list_providers()`
-4. Add the TypeScript type in `src/lib/tauriCommands.ts`
-5. Add a UI entry in `src/pages/Settings/AIProviders.tsx`
+4. If the provider has a real model-discovery API, override `Provider::list_models()` to query it — this automatically enables the live dropdown in Settings → AI Providers (see [Dynamic Model Discovery](#dynamic-model-discovery)). If there's no discovery endpoint, skip this step: the trait default returns an error and the UI falls back to free-text model entry.
+5. Add the TypeScript type in `src/lib/tauriCommands.ts`
+6. Add a UI entry in `src/pages/Settings/AIProviders.tsx`

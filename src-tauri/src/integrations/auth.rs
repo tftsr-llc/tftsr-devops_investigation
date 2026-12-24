@@ -8,7 +8,11 @@ pub struct PkceChallenge {
     pub code_challenge: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// `Debug` is implemented manually (never derived) to redact `access_token`
+/// and `refresh_token` -- this struct holds live plaintext OAuth bearer
+/// tokens, matching `SshTunnelConfig`'s redaction pattern in
+/// `remote/ssh_tunnel.rs`.
+#[derive(Clone, Serialize, Deserialize)]
 pub struct OAuthToken {
     pub access_token: String,
     pub refresh_token: Option<String>,
@@ -16,10 +20,36 @@ pub struct OAuthToken {
     pub token_type: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+impl std::fmt::Debug for OAuthToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let redacted = |opt: &Option<String>| match opt {
+            Some(_) => "Some(<redacted>)",
+            None => "None",
+        };
+        f.debug_struct("OAuthToken")
+            .field("access_token", &"<redacted>")
+            .field("refresh_token", &redacted(&self.refresh_token))
+            .field("expires_at", &self.expires_at)
+            .field("token_type", &self.token_type)
+            .finish()
+    }
+}
+
+/// `Debug` is implemented manually (never derived) to redact `token` -- a
+/// live plaintext PAT/API key, same rationale as [`OAuthToken`].
+#[derive(Clone, Serialize, Deserialize)]
 pub struct PatCredential {
     pub service: String,
     pub token: String,
+}
+
+impl std::fmt::Debug for PatCredential {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PatCredential")
+            .field("service", &self.service)
+            .field("token", &"<redacted>")
+            .finish()
+    }
 }
 
 /// Generate a PKCE code verifier and challenge for OAuth flows.
@@ -712,5 +742,32 @@ mod tests {
             .map_err(|e| format!("Decryption failed: {e}"))?;
 
         String::from_utf8(plaintext).map_err(|e| format!("Invalid UTF-8: {e}"))
+    }
+
+    #[test]
+    fn oauth_token_debug_redacts_tokens() {
+        let token = OAuthToken {
+            access_token: "plaintext-access-token".to_string(),
+            refresh_token: Some("plaintext-refresh-token".to_string()),
+            expires_at: 1234567890,
+            token_type: "Bearer".to_string(),
+        };
+        let rendered = format!("{token:?}");
+        assert!(!rendered.contains("plaintext-access-token"));
+        assert!(!rendered.contains("plaintext-refresh-token"));
+        assert!(rendered.contains("<redacted>"));
+        assert!(rendered.contains("Bearer"));
+    }
+
+    #[test]
+    fn pat_credential_debug_redacts_token() {
+        let cred = PatCredential {
+            service: "confluence".to_string(),
+            token: "plaintext-pat".to_string(),
+        };
+        let rendered = format!("{cred:?}");
+        assert!(!rendered.contains("plaintext-pat"));
+        assert!(rendered.contains("<redacted>"));
+        assert!(rendered.contains("confluence"));
     }
 }

@@ -6,6 +6,7 @@
 pub mod connection;
 pub mod diagnostics;
 pub mod input;
+pub mod jump_server;
 pub mod rdp;
 pub mod rdp_client;
 pub mod ssh_tunnel;

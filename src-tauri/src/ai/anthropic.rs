@@ -120,4 +120,130 @@ impl Provider for AnthropicProvider {
             tool_calls: None,
         })
     }
+
+    /// Query Anthropic's `GET /v1/models` discovery endpoint.
+    async fn list_models(&self, config: &ProviderConfig) -> anyhow::Result<Vec<String>> {
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(15))
+            .build()?;
+        let base = config
+            .api_url
+            .trim_end_matches('/')
+            .trim_end_matches("/v1/messages");
+        let url = format!("{base}/v1/models");
+
+        let resp = client
+            .get(&url)
+            .header("x-api-key", &config.api_key)
+            .header("anthropic-version", "2023-06-01")
+            .send()
+            .await?;
+
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = resp.text().await?;
+            anyhow::bail!("Failed to list Anthropic models ({status}): {text}");
+        }
+
+        let json: serde_json::Value = resp.json().await?;
+        let models: Vec<String> = json["data"]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|m| m["id"].as_str().map(|s| s.to_string()))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        if models.is_empty() {
+            anyhow::bail!("Anthropic returned no models");
+        }
+
+        let mut sorted = models;
+        sorted.sort();
+        Ok(sorted)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_config(api_url: String) -> ProviderConfig {
+        ProviderConfig {
+            name: "anthropic".to_string(),
+            provider_type: "anthropic".to_string(),
+            api_url,
+            api_key: "test-key".to_string(),
+            model: "claude-sonnet-4-20250514".to_string(),
+            max_tokens: None,
+            temperature: None,
+            custom_endpoint_path: None,
+            custom_auth_header: None,
+            custom_auth_prefix: None,
+            api_format: None,
+            session_id: None,
+            user_id: None,
+            use_datastore_upload: None,
+            supports_tool_calling: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn list_models_returns_sorted_ids_on_success() {
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("GET", "/v1/models")
+            .match_header("x-api-key", "test-key")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(
+                r#"{"data":[{"id":"claude-haiku-4-20250414"},{"id":"claude-sonnet-4-20250514"}]}"#,
+            )
+            .create_async()
+            .await;
+
+        let config = test_config(server.url());
+        let models = AnthropicProvider.list_models(&config).await.unwrap();
+
+        mock.assert_async().await;
+        assert_eq!(
+            models,
+            vec!["claude-haiku-4-20250414", "claude-sonnet-4-20250514"]
+        );
+    }
+
+    #[tokio::test]
+    async fn list_models_errors_on_http_failure() {
+        let mut server = mockito::Server::new_async().await;
+        let _mock = server
+            .mock("GET", "/v1/models")
+            .with_status(403)
+            .with_body("forbidden")
+            .create_async()
+            .await;
+
+        let config = test_config(server.url());
+        let result = AnthropicProvider.list_models(&config).await;
+
+        assert!(result.is_err());
+        assert!(result.unwrap_err().to_string().contains("403"));
+    }
+
+    #[tokio::test]
+    async fn list_models_errors_on_empty_model_list() {
+        let mut server = mockito::Server::new_async().await;
+        let _mock = server
+            .mock("GET", "/v1/models")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"data":[]}"#)
+            .create_async()
+            .await;
+
+        let config = test_config(server.url());
+        let result = AnthropicProvider.list_models(&config).await;
+
+        assert!(result.is_err());
+    }
 }

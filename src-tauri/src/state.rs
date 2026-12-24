@@ -7,7 +7,10 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tokio::sync::Mutex as TokioMutex;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// `Debug` is implemented manually (never derived) to redact `api_key` --
+/// this struct carries the live plaintext provider API key, matching
+/// `SshTunnelConfig`'s redaction pattern in `remote/ssh_tunnel.rs`.
+#[derive(Clone, Serialize, Deserialize)]
 pub struct ProviderConfig {
     pub name: String,
     #[serde(default)]
@@ -52,6 +55,39 @@ pub struct ProviderConfig {
     pub supports_tool_calling: Option<bool>,
 }
 
+impl std::fmt::Debug for ProviderConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProviderConfig")
+            .field("name", &self.name)
+            .field("provider_type", &self.provider_type)
+            .field("api_url", &self.api_url)
+            .field("api_key", &"<redacted>")
+            .field("model", &self.model)
+            .field("max_tokens", &self.max_tokens)
+            .field("temperature", &self.temperature)
+            .field("custom_endpoint_path", &self.custom_endpoint_path)
+            .field("custom_auth_header", &self.custom_auth_header)
+            .field("custom_auth_prefix", &self.custom_auth_prefix)
+            .field("api_format", &self.api_format)
+            .field("session_id", &self.session_id)
+            .field("user_id", &self.user_id)
+            .field("use_datastore_upload", &self.use_datastore_upload)
+            .field("supports_tool_calling", &self.supports_tool_calling)
+            .finish()
+    }
+}
+
+/// Default PII pattern-enable state: every frontend toggle id starts enabled.
+/// See `pii::detector::pii_types_for_id` for how each id maps to one or more
+/// `PiiType` variants (some backend types have no dedicated frontend toggle
+/// and are folded into a related id — e.g. MacAddress rides with hostname).
+fn default_pii_patterns() -> HashMap<String, bool> {
+    crate::pii::detector::PII_TOGGLE_IDS
+        .iter()
+        .map(|id| (id.to_string(), true))
+        .collect()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSettings {
     pub theme: String,
@@ -62,6 +98,8 @@ pub struct AppSettings {
     pub ollama_url: String,
     #[serde(default)]
     pub debug_logging_enabled: bool,
+    #[serde(default = "default_pii_patterns")]
+    pub pii_enabled_patterns: HashMap<String, bool>,
 }
 
 impl Default for AppSettings {
@@ -74,6 +112,7 @@ impl Default for AppSettings {
             default_model: "llama3.2:3b".to_string(),
             ollama_url: "http://localhost:11434".to_string(),
             debug_logging_enabled: false,
+            pii_enabled_patterns: default_pii_patterns(),
         }
     }
 }
@@ -154,6 +193,18 @@ pub struct AppState {
     pub rdp_manager: Arc<std::sync::Mutex<crate::remote::rdp::RdpManager>>,
     /// Database connection pool manager for multi-database support
     pub db_pool_manager: Arc<TokioMutex<crate::db_drivers::DatabasePoolManager>>,
+    /// Cached last-computed license state. `None` until the first read (either
+    /// `license_status` or the startup revalidation tick computes it from the
+    /// `licensing` DB table) -- lets `license_status` answer UI polls without
+    /// a network call or DB read on every invocation. Short-lived
+    /// `std::sync::Mutex`.
+    pub license_state: Arc<Mutex<Option<crate::licensing::LicenseState>>>,
+    /// Team shared-audit-trail runtime (Phase 7, `TEAM_AUDIT`): holds the running
+    /// LAN supervisor (when sharing is on) and the live discovered-peer map.
+    pub team: Arc<crate::team::TeamRuntime>,
+    /// Audit-offload runtime (Phase 8, `AUDIT_OFFLOAD`): the background worker
+    /// mirroring audit/incident history to a customer PostgreSQL.
+    pub offload: Arc<crate::audit_offload::OffloadRuntime>,
 }
 
 /// Determine the application data directory.
@@ -278,9 +329,30 @@ mod tests {
         let _settings = AppSettings::default();
 
         // If we reach here, libsodium is properly linked
-        assert!(
-            true,
-            "libsodium linking verified via stronghold dependency chain"
-        );
+    }
+
+    #[test]
+    fn provider_config_debug_redacts_api_key() {
+        let config = ProviderConfig {
+            name: "my-provider".to_string(),
+            provider_type: "openai".to_string(),
+            api_url: "https://api.example.com".to_string(),
+            api_key: "sk-plaintext-secret".to_string(),
+            model: "gpt-4".to_string(),
+            max_tokens: None,
+            temperature: None,
+            custom_endpoint_path: None,
+            custom_auth_header: None,
+            custom_auth_prefix: None,
+            api_format: None,
+            session_id: None,
+            user_id: None,
+            use_datastore_upload: None,
+            supports_tool_calling: None,
+        };
+        let rendered = format!("{config:?}");
+        assert!(!rendered.contains("sk-plaintext-secret"));
+        assert!(rendered.contains("<redacted>"));
+        assert!(rendered.contains("my-provider"));
     }
 }

@@ -30,10 +30,10 @@ jobs:
           set -eu
           apk add --no-cache curl jq git
 
-          API="http://172.0.0.29:3000/api/v1/repos/$GITHUB_REPOSITORY"
+          API="https://gogs.tftsr.com/api/v1/repos/$GITHUB_REPOSITORY"
 
           git init
-          git remote add origin "http://oauth2:${RELEASE_TOKEN}@172.0.0.29:3000/${GITHUB_REPOSITORY}.git"
+          git remote add origin "https://oauth2:${RELEASE_TOKEN}@gogs.tftsr.com/${GITHUB_REPOSITORY}.git"
           git fetch --depth=1 origin "$GITHUB_SHA"
           git checkout FETCH_HEAD
           git config user.name "gitea-actions[bot]"
@@ -53,7 +53,7 @@ jobs:
           if [ -z "$LATEST_BETA" ]; then
             NEXT="v${CARGO_VERSION}-beta.1"
           else
-            N=$(echo "$LATEST_BETA" | sed "s/v${CARGO_VERSION}-beta\\.//")
+            N="${LATEST_BETA#"v${CARGO_VERSION}-beta."}"
             NEXT="v${CARGO_VERSION}-beta.$((N + 1))"
           fi
 
@@ -85,7 +85,7 @@ jobs:
           set -eu
           git init
           git remote add origin \
-            "http://oauth2:${RELEASE_TOKEN}@172.0.0.29:3000/${GITHUB_REPOSITORY}.git"
+            "https://oauth2:${RELEASE_TOKEN}@gogs.tftsr.com/${GITHUB_REPOSITORY}.git"
           git fetch --unshallow origin || git fetch --depth=2147483647 origin || true
           git fetch --tags origin
           git checkout "$GITHUB_SHA" 2>/dev/null || git checkout FETCH_HEAD
@@ -131,7 +131,7 @@ jobs:
         run: |
           set -eu
           TAG="${RELEASE_TAG}"
-          API="http://172.0.0.29:3000/api/v1/repos/$GITHUB_REPOSITORY"
+          API="https://gogs.tftsr.com/api/v1/repos/$GITHUB_REPOSITORY"
 
           RELEASE_ID=$(curl -s "$API/releases/tags/$TAG" \
             -H "Authorization: token $RELEASE_TOKEN" | jq -r '.id // empty')
@@ -171,7 +171,7 @@ jobs:
         run: |
           set -eu
           TAG="${RELEASE_TAG}"
-          API="http://172.0.0.29:3000/api/v1/repos/$GITHUB_REPOSITORY"
+          API="https://gogs.tftsr.com/api/v1/repos/$GITHUB_REPOSITORY"
           RELEASE_ID=$(curl -sf "$API/releases/tags/$TAG" \
             -H "Authorization: token $RELEASE_TOKEN" | jq -r '.id')
           if [ -z "$RELEASE_ID" ] || [ "$RELEASE_ID" = "null" ]; then
@@ -196,24 +196,32 @@ jobs:
     needs: autotag
     runs-on: linux-amd64
     container:
-      image: 172.0.0.29:3000/sarman/tftsr-linux-amd64:rust1.89-node22
+      image: harbor.tftsr.com/tftsr/tftsr-linux-amd64:rust1.98-node22
+    env:
+      # CARGO_HOME is pinned so the cache below targets the directory cargo
+      # actually writes to. This image inherits CARGO_HOME=/usr/local/cargo
+      # from rust:1.98-slim, so the ~/.cargo paths cached here previously did
+      # not exist and this step saved an empty entry without erroring.
+      CARGO_HOME: ${{ github.workspace }}/.cargo
     steps:
       - name: Checkout
+        env:
+          GITEA_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           git init
-          git remote add origin http://172.0.0.29:3000/sarman/tftsr-devops_investigation.git
+          git remote add origin "https://x-access-token:${GITEA_TOKEN}@gogs.tftsr.com/sarman/tftsr-devops_investigation.git"
           git fetch --depth=1 origin "$GITHUB_SHA"
           git checkout FETCH_HEAD
       - name: Cache cargo registry
         uses: actions/cache@v4
         with:
           path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-          key: ${{ runner.os }}-cargo-linux-amd64-${{ hashFiles('**/Cargo.lock') }}
+            ${{ github.workspace }}/.cargo/registry/index
+            ${{ github.workspace }}/.cargo/registry/cache
+            ${{ github.workspace }}/.cargo/git/db
+          key: linux-amd64-cargo-registry-${{ hashFiles('src-tauri/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-linux-amd64-
+            linux-amd64-cargo-registry-
       - name: Cache npm
         uses: actions/cache@v4
         with:
@@ -224,27 +232,82 @@ jobs:
       - name: Install libsodium
         run: |
           apt-get update && apt-get install -y libsodium-dev pkg-config
-      - name: Clone IronRDP patch
+      # sccache (S3 on in-cluster SeaweedFS) speeds up Rust compiles. Release-only
+      # on purpose: these jobs run after merge to protected branches, whereas a
+      # cache writable by PR builds could be poisoned; "beta" is a separate
+      # key namespace so a beta cache can never feed stable builds. Every failure
+      # path below (no secrets, endpoint unreachable, bad download/checksum)
+      # exits 0 without exporting anything, so the build proceeds exactly as it
+      # did before sccache and is never failed by the cache.
+      - name: Set up sccache
+        env:
+          SCCACHE_S3_ACCESS_KEY: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
+          SCCACHE_S3_SECRET_KEY: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
         run: |
-          # Clone from our fork until upstream PR #1398 merges
-          # https://github.com/Devolutions/IronRDP/pull/1398
-          # Using branch ref (not commit hash) to get latest Copilot review fixes
-          # TODO: Revert to upstream crates.io version once PR merges
-          git clone --depth=1 --branch=fix/rdp6-bitmap-stride-mismatch https://github.com/armconsol/IronRDP.git /tmp/ironrdp-patch
-          echo "IronRDP patch cloned from armconsol/IronRDP fix branch"
+          SCCACHE_VERSION=0.23.0
+          SCCACHE_SHA256=14a7dbbc66390341a5107c442d01e2c79b384d9730eaa5e480c7fbb75133fecb
+          SCCACHE_ENDPOINT=http://seaweedfs-s3.seaweedfs.svc.cluster.local:9000
+          if [ -z "${SCCACHE_S3_ACCESS_KEY:-}" ] || [ -z "${SCCACHE_S3_SECRET_KEY:-}" ]; then
+            echo "sccache: S3 credentials not configured; building without it"
+            exit 0
+          fi
+          echo "::add-mask::${SCCACHE_S3_ACCESS_KEY}"
+          echo "::add-mask::${SCCACHE_S3_SECRET_KEY}"
+          # Any HTTP response counts as reachable; only a connect/timeout failure does not.
+          if ! curl -s -o /dev/null --max-time 5 "$SCCACHE_ENDPOINT"; then
+            echo "sccache: $SCCACHE_ENDPOINT unreachable; building without it"
+            exit 0
+          fi
+          DEST="$(mktemp -d)" || exit 0
+          TARBALL="sccache-v${SCCACHE_VERSION}-x86_64-unknown-linux-musl.tar.gz"
+          if ! curl -fsSL --max-time 120 -o "$DEST/$TARBALL" \
+            "https://github.com/mozilla/sccache/releases/download/v${SCCACHE_VERSION}/$TARBALL"; then
+            echo "sccache: download failed; building without it"
+            exit 0
+          fi
+          if ! (cd "$DEST" && echo "$SCCACHE_SHA256  $TARBALL" | sha256sum -c -); then
+            echo "sccache: checksum mismatch; building without it"
+            exit 0
+          fi
+          if ! tar -xzf "$DEST/$TARBALL" -C "$DEST" --strip-components=1 \
+            || ! "$DEST/sccache" --version; then
+            echo "sccache: install failed; building without it"
+            exit 0
+          fi
+          {
+            echo "RUSTC_WRAPPER=$DEST/sccache"
+            echo "SCCACHE_BUCKET=ci-sccache"
+            echo "SCCACHE_ENDPOINT=$SCCACHE_ENDPOINT"
+            echo "SCCACHE_REGION=us-east-1"
+            echo "SCCACHE_S3_USE_SSL=false"
+            echo "SCCACHE_S3_KEY_PREFIX=beta/linux-amd64"
+            echo "SCCACHE_IGNORE_SERVER_IO_ERROR=1"
+            echo "CARGO_INCREMENTAL=0"
+            printf 'AWS_ACCESS_KEY_ID=%s\n' "$SCCACHE_S3_ACCESS_KEY"
+            printf 'AWS_SECRET_ACCESS_KEY=%s\n' "$SCCACHE_S3_SECRET_KEY"
+          } >> "$GITHUB_ENV"
+          echo "sccache: enabled (beta/linux-amd64)"
       - name: Build
         env:
           APPIMAGE_EXTRACT_AND_RUN: "1"
         run: |
           npm ci --legacy-peer-deps
           CI=true npx tauri build --target x86_64-unknown-linux-gnu
+      - name: Show sccache stats
+        if: always()
+        run: |
+          if [ -n "${SCCACHE_BUCKET:-}" ] && [ -x "${RUSTC_WRAPPER:-}" ]; then
+            "$RUSTC_WRAPPER" --show-stats || true
+            "$RUSTC_WRAPPER" --stop-server || true
+          fi
+          exit 0
       - name: Upload artifacts
         env:
           RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
           RELEASE_TAG: ${{ needs.autotag.outputs.release_tag }}
         run: |
           set -eu
-          API="http://172.0.0.29:3000/api/v1/repos/$GITHUB_REPOSITORY"
+          API="https://gogs.tftsr.com/api/v1/repos/$GITHUB_REPOSITORY"
           TAG="${RELEASE_TAG}"
           echo "Uploading artifacts for $TAG..."
           curl -sf -X POST "$API/releases" \
@@ -295,24 +358,32 @@ jobs:
     needs: autotag
     runs-on: linux-amd64
     container:
-      image: 172.0.0.29:3000/sarman/tftsr-windows-cross:rust1.89-node22
+      image: harbor.tftsr.com/tftsr/tftsr-windows-cross:rust1.98-node22
+    env:
+      # CARGO_HOME is pinned so the cache below targets the directory cargo
+      # actually writes to. This cross image also inherits
+      # CARGO_HOME=/usr/local/cargo from rust:1.98-slim, so the ~/.cargo
+      # paths cached here previously did not exist.
+      CARGO_HOME: ${{ github.workspace }}/.cargo
     steps:
       - name: Checkout
+        env:
+          GITEA_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           git init
-          git remote add origin http://172.0.0.29:3000/sarman/tftsr-devops_investigation.git
+          git remote add origin "https://x-access-token:${GITEA_TOKEN}@gogs.tftsr.com/sarman/tftsr-devops_investigation.git"
           git fetch --depth=1 origin "$GITHUB_SHA"
           git checkout FETCH_HEAD
       - name: Cache cargo registry
         uses: actions/cache@v4
         with:
           path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-          key: ${{ runner.os }}-cargo-windows-${{ hashFiles('**/Cargo.lock') }}
+            ${{ github.workspace }}/.cargo/registry/index
+            ${{ github.workspace }}/.cargo/registry/cache
+            ${{ github.workspace }}/.cargo/git/db
+          key: windows-amd64-cargo-registry-${{ hashFiles('src-tauri/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-windows-
+            windows-amd64-cargo-registry-
       - name: Cache npm
         uses: actions/cache@v4
         with:
@@ -323,14 +394,61 @@ jobs:
       - name: Install libsodium
         run: |
           apt-get update && apt-get install -y libsodium-dev pkg-config
-      - name: Clone IronRDP patch
+      # sccache (S3 on in-cluster SeaweedFS) speeds up Rust compiles. Release-only
+      # on purpose: these jobs run after merge to protected branches, whereas a
+      # cache writable by PR builds could be poisoned; "beta" is a separate
+      # key namespace so a beta cache can never feed stable builds. Every failure
+      # path below (no secrets, endpoint unreachable, bad download/checksum)
+      # exits 0 without exporting anything, so the build proceeds exactly as it
+      # did before sccache and is never failed by the cache.
+      - name: Set up sccache
+        env:
+          SCCACHE_S3_ACCESS_KEY: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
+          SCCACHE_S3_SECRET_KEY: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
         run: |
-          # Clone from our fork until upstream PR #1398 merges
-          # https://github.com/Devolutions/IronRDP/pull/1398
-          # Using branch ref (not commit hash) to get latest Copilot review fixes
-          # TODO: Revert to upstream crates.io version once PR merges
-          git clone --depth=1 --branch=fix/rdp6-bitmap-stride-mismatch https://github.com/armconsol/IronRDP.git /tmp/ironrdp-patch
-          echo "IronRDP patch cloned from armconsol/IronRDP fix branch"
+          SCCACHE_VERSION=0.23.0
+          SCCACHE_SHA256=14a7dbbc66390341a5107c442d01e2c79b384d9730eaa5e480c7fbb75133fecb
+          SCCACHE_ENDPOINT=http://seaweedfs-s3.seaweedfs.svc.cluster.local:9000
+          if [ -z "${SCCACHE_S3_ACCESS_KEY:-}" ] || [ -z "${SCCACHE_S3_SECRET_KEY:-}" ]; then
+            echo "sccache: S3 credentials not configured; building without it"
+            exit 0
+          fi
+          echo "::add-mask::${SCCACHE_S3_ACCESS_KEY}"
+          echo "::add-mask::${SCCACHE_S3_SECRET_KEY}"
+          # Any HTTP response counts as reachable; only a connect/timeout failure does not.
+          if ! curl -s -o /dev/null --max-time 5 "$SCCACHE_ENDPOINT"; then
+            echo "sccache: $SCCACHE_ENDPOINT unreachable; building without it"
+            exit 0
+          fi
+          DEST="$(mktemp -d)" || exit 0
+          TARBALL="sccache-v${SCCACHE_VERSION}-x86_64-unknown-linux-musl.tar.gz"
+          if ! curl -fsSL --max-time 120 -o "$DEST/$TARBALL" \
+            "https://github.com/mozilla/sccache/releases/download/v${SCCACHE_VERSION}/$TARBALL"; then
+            echo "sccache: download failed; building without it"
+            exit 0
+          fi
+          if ! (cd "$DEST" && echo "$SCCACHE_SHA256  $TARBALL" | sha256sum -c -); then
+            echo "sccache: checksum mismatch; building without it"
+            exit 0
+          fi
+          if ! tar -xzf "$DEST/$TARBALL" -C "$DEST" --strip-components=1 \
+            || ! "$DEST/sccache" --version; then
+            echo "sccache: install failed; building without it"
+            exit 0
+          fi
+          {
+            echo "RUSTC_WRAPPER=$DEST/sccache"
+            echo "SCCACHE_BUCKET=ci-sccache"
+            echo "SCCACHE_ENDPOINT=$SCCACHE_ENDPOINT"
+            echo "SCCACHE_REGION=us-east-1"
+            echo "SCCACHE_S3_USE_SSL=false"
+            echo "SCCACHE_S3_KEY_PREFIX=beta/windows-amd64"
+            echo "SCCACHE_IGNORE_SERVER_IO_ERROR=1"
+            echo "CARGO_INCREMENTAL=0"
+            printf 'AWS_ACCESS_KEY_ID=%s\n' "$SCCACHE_S3_ACCESS_KEY"
+            printf 'AWS_SECRET_ACCESS_KEY=%s\n' "$SCCACHE_S3_SECRET_KEY"
+          } >> "$GITHUB_ENV"
+          echo "sccache: enabled (beta/windows-amd64)"
       - name: Build
         env:
           CC_x86_64_pc_windows_gnu: x86_64-w64-mingw32-gcc
@@ -342,13 +460,21 @@ jobs:
         run: |
           npm ci --legacy-peer-deps
           CI=true npx tauri build --target x86_64-pc-windows-gnu
+      - name: Show sccache stats
+        if: always()
+        run: |
+          if [ -n "${SCCACHE_BUCKET:-}" ] && [ -x "${RUSTC_WRAPPER:-}" ]; then
+            "$RUSTC_WRAPPER" --show-stats || true
+            "$RUSTC_WRAPPER" --stop-server || true
+          fi
+          exit 0
       - name: Upload artifacts
         env:
           RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
           RELEASE_TAG: ${{ needs.autotag.outputs.release_tag }}
         run: |
           set -eu
-          API="http://172.0.0.29:3000/api/v1/repos/$GITHUB_REPOSITORY"
+          API="https://gogs.tftsr.com/api/v1/repos/$GITHUB_REPOSITORY"
           TAG="${RELEASE_TAG}"
           echo "Uploading artifacts for $TAG..."
           curl -sf -X POST "$API/releases" \
@@ -397,31 +523,46 @@ jobs:
   build-macos-arm64:
     needs: autotag
     runs-on: macos-arm64
+    env:
+      # CARGO_HOME is pinned for consistency with the container jobs. This is a
+      # non-container runner where the ~/.cargo default happened to be correct,
+      # but relying on an implicit $HOME path is exactly what silently broke
+      # the container jobs, so it is explicit here and the cache derives from it.
+      CARGO_HOME: ${{ github.workspace }}/.cargo
     timeout-minutes: 120
     steps:
       - name: Checkout
+        env:
+          GITEA_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           git init
-          git remote add origin http://172.0.0.29:3000/sarman/tftsr-devops_investigation.git
+          git remote add origin "https://x-access-token:${GITEA_TOKEN}@gogs.tftsr.com/sarman/tftsr-devops_investigation.git"
           git fetch --depth=1 origin "$GITHUB_SHA"
           git checkout FETCH_HEAD
       - name: Cache cargo registry
         uses: actions/cache@v4
         with:
           path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-          key: ${{ runner.os }}-cargo-macos-${{ hashFiles('**/Cargo.lock') }}
+            ${{ github.workspace }}/.cargo/registry/index
+            ${{ github.workspace }}/.cargo/registry/cache
+            ${{ github.workspace }}/.cargo/git/db
+          # Hash ONLY the project lockfile -- never a `**/Cargo.lock` glob.
+          # CARGO_HOME now lives inside the workspace (${{ github.workspace }}/.cargo),
+          # and hashFiles' `**` matches dot-directories, so a glob would hash the
+          # restored registry's own vendored lockfiles ($CARGO_HOME/registry/src/**
+          # holds hundreds of them). The key would then change on every run of this
+          # persistent runner -- the cache poisoning its own key -- and exact hits
+          # would stop. src-tauri/Cargo.lock is the only real lockfile in this repo.
+          key: macos-arm64-cargo-registry-${{ hashFiles('src-tauri/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-macos-
+            macos-arm64-cargo-registry-
       - name: Cache cargo target
         uses: actions/cache@v4
         with:
           path: src-tauri/target/aarch64-apple-darwin
-          key: ${{ runner.os }}-cargo-macos-target-${{ hashFiles('**/Cargo.lock') }}
+          key: macos-arm64-cargo-target-${{ hashFiles('src-tauri/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-macos-target-
+            macos-arm64-cargo-target-
       - name: Cache npm
         uses: actions/cache@v4
         with:
@@ -429,22 +570,50 @@ jobs:
           key: ${{ runner.os }}-npm-${{ hashFiles('**/package-lock.json') }}
           restore-keys: |
             ${{ runner.os }}-npm-
-      - name: Clean up previous IronRDP patch
-        run: |
-          # macOS runners are persistent, so clean up from previous builds
-          rm -rf /tmp/ironrdp-patch
-          echo "Cleaned up /tmp/ironrdp-patch"
-      - name: Clone IronRDP patch
-        run: |
-          # Clone from our fork until upstream PR #1398 merges
-          # https://github.com/Devolutions/IronRDP/pull/1398
-          # Using branch ref (not commit hash) to get latest Copilot review fixes
-          # TODO: Revert to upstream crates.io version once PR merges
-          git clone --depth=1 --branch=fix/rdp6-bitmap-stride-mismatch https://github.com/armconsol/IronRDP.git /tmp/ironrdp-patch
-          echo "IronRDP patch cloned from armconsol/IronRDP fix branch"
       - name: Build
         env:
           MACOSX_DEPLOYMENT_TARGET: "11.0"
+          # Force fully static OpenSSL linking. Cargo.toml already requests
+          # openssl-sys's "vendored" feature (and rusqlite/ssh2's vendored
+          # variants), but with an explicit `--target aarch64-apple-darwin`
+          # cross-build, Cargo resolves features separately for the host
+          # build-script graph vs. the target artifact graph -- "vendored"
+          # was only active for the host graph, so the actual shipped
+          # binary's openssl-sys unit fell through to its normal
+          # find_normal::get_openssl() discovery path instead (see
+          # openssl-sys's build/main.rs), which on macOS specifically
+          # checks well-known Homebrew install locations
+          # (opt/openssl@4, @3, @3.0 under /opt/homebrew) and defaulted to
+          # linking whatever Homebrew OpenSSL happened to be on the
+          # *building* machine as a dylib (confirmed via
+          # `cargo:rustc-link-lib=dylib=ssl` in openssl-sys's build
+          # output). That exact path doesn't exist on any other Mac, so
+          # the app crashed on launch with a dyld "Library not loaded"
+          # error everywhere except the machine it was built on.
+          #
+          # OPENSSL_STATIC=1 doesn't re-trigger the vendored/compile-from-
+          # source path -- it changes determine_mode()'s decision on that
+          # *same* discovery path from dylib to static, so it still links
+          # against the building machine's Homebrew OpenSSL, just as a
+          # static .a archive instead of a runtime dylib. That's
+          # sufficient to eliminate the runtime dependency (confirmed via
+          # `otool -L` producing zero non-system dependencies), but it
+          # does mean the build machine must have Homebrew's openssl
+          # package's *static* libraries available -- if that ever
+          # changes, this will fail loudly at link time rather than
+          # silently shipping a broken binary again.
+          #
+          # OPENSSL_NO_VENDOR=0 is a real, recognized openssl-sys env var
+          # (see the OPENSSL_NO_VENDOR check in find_openssl() in
+          # build/main.rs) but is a no-op on this specific path, since
+          # that check only runs inside the `vendored` feature's cfg
+          # block, which isn't compiled in for this build unit at all.
+          # Kept for consistency with the same pair already used for the
+          # Windows/Linux jobs in this file and in auto-tag.yml, and in
+          # case a future Cargo/tooling change makes "vendored" active
+          # here too -- at that point this would start mattering again.
+          OPENSSL_NO_VENDOR: "0"
+          OPENSSL_STATIC: "1"
         run: |
           npm ci --legacy-peer-deps
           rustup target add aarch64-apple-darwin
@@ -455,6 +624,17 @@ jobs:
             exit 1
           fi
           APP_NAME=$(basename "$APP" .app)
+          # Regression guard: fail the build outright if the binary still
+          # depends on anything outside the OS (Homebrew, MacPorts, etc.) --
+          # this exact class of bug shipped a build that only ran on the
+          # machine that built it.
+          BINARY="$APP/Contents/MacOS/$(plutil -extract CFBundleExecutable raw -o - "$APP/Contents/Info.plist")"
+          BAD_DEPS=$(otool -L "$BINARY" | tail -n +2 | awk '{print $1}' | grep -vE '^(/usr/lib/|/System/Library/)' || true)
+          if [ -n "$BAD_DEPS" ]; then
+            echo "ERROR: built binary has non-system library dependencies -- it will not run on any Mac but this one:"
+            echo "$BAD_DEPS"
+            exit 1
+          fi
           codesign --deep --force --sign - "$APP"
           mkdir -p src-tauri/target/aarch64-apple-darwin/release/bundle/dmg
           DMG=src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/${APP_NAME}.dmg
@@ -465,7 +645,7 @@ jobs:
           RELEASE_TAG: ${{ needs.autotag.outputs.release_tag }}
         run: |
           set -eu
-          API="http://172.0.0.29:3000/api/v1/repos/$GITHUB_REPOSITORY"
+          API="https://gogs.tftsr.com/api/v1/repos/$GITHUB_REPOSITORY"
           TAG="${RELEASE_TAG}"
           echo "Uploading artifacts for $TAG..."
           curl -sf -X POST "$API/releases" \
@@ -513,25 +693,34 @@ jobs:
   build-linux-arm64:
     needs: autotag
     runs-on: linux-amd64
+    timeout-minutes: 180
     container:
-      image: 172.0.0.29:3000/sarman/tftsr-linux-arm64:rust1.89-node22
+      image: harbor.tftsr.com/tftsr/tftsr-linux-arm64:rust1.98-node22
+    env:
+      # CARGO_HOME is pinned so the cache below targets the directory cargo
+      # actually writes to. This image leaves CARGO_HOME unset (cargo falls
+      # back to ~/.cargo) while the other builder images use /usr/local/cargo;
+      # pinning it gives every job one consistent, cacheable location.
+      CARGO_HOME: ${{ github.workspace }}/.cargo
     steps:
       - name: Checkout
+        env:
+          GITEA_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           git init
-          git remote add origin http://172.0.0.29:3000/sarman/tftsr-devops_investigation.git
+          git remote add origin "https://x-access-token:${GITEA_TOKEN}@gogs.tftsr.com/sarman/tftsr-devops_investigation.git"
           git fetch --depth=1 origin "$GITHUB_SHA"
           git checkout FETCH_HEAD
       - name: Cache cargo registry
         uses: actions/cache@v4
         with:
           path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-          key: ${{ runner.os }}-cargo-arm64-${{ hashFiles('**/Cargo.lock') }}
+            ${{ github.workspace }}/.cargo/registry/index
+            ${{ github.workspace }}/.cargo/registry/cache
+            ${{ github.workspace }}/.cargo/git/db
+          key: linux-arm64-cargo-registry-${{ hashFiles('src-tauri/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-arm64-
+            linux-arm64-cargo-registry-
       - name: Cache npm
         uses: actions/cache@v4
         with:
@@ -542,14 +731,67 @@ jobs:
       - name: Install libsodium
         run: |
           apt-get update && apt-get install -y libsodium-dev pkg-config libssl-dev
-      - name: Clone IronRDP patch
+      - name: Report memory limits before build
         run: |
-          # Clone from our fork until upstream PR #1398 merges
-          # https://github.com/Devolutions/IronRDP/pull/1398
-          # Using branch ref (not commit hash) to get latest Copilot review fixes
-          # TODO: Revert to upstream crates.io version once PR merges
-          git clone --depth=1 --branch=fix/rdp6-bitmap-stride-mismatch https://github.com/armconsol/IronRDP.git /tmp/ironrdp-patch
-          echo "IronRDP patch cloned from armconsol/IronRDP fix branch"
+          echo "--- cgroup memory limit (bytes) ---"
+          cat /sys/fs/cgroup/memory.max 2>/dev/null || cat /sys/fs/cgroup/memory/memory.limit_in_bytes 2>/dev/null || echo "not readable in this cgroup mode"
+          echo "--- free -m ---"
+          free -m || true
+      # sccache (S3 on in-cluster SeaweedFS) speeds up Rust compiles. Release-only
+      # on purpose: these jobs run after merge to protected branches, whereas a
+      # cache writable by PR builds could be poisoned; "beta" is a separate
+      # key namespace so a beta cache can never feed stable builds. Every failure
+      # path below (no secrets, endpoint unreachable, bad download/checksum)
+      # exits 0 without exporting anything, so the build proceeds exactly as it
+      # did before sccache and is never failed by the cache.
+      - name: Set up sccache
+        env:
+          SCCACHE_S3_ACCESS_KEY: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
+          SCCACHE_S3_SECRET_KEY: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
+        run: |
+          SCCACHE_VERSION=0.23.0
+          SCCACHE_SHA256=14a7dbbc66390341a5107c442d01e2c79b384d9730eaa5e480c7fbb75133fecb
+          SCCACHE_ENDPOINT=http://seaweedfs-s3.seaweedfs.svc.cluster.local:9000
+          if [ -z "${SCCACHE_S3_ACCESS_KEY:-}" ] || [ -z "${SCCACHE_S3_SECRET_KEY:-}" ]; then
+            echo "sccache: S3 credentials not configured; building without it"
+            exit 0
+          fi
+          echo "::add-mask::${SCCACHE_S3_ACCESS_KEY}"
+          echo "::add-mask::${SCCACHE_S3_SECRET_KEY}"
+          # Any HTTP response counts as reachable; only a connect/timeout failure does not.
+          if ! curl -s -o /dev/null --max-time 5 "$SCCACHE_ENDPOINT"; then
+            echo "sccache: $SCCACHE_ENDPOINT unreachable; building without it"
+            exit 0
+          fi
+          DEST="$(mktemp -d)" || exit 0
+          TARBALL="sccache-v${SCCACHE_VERSION}-x86_64-unknown-linux-musl.tar.gz"
+          if ! curl -fsSL --max-time 120 -o "$DEST/$TARBALL" \
+            "https://github.com/mozilla/sccache/releases/download/v${SCCACHE_VERSION}/$TARBALL"; then
+            echo "sccache: download failed; building without it"
+            exit 0
+          fi
+          if ! (cd "$DEST" && echo "$SCCACHE_SHA256  $TARBALL" | sha256sum -c -); then
+            echo "sccache: checksum mismatch; building without it"
+            exit 0
+          fi
+          if ! tar -xzf "$DEST/$TARBALL" -C "$DEST" --strip-components=1 \
+            || ! "$DEST/sccache" --version; then
+            echo "sccache: install failed; building without it"
+            exit 0
+          fi
+          {
+            echo "RUSTC_WRAPPER=$DEST/sccache"
+            echo "SCCACHE_BUCKET=ci-sccache"
+            echo "SCCACHE_ENDPOINT=$SCCACHE_ENDPOINT"
+            echo "SCCACHE_REGION=us-east-1"
+            echo "SCCACHE_S3_USE_SSL=false"
+            echo "SCCACHE_S3_KEY_PREFIX=beta/linux-arm64"
+            echo "SCCACHE_IGNORE_SERVER_IO_ERROR=1"
+            echo "CARGO_INCREMENTAL=0"
+            printf 'AWS_ACCESS_KEY_ID=%s\n' "$SCCACHE_S3_ACCESS_KEY"
+            printf 'AWS_SECRET_ACCESS_KEY=%s\n' "$SCCACHE_S3_SECRET_KEY"
+          } >> "$GITHUB_ENV"
+          echo "sccache: enabled (beta/linux-arm64)"
       - name: Build
         env:
           CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
@@ -562,16 +804,101 @@ jobs:
           OPENSSL_NO_VENDOR: "0"
           OPENSSL_STATIC: "1"
           APPIMAGE_EXTRACT_AND_RUN: "1"
+          # CI's DinD runner container caps memory at 2GiB shared across every
+          # job container on that pod (tftsr-infra ansible/roles/
+          # svc_gitea_runner/defaults/main.yml, svc_gitea_runner_dind_resources
+          # -- see PR #225 for the full writeup of this constraint, first
+          # found via rust-tests' OOM signature). This job showed the exact
+          # same signature: log stops dead at "Compiling rusqlite v0.31.0",
+          # Build step "fails" ~26 minutes later with zero further output.
+          # aarch64 cross-compilation is more memory-hungry than a native
+          # x86_64 build (cross-toolchain + emulated linking), which is
+          # consistent with build-linux-amd64 succeeding unmodified on the
+          # same runner pool while this job fails. This diagnosis is inferred
+          # from absence of output, not yet confirmed with real cgroup data
+          # (see "Report memory limits before build" step above, added per
+          # pr-review.yml feedback on PR #226) -- if this run still fails
+          # silently, the next lever is CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
+          # (CARGO_BUILD_JOBS alone only caps crate-level parallelism, not
+          # rustc's internal codegen or the final aarch64-linux-gnu-gcc link).
+          # CARGO_INCREMENTAL=0 is close to a no-op here since Tauri release
+          # builds already default incremental=false -- kept only as a guard
+          # against a future profile.release.incremental=true, not counted
+          # as part of the memory reduction.
+          CARGO_BUILD_JOBS: "1"
+          CARGO_INCREMENTAL: "0"
         run: |
+          # Background memory sampler: an OOM kill of the outer DinD
+          # container takes the whole runner down with it, so a post-build
+          # diagnostic step never fires in the failure case this is meant to
+          # prove (per pr-review.yml feedback on PR #226), and buffering
+          # samples to a file and only printing them at the end has the same
+          # flaw -- the final print never runs either. Printing each sample
+          # directly to stdout means it streams live into the captured job
+          # log as it happens, so the last sample before a kill is preserved
+          # even if the process/container dies immediately after.
+          #
+          # `set -m` MUST run before the sampler is backgrounded, not after
+          # -- job control has to be on at the moment `( ... ) &` launches
+          # for the subshell to become its own process-group leader;
+          # enabling it afterwards (a bug caught by pr-review.yml round 4)
+          # leaves `-$SAMPLER_PID` pointing at a nonexistent group, so
+          # `kill -- -$SAMPLER_PID` silently no-ops via `|| true` and the
+          # sampler survives untouched. `set +m` immediately after
+          # capturing SAMPLER_PID turns job control back off (its default
+          # state in a non-interactive script) without affecting the group
+          # already assigned to the sampler. set -e also means npm/cargo
+          # failing exits before a plain `kill` at the end of the step
+          # ever runs, leaving the sampler (and its sleep/cat children)
+          # orphaned holding the step's stdout pipe open -- so the EXIT
+          # trap below runs on every path (success, failure, signal) and
+          # tries the process-group kill first, falling back to a plain
+          # PID kill so the subshell dies even if group-kill semantics are
+          # unavailable in this container. Verified locally: a script with
+          # this exact pattern, guarded command failing via `false`, left
+          # no orphaned sampler process behind after the script exited.
+          set -m
+          ( while :; do
+              printf '[mem-sample %s] ' "$(date -u +%H:%M:%S)"
+              cat /sys/fs/cgroup/memory.current 2>/dev/null || echo "not readable in this cgroup mode"
+              sleep 15
+            done ) &
+          SAMPLER_PID=$!
+          set +m
+          trap 'kill -- -"$SAMPLER_PID" 2>/dev/null || kill "$SAMPLER_PID" 2>/dev/null || true' EXIT
           npm ci --legacy-peer-deps
           CI=true npx tauri build --target aarch64-unknown-linux-gnu --bundles deb,rpm
+      - name: Show sccache stats
+        if: always()
+        run: |
+          if [ -n "${SCCACHE_BUCKET:-}" ] && [ -x "${RUSTC_WRAPPER:-}" ]; then
+            "$RUSTC_WRAPPER" --show-stats || true
+            "$RUSTC_WRAPPER" --stop-server || true
+          fi
+          exit 0
+      - name: Report memory usage after build
+        if: always()
+        run: |
+          echo "--- cgroup peak memory usage (bytes) ---"
+          cat /sys/fs/cgroup/memory.peak 2>/dev/null || echo "not readable in this cgroup mode"
+          echo "--- cgroup memory events (oom_kill counter) ---"
+          cat /sys/fs/cgroup/memory.events 2>/dev/null || echo "not readable in this cgroup mode"
+          echo "NOTE: this is the job container's own cgroup, which may not"
+          echo "reflect the outer DinD container's 2GiB cap (tftsr-infra"
+          echo "svc_gitea_runner_dind_resources) identified as the suspected"
+          echo "constraint -- a large/max reading here does not by itself"
+          echo "refute that diagnosis."
+      # Upload artifacts has no `if:` of its own and is intentionally still
+      # skipped whenever Build fails (act_runner's default step gating) --
+      # if: always() on the diagnostic step above does not change that; no
+      # partial/missing release assets get uploaded on a failed Build.
       - name: Upload artifacts
         env:
           RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
           RELEASE_TAG: ${{ needs.autotag.outputs.release_tag }}
         run: |
           set -eu
-          API="http://172.0.0.29:3000/api/v1/repos/$GITHUB_REPOSITORY"
+          API="https://gogs.tftsr.com/api/v1/repos/$GITHUB_REPOSITORY"
           TAG="${RELEASE_TAG}"
           echo "Uploading artifacts for $TAG..."
           curl -sf -X POST "$API/releases" \
@@ -617,3 +944,171 @@ jobs:
               exit 1
             fi
           done
+
+  # Publishes the same assets the build-* jobs just uploaded to the Gitea
+  # release into the public, unauthenticated trcaa-releases SeaweedFS bucket
+  # (tftsr-infra: docs/runbooks/trcaa-releases-bucket-setup.md,
+  # ansible/roles/svc_trcaa_website) — beta channel counterpart of
+  # auto-tag.yml's publish-downloads job. Runs after all four platform
+  # builds so a single pass sees every platform's asset for one complete
+  # manifest.
+  #
+  # NOT YET LIVE-VERIFIED: no Gitea Actions run has exercised this job yet
+  # (added statically, no way to dry-run against the real runner from this
+  # session). Confirm on the first real beta tag push: MINIO_TRCAA_RELEASES_*
+  # secrets must exist (see the runbook), and `mc` must actually be
+  # installable in this container image.
+  publish-downloads:
+    needs: [autotag, build-linux-amd64, build-windows-amd64, build-macos-arm64, build-linux-arm64]
+    runs-on: linux-amd64
+    container:
+      image: harbor.tftsr.com/tftsr/tftsr-linux-amd64:rust1.98-node22
+    env:
+      RELEASE_TAG: ${{ needs.autotag.outputs.release_tag }}
+      RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+      # rclone remote "kohaku" (SeaweedFS S3 behind ai-hub-files.tftsr.com), configured purely
+      # from env. The secret names keep their historical MINIO_ prefix. NO_CHECK_BUCKET: the CI
+      # identity is scoped to trcaa-releases and must not try to create/probe buckets; the public
+      # Ingress only routes /trcaa-releases, so nothing may touch the host root.
+      RCLONE_CONFIG_KOHAKU_TYPE: s3
+      RCLONE_CONFIG_KOHAKU_PROVIDER: Other
+      RCLONE_CONFIG_KOHAKU_ENDPOINT: https://ai-hub-files.tftsr.com
+      RCLONE_CONFIG_KOHAKU_ACCESS_KEY_ID: ${{ secrets.MINIO_TRCAA_RELEASES_ACCESS_KEY }}
+      RCLONE_CONFIG_KOHAKU_SECRET_ACCESS_KEY: ${{ secrets.MINIO_TRCAA_RELEASES_SECRET_KEY }}
+      RCLONE_CONFIG_KOHAKU_FORCE_PATH_STYLE: "true"
+      RCLONE_CONFIG_KOHAKU_NO_CHECK_BUCKET: "true"
+    steps:
+      - name: Install rclone (S3 client)
+        run: |
+          set -eu
+          # dl.min.io now answers 410 Gone for the mc binary (MinIO retired its open-source
+          # client downloads), so mc cannot be fetched anymore. rclone ships in the image's apt repo.
+          command -v rclone >/dev/null 2>&1 || {
+            apt-get update -qq && apt-get install -y -qq --no-install-recommends rclone
+          }
+          rclone version | head -1
+      - name: Ensure python3 is available
+        run: |
+          set -eu
+          # .docker/Dockerfile.linux-amd64 is a Rust+Node builder image and has
+          # never needed python3 before now — don't assume it's there just
+          # because curl/jq/git are. Self-heal instead of hard-failing so this
+          # job survives even if the pre-baked image lags behind this workflow.
+          command -v python3 >/dev/null 2>&1 || {
+            echo "python3 not found in image — installing..."
+            apt-get update -qq && apt-get install -y -qq --no-install-recommends python3
+          }
+          python3 --version
+      - name: Mirror release assets to SeaweedFS and regenerate the beta manifest
+        run: |
+          set -eu
+          API="https://gogs.tftsr.com/api/v1/repos/$GITHUB_REPOSITORY"
+          TAG="${RELEASE_TAG}"
+          if [ -z "$TAG" ]; then
+            echo "ERROR: release_tag from autotag job is empty."
+            exit 1
+          fi
+          VERSION="${TAG#v}"
+
+          # Fetch the release by tag ONCE and re-emit it through Python's JSON
+          # encoder immediately, before ANY jq call touches it. jq's parser
+          # rejects raw control characters (U+0000-U+001F) outright ("Invalid
+          # string: control characters ... must be escaped"), and the release
+          # body is regenerated by the changelog job on every run, so whether
+          # it contains one is not something we can assume away. A prior fix
+          # here sanitized only the second of two curl|jq pipelines (the one
+          # fetching by RELEASE_ID) and left this first one -- which derives
+          # RELEASE_ID itself -- unsanitized, so the same failure kept
+          # recurring. /releases/tags/$TAG and /releases/$RELEASE_ID return
+          # identical payloads, so fetching by tag once and deriving
+          # RELEASE_ID from the sanitized JSON removes the redundant
+          # unsanitized second call entirely rather than patching around it.
+          RELEASE_JSON=$(curl -sf "$API/releases/tags/$TAG" -H "Authorization: token $RELEASE_TOKEN" \
+            | python3 -c 'import sys, json; print(json.dumps(json.loads(sys.stdin.read(), strict=False)))')
+
+          # Root cause of the 'jq: parse error: Invalid string: control
+          # characters ... must be escaped at line 13, column 1' failures
+          # that kept recurring even after the above sanitization (PR
+          # #222/#223/#224): this job's steps run via `sh -e script.sh`,
+          # and the rust:1.89-slim base image's /bin/sh is dash, whose
+          # `echo` builtin -- unlike bash's -- interprets backslash escape
+          # sequences (\n, \t, ...) by default (XSI-conformant echo).
+          # json.dumps() above deliberately escapes newlines in the release
+          # body as literal two-character `\n` sequences so jq's parser
+          # sees valid single-line JSON; `echo "$RELEASE_JSON" | jq` then
+          # silently re-interpreted those `\n` sequences back into real
+          # newline bytes before jq ever saw them, undoing the fix and
+          # reproducing the exact same corruption jq was complaining
+          # about. `printf '%s\n'` never interprets its argument as a
+          # format string itself, so it passes RELEASE_JSON through
+          # byte-for-byte. Reproduced locally with dash (not the
+          # interactive login shell, which is bash) against this exact
+          # release payload: `echo` breaks it at the identical
+          # line/column the CI log reported; `printf '%s\n'` does not.
+          RELEASE_ID=$(printf '%s\n' "$RELEASE_JSON" | jq -r '.id')
+          if [ -z "$RELEASE_ID" ] || [ "$RELEASE_ID" = "null" ]; then
+            echo "ERROR: Failed to get release ID for $TAG"
+            exit 1
+          fi
+
+          # Verify we got valid JSON with assets
+          ASSET_COUNT=$(printf '%s\n' "$RELEASE_JSON" | jq -r '.assets | length // 0')
+          if [ "$ASSET_COUNT" -eq 0 ]; then
+            echo "ERROR: Release $TAG has no assets to publish."
+            exit 1
+          fi
+          echo "Found $ASSET_COUNT asset(s) to publish"
+
+          mkdir -p /tmp/release-assets
+          printf '%s\n' "$RELEASE_JSON" | jq -r '.assets[] | "\(.id) \(.name)"' | while read -r id name; do
+            echo "Downloading $name from the Gitea release..."
+            curl -sfL -H "Authorization: token $RELEASE_TOKEN" \
+              "$API/releases/$RELEASE_ID/assets/$id" -o "/tmp/release-assets/$name"
+          done
+
+          # Verify every asset was downloaded, not just "at least one" — a partial
+          # mirror must not get published as if it were complete.
+          DOWNLOADED_COUNT=$(find /tmp/release-assets -maxdepth 1 -type f -printf '.' | wc -c)
+          if [ "$DOWNLOADED_COUNT" -ne "$ASSET_COUNT" ]; then
+            echo "ERROR: expected $ASSET_COUNT assets, downloaded $DOWNLOADED_COUNT — nothing to publish."
+            exit 1
+          fi
+          echo "Successfully downloaded $DOWNLOADED_COUNT asset(s)"
+
+          # Upload with a signed curl PUT instead of rclone: rclone 1.60 always sends
+          # "x-amz-acl: private" and SeaweedFS answers 403 AccessDenied to any ACL header.
+          s3put() { # file, object key (relative to the bucket)
+            enc=$(python3 -c 'import sys,urllib.parse;print(urllib.parse.quote(sys.argv[1]))' "$2")
+            curl -fsS --retry 3 --retry-all-errors -X PUT -T "$1" \
+              --aws-sigv4 "aws:amz:us-east-1:s3" \
+              --user "$RCLONE_CONFIG_KOHAKU_ACCESS_KEY_ID:$RCLONE_CONFIG_KOHAKU_SECRET_ACCESS_KEY" \
+              -H "x-amz-content-sha256: UNSIGNED-PAYLOAD" \
+              "https://ai-hub-files.tftsr.com/trcaa-releases/$enc" -o /dev/null
+          }
+
+          echo "Uploading assets to trcaa-releases/beta/$VERSION/..."
+          for f in /tmp/release-assets/*; do
+            [ -f "$f" ] || continue
+            echo "  $(basename "$f")"
+            s3put "$f" "beta/$VERSION/$(basename "$f")"
+          done
+
+          # Manifest shape deliberately matches what trcaa-website's releases.ts
+          # already parses (tag_name + assets[].name/.browser_download_url) —
+          # only the URL host changes, from Gitea to this public bucket.
+          printf '%s\n' "$RELEASE_JSON" | jq \
+            --arg base "https://trcaa.tftsr.com/downloads/beta/$VERSION" \
+            '{tag_name, body, assets: [.assets[] | {name, browser_download_url: ($base + "/" + .name)}]}' \
+            > /tmp/latest.json
+          s3put /tmp/latest.json "beta/latest.json"
+          echo "Published $TAG to the beta channel."
+      - name: Prune old beta versions (keep last 3)
+        run: |
+          set -euo pipefail
+          rclone lsf --dirs-only "kohaku:trcaa-releases/beta/" \
+            | { grep -E '^[0-9]+\.[0-9]+\.[0-9]+-beta\.[0-9]+/$' || true; } | sed 's#/$##' \
+            | sort -rV | tail -n +4 | while read -r old; do
+              [ -n "$old" ] || continue
+              echo "Pruning old beta release: $old"
+              rclone purge "kohaku:trcaa-releases/beta/$old/" || echo "WARN: could not prune $old"
+            done

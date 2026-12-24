@@ -1,6 +1,6 @@
 [package]
 name = "trcaa"
-version = "3.6.0"
+version = "4.0.1"
 edition = "2021"
 license = "MIT"
 
@@ -8,12 +8,38 @@ license = "MIT"
 name = "trcaa_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[features]
+# Gates real Keygen license validation/grace-period enforcement. Default-on so
+# `cargo tauri build` (beta and master release pipelines) always enforces
+# licensing; debug builds (`cargo tauri dev`) never enforce regardless of this
+# feature (see licensing::enforcement_enabled). Build with
+# `--no-default-features` to test full release-mode behavior without a
+# licensing server available.
+default = ["license-enforcement"]
+license-enforcement = []
+
 [build-dependencies]
 tauri-build = { version = "2.6", features = [] }
 cc = "1.0"
 
 [dependencies]
-tauri = { version = "2", features = [] }
+# `devtools` compiles the WebView inspector into RELEASE builds too (debug
+# builds get it unconditionally from Tauri). It is enabled deliberately and
+# TEMPORARILY for the beta debugging cycle: a macOS user reported the local
+# terminal accepting no keyboard input, and with no inspector in the packaged
+# app the failure could not be observed at all — two fixes were shipped on
+# hypotheses and neither closed the report.
+#
+# TRADEOFF, accepted knowingly: this ships an inspector to end users. It exposes
+# the frontend bundle (already fully readable in any Tauri app's resources), the
+# live DOM, and lets a user call `invoke()` by hand from the console. It grants
+# no capability the app's own UI does not already expose — every IPC command is
+# re-authorised server-side in Rust (see `guard_pty_session`, `require_*`), the
+# SQLCipher key and credential keys live only in the Rust process, and the
+# licence entitlement checks are backend-side. It does make casual poking
+# easier, so it should be reverted (drop `features`, and delete the
+# `devtools_feature_tests` module in `src/lib.rs`) once the input bug is closed.
+tauri = { version = "2", features = ["devtools"] }
 tauri-plugin-stronghold = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-fs = "2"
@@ -33,6 +59,13 @@ uuid = { version = "1", features = ["v7"] }
 printpdf = "0.7"
 docx-rs = "0.4"
 sha2 = { version = "0.10", features = ["std"] }
+# Team shared audit trail (Phase 7): key derivation from the Team license key.
+hmac = "0.12"
+hkdf = "0.12"
+# Noise Protocol channel (XXpsk3) for authenticated, encrypted peer transport.
+snow = "0.9"
+# Zero-config LAN peer discovery (mDNS / DNS-SD).
+mdns-sd = "0.11"
 hex = "0.4"
 anyhow = "1"
 thiserror = "2"
@@ -68,13 +101,17 @@ flate2 = { version = "1", features = ["rust_backend"] }
 serde_yaml = "0.9"
 portable-pty = "0.8"
 ssh2 = { version = "0.9", features = ["vendored-openssl"] }
-# Using patched IronRDP fork with git dependencies to enable CI builds
-# Patch fixes RDP6 bitmap stride mismatch causing horizontal striping on DGX
-# Fork: https://github.com/armconsol/IronRDP.git
-# Branch: fix/rdp6-bitmap-stride-mismatch
-# Original PR: https://github.com/Devolutions/IronRDP/pull/1398
-# When upstream PR merges, revert to official crates.io releases
-ironrdp = { git = "https://github.com/armconsol/IronRDP.git", rev = "b0cac434a3d61bae55685e9ebd32172d9039d3f1", features = [
+# Switched back to upstream Devolutions/IronRDP@master (was pinned to a
+# personal fork, armconsol/IronRDP, to unblock CI on the RDP6 bitmap stride
+# mismatch bug). Upstream superseded and closed our fork's basis, PR #1398,
+# in favor of a more complete fix landed as PR #1486
+# (https://github.com/Devolutions/IronRDP/commit/80bb81b344dba0197aa7b870c685f398dc4bcaee,
+# "fix(session): preserve bitmap source stride") — merged into master
+# 2026-07-30. No tagged Rust crate releases exist upstream (git-dependency
+# only; only the npm/WASM package is tagged), so this pins to a specific
+# master commit rather than a semver version. Bump the rev here when picking
+# up newer upstream fixes.
+ironrdp = { git = "https://github.com/Devolutions/IronRDP.git", rev = "148a65df2f089d6ee436b2519f02b5dbb81ea157", features = [
     "svc",
     "cliprdr",
     "graphics",
@@ -83,24 +120,24 @@ ironrdp = { git = "https://github.com/armconsol/IronRDP.git", rev = "b0cac434a3d
     "session",
     "displaycontrol",
 ] }
-ironrdp-async = { git = "https://github.com/armconsol/IronRDP.git", rev = "b0cac434a3d61bae55685e9ebd32172d9039d3f1" }
-ironrdp-tokio = { git = "https://github.com/armconsol/IronRDP.git", rev = "b0cac434a3d61bae55685e9ebd32172d9039d3f1" }
-ironrdp-graphics = { git = "https://github.com/armconsol/IronRDP.git", rev = "b0cac434a3d61bae55685e9ebd32172d9039d3f1" }
-ironrdp-input = { git = "https://github.com/armconsol/IronRDP.git", rev = "b0cac434a3d61bae55685e9ebd32172d9039d3f1" }
-ironrdp-cliprdr = { git = "https://github.com/armconsol/IronRDP.git", rev = "b0cac434a3d61bae55685e9ebd32172d9039d3f1" }
-ironrdp-blocking = { git = "https://github.com/armconsol/IronRDP.git", rev = "b0cac434a3d61bae55685e9ebd32172d9039d3f1" }
+ironrdp-async = { git = "https://github.com/Devolutions/IronRDP.git", rev = "148a65df2f089d6ee436b2519f02b5dbb81ea157" }
+ironrdp-tokio = { git = "https://github.com/Devolutions/IronRDP.git", rev = "148a65df2f089d6ee436b2519f02b5dbb81ea157" }
+ironrdp-graphics = { git = "https://github.com/Devolutions/IronRDP.git", rev = "148a65df2f089d6ee436b2519f02b5dbb81ea157" }
+ironrdp-input = { git = "https://github.com/Devolutions/IronRDP.git", rev = "148a65df2f089d6ee436b2519f02b5dbb81ea157" }
+ironrdp-cliprdr = { git = "https://github.com/Devolutions/IronRDP.git", rev = "148a65df2f089d6ee436b2519f02b5dbb81ea157" }
+ironrdp-blocking = { git = "https://github.com/Devolutions/IronRDP.git", rev = "148a65df2f089d6ee436b2519f02b5dbb81ea157" }
 # ironrdp-session 0.10 (bundled by ironrdp 0.16) is required to render slow-path
 # graphics/pointer updates that xrdp-style servers send — older releases abort
 # the session with "unhandled PDU: Update PDU", leaving a black screen. This
 # generation raises the MSRV to 1.89; the PR test gate runs on nightly and the
 # release builder images are pinned to a matching Rust in .docker/.
-ironrdp-tls = { git = "https://github.com/armconsol/IronRDP.git", rev = "b0cac434a3d61bae55685e9ebd32172d9039d3f1", features = ["rustls"] }
-ironrdp-pdu = { git = "https://github.com/armconsol/IronRDP.git", rev = "b0cac434a3d61bae55685e9ebd32172d9039d3f1" }
-ironrdp-svc = { git = "https://github.com/armconsol/IronRDP.git", rev = "b0cac434a3d61bae55685e9ebd32172d9039d3f1" }
-x509-cert = { version = "0.2", features = ["std"] }
+ironrdp-tls = { git = "https://github.com/Devolutions/IronRDP.git", rev = "148a65df2f089d6ee436b2519f02b5dbb81ea157", features = ["rustls"] }
+ironrdp-pdu = { git = "https://github.com/Devolutions/IronRDP.git", rev = "148a65df2f089d6ee436b2519f02b5dbb81ea157" }
+ironrdp-svc = { git = "https://github.com/Devolutions/IronRDP.git", rev = "148a65df2f089d6ee436b2519f02b5dbb81ea157" }
+x509-cert = { version = "0.3", features = ["std"] }
 tokio-rustls = "0.26"
 rustls = { version = "0.23", features = ["aws_lc_rs"] }
-sspi = "0.21"
+sspi = "0.24"
 image = "0.25"
 # Database drivers for v3.0.0 database management feature
 # Using native-tls with vendored-openssl to avoid system OpenSSL dependencies in CI
@@ -115,11 +152,16 @@ num-bigint = "0.4"
 deadpool = { version = "0.12", features = ["rt_tokio_1"] }
 csv = "1.3"
 petgraph = "0.6"
+# Cross-platform stable hardware identifier for license fingerprinting
+machine-uid = "0.5"
+# Offline license file (Ed25519) signature verification -- verify-only, no signing/RNG needed
+ed25519-dalek = "2"
 # Use vendored OpenSSL to avoid system dependency issues in CI/cross-platform builds
 openssl-sys = { version = "0.9", features = ["vendored"] }
 
 [dev-dependencies]
 tokio-test = "0.4"
+tempfile = "3"
 mockito = "1.2"
 rustls = { version = "0.23", features = ["aws_lc_rs"] }
 openssl = "0.10"  # For testing vendored OpenSSL functionality
@@ -138,7 +180,36 @@ keyring = { version = "3.0", features = ["sync-secret-service"] }
 opt-level = "s"
 strip = true
 
+# CI's Docker-in-Docker runner container has a hard 2GiB memory limit shared
+# across every job container running on that pod (see tftsr-infra
+# ansible/roles/svc_gitea_runner/defaults/main.yml, svc_gitea_runner_dind_resources).
+# `cargo test` builds and links SIX separate test binaries (unit tests +
+# shell::tests + 5 files under tests/kube/ + tests/rdp_live.rs +
+# tests/openssl_vendored_test.rs) against this crate's very large dependency
+# tree (tauri, webkit2gtk, sqlx w/ postgres+mysql, mongodb, redis, ironrdp,
+# keyring, ...), each one statically linking the whole graph.
+#
+# CI runs 5554/5564/5568/5571 all showed the rust-tests step's log stopping
+# dead mid-compile ("Compiling reqwest v0.12.28") and the step failing 15-17
+# minutes later with zero further output -- a signature CONSISTENT WITH an
+# OOM kill (no clean error is ever logged when a container is killed), but
+# not yet independently confirmed as one (no local Rust toolchain/Docker was
+# available to reproduce it directly). Tracking: PR #225.
+#
+# [profile.test] only covers this crate's OWN test-target code, not the
+# dependency tree where the actual bulk of debuginfo (and therefore peak
+# linker RSS) lives -- dependencies build under the `dev` profile regardless
+# of [profile.test]. Constraining dependency debuginfo via
+# [profile.dev.package."*"] is the half that could plausibly move the needle;
+# [profile.test] alone would not.
+[profile.test]
+debug = "line-tables-only"
 
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
 
 
 

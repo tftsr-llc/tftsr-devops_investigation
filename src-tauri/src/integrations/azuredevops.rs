@@ -2,11 +2,23 @@ use serde::{Deserialize, Serialize};
 
 use super::{ConnectionResult, TicketResult};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// `Debug` is implemented manually (never derived) to redact `access_token`
+/// -- matches `SshTunnelConfig`'s redaction pattern in `remote/ssh_tunnel.rs`.
+#[derive(Clone, Serialize, Deserialize)]
 pub struct AzureDevOpsConfig {
     pub organization_url: String,
     pub project: String,
     pub access_token: String,
+}
+
+impl std::fmt::Debug for AzureDevOpsConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AzureDevOpsConfig")
+            .field("organization_url", &self.organization_url)
+            .field("project", &self.project)
+            .field("access_token", &"<redacted>")
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -566,5 +578,18 @@ mod tests {
         let ticket = result.unwrap();
         assert_eq!(ticket.id, "123");
         assert_eq!(ticket.ticket_number, "#123");
+    }
+
+    #[test]
+    fn azure_devops_config_debug_redacts_access_token() {
+        let config = AzureDevOpsConfig {
+            organization_url: "https://dev.azure.com/acme".to_string(),
+            project: "MyProject".to_string(),
+            access_token: "plaintext-pat".to_string(),
+        };
+        let rendered = format!("{config:?}");
+        assert!(!rendered.contains("plaintext-pat"));
+        assert!(rendered.contains("<redacted>"));
+        assert!(rendered.contains("MyProject"));
     }
 }

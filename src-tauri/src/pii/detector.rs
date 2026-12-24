@@ -4,6 +4,40 @@
 use crate::pii::patterns::get_patterns;
 use crate::pii::{PiiSpan, PiiType};
 use regex::Regex;
+use std::collections::HashMap;
+
+/// Maps a frontend Security-settings toggle id to the `PiiType` variant(s) it
+/// controls. Some backend types have no dedicated frontend toggle and are
+/// folded into a related id: MacAddress rides with "hostname" (both are
+/// network identifiers); BearerToken and UrlWithCreds ride with "api_key"
+/// (both are credential-shaped secrets).
+/// The PII settings toggles, in display order. The single source of truth: the detector,
+/// the settings defaults and (checked by a test) the frontend toggles all use these ids,
+/// and every `PiiType` must be controlled by one of them.
+pub const PII_TOGGLE_IDS: &[&str] = &[
+    "email",
+    "ip_address",
+    "phone",
+    "ssn",
+    "credit_card",
+    "hostname",
+    "password",
+    "api_key",
+];
+
+fn pii_types_for_id(id: &str) -> &'static [PiiType] {
+    match id {
+        "email" => &[PiiType::Email],
+        "ip_address" => &[PiiType::Ipv4, PiiType::Ipv6],
+        "phone" => &[PiiType::PhoneNumber],
+        "ssn" => &[PiiType::Ssn],
+        "credit_card" => &[PiiType::CreditCard],
+        "hostname" => &[PiiType::Hostname, PiiType::MacAddress],
+        "password" => &[PiiType::Password],
+        "api_key" => &[PiiType::ApiKey, PiiType::BearerToken, PiiType::UrlWithCreds],
+        _ => &[],
+    }
+}
 
 pub struct PiiDetector {
     patterns: Vec<(PiiType, Regex)>,
@@ -13,6 +47,26 @@ impl PiiDetector {
     pub fn new() -> Self {
         PiiDetector {
             patterns: get_patterns(),
+        }
+    }
+
+    /// Builds a detector scanning only the `PiiType`s enabled per the given
+    /// settings map (keyed by frontend toggle id). An id absent from the map
+    /// is treated as enabled, so a pattern type added in a future release
+    /// isn't silently disabled by settings persisted before it existed.
+    pub fn from_enabled(enabled: &HashMap<String, bool>) -> Self {
+        let enabled_types: std::collections::HashSet<PiiType> = PII_TOGGLE_IDS
+            .iter()
+            .filter(|id| *enabled.get(**id).unwrap_or(&true))
+            .flat_map(|id| pii_types_for_id(id))
+            .cloned()
+            .collect();
+
+        PiiDetector {
+            patterns: get_patterns()
+                .into_iter()
+                .filter(|(pii_type, _)| enabled_types.contains(pii_type))
+                .collect(),
         }
     }
 
@@ -62,6 +116,70 @@ impl Default for PiiDetector {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_from_enabled_disables_selected_type() {
+        let mut enabled = HashMap::new();
+        for id in [
+            "email",
+            "ip_address",
+            "phone",
+            "ssn",
+            "credit_card",
+            "hostname",
+            "password",
+            "api_key",
+        ] {
+            enabled.insert(id.to_string(), true);
+        }
+        enabled.insert("ip_address".to_string(), false);
+
+        let detector = PiiDetector::from_enabled(&enabled);
+        let spans = detector.detect("Connect to 192.168.1.100 or email admin@example.com");
+
+        assert!(
+            !spans.iter().any(|s| s.pii_type == "IPv4"),
+            "IPv4 should be disabled"
+        );
+        assert!(
+            spans.iter().any(|s| s.pii_type == "Email"),
+            "Email should still be detected"
+        );
+    }
+
+    #[test]
+    fn test_from_enabled_absent_id_defaults_to_enabled() {
+        // Empty map: no id explicitly disabled, so everything is still detected.
+        let enabled = HashMap::new();
+        let detector = PiiDetector::from_enabled(&enabled);
+        let spans = detector.detect("IP: 10.0.0.1");
+        assert!(spans.iter().any(|s| s.pii_type == "IPv4"));
+    }
+
+    #[test]
+    fn test_from_enabled_groups_mac_address_with_hostname_toggle() {
+        let mut enabled = HashMap::new();
+        enabled.insert("hostname".to_string(), false);
+        let detector = PiiDetector::from_enabled(&enabled);
+        let spans = detector.detect("MAC: aa:bb:cc:dd:ee:ff");
+        assert!(
+            !spans.iter().any(|s| s.pii_type == "MAC"),
+            "MAC should be disabled when the hostname toggle is off"
+        );
+    }
+
+    #[test]
+    fn test_from_enabled_groups_bearer_token_with_api_key_toggle() {
+        let mut enabled = HashMap::new();
+        enabled.insert("api_key".to_string(), false);
+        let detector = PiiDetector::from_enabled(&enabled);
+        let spans =
+            detector.detect("Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.test");
+        assert!(
+            !spans.iter().any(|s| s.pii_type == "Bearer"),
+            "Bearer token should be disabled when the api_key toggle is off"
+        );
+    }
 
     #[test]
     fn test_detect_ipv4() {
@@ -185,5 +303,115 @@ mod tests {
                 assert!(spans[i].end <= spans[j].start, "Spans overlap!");
             }
         }
+    }
+
+    /// Exhaustive on purpose: adding a `PiiType` variant fails to compile here until it is
+    /// listed, and then `every_pii_type_is_controlled_by_a_toggle` checks it has a toggle.
+    fn all_pii_types() -> Vec<PiiType> {
+        fn _exhaustive(t: PiiType) {
+            match t {
+                PiiType::Ipv4
+                | PiiType::Ipv6
+                | PiiType::Email
+                | PiiType::PhoneNumber
+                | PiiType::Ssn
+                | PiiType::CreditCard
+                | PiiType::MacAddress
+                | PiiType::Hostname
+                | PiiType::ApiKey
+                | PiiType::BearerToken
+                | PiiType::Password
+                | PiiType::UrlWithCreds => {}
+            }
+        }
+        vec![
+            PiiType::Ipv4,
+            PiiType::Ipv6,
+            PiiType::Email,
+            PiiType::PhoneNumber,
+            PiiType::Ssn,
+            PiiType::CreditCard,
+            PiiType::MacAddress,
+            PiiType::Hostname,
+            PiiType::ApiKey,
+            PiiType::BearerToken,
+            PiiType::Password,
+            PiiType::UrlWithCreds,
+        ]
+    }
+
+    #[test]
+    fn every_pii_type_is_controlled_by_a_toggle() {
+        for t in all_pii_types() {
+            assert!(
+                PII_TOGGLE_IDS
+                    .iter()
+                    .any(|id| pii_types_for_id(id).contains(&t)),
+                "{t:?} has no settings toggle"
+            );
+        }
+    }
+
+    #[test]
+    fn every_toggle_controls_at_least_one_type() {
+        for id in PII_TOGGLE_IDS {
+            assert!(
+                !pii_types_for_id(id).is_empty(),
+                "toggle `{id}` maps to nothing"
+            );
+        }
+        let mut seen = std::collections::HashSet::new();
+        assert!(
+            PII_TOGGLE_IDS.iter().all(|id| seen.insert(*id)),
+            "duplicate toggle id"
+        );
+    }
+
+    #[test]
+    fn every_detector_pattern_belongs_to_a_toggle() {
+        let all = PiiDetector::new();
+        let none: HashMap<String, bool> = PII_TOGGLE_IDS
+            .iter()
+            .map(|i| (i.to_string(), false))
+            .collect();
+        let off = PiiDetector::from_enabled(&none);
+        // With every toggle off, nothing may still be scanned: no pattern is outside the toggles.
+        assert!(
+            off.patterns.is_empty(),
+            "patterns not controlled by any toggle"
+        );
+        assert!(!all.patterns.is_empty());
+    }
+
+    #[test]
+    fn frontend_toggles_match_the_backend_ids() {
+        let backend: Vec<String> = PII_TOGGLE_IDS.iter().map(|s| s.to_string()).collect();
+        let page = include_str!("../../../src/pages/Settings/Security.tsx");
+        let page_ids: Vec<String> = page[page.find("const piiPatterns").unwrap()..]
+            .lines()
+            .take_while(|l| !l.starts_with("];"))
+            .filter_map(|l| l.split("id: \"").nth(1))
+            .map(|r| r.split('"').next().unwrap().to_string())
+            .collect();
+        assert_eq!(
+            page_ids, backend,
+            "Security.tsx toggles differ from the backend list"
+        );
+        let store = include_str!("../../../src/stores/settingsStore.ts");
+        let from = store
+            .find("pii_enabled_patterns: Object.fromEntries(")
+            .unwrap();
+        let block = &store[from..];
+        let block = &block[..block.find(".map(").unwrap()];
+        let store_ids: Vec<String> = block
+            .split('"')
+            .skip(1)
+            .step_by(2)
+            .map(String::from)
+            .collect();
+        assert_eq!(
+            store_ids, backend,
+            "settingsStore.ts defaults differ from the backend list"
+        );
     }
 }

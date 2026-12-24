@@ -157,7 +157,7 @@ The Kubernetes page uses a Lens-style shell layout:
 
 ## Backend Architecture
 
-All Kubernetes operations use the bundled `kubectl` binary (v1.30.0) via `tokio::process::Command`. No direct Kubernetes API client library is used — this approach avoids TLS certificate management complexity and works with any cluster configuration.
+All Kubernetes operations use the bundled `kubectl` binary (v1.30.0) via `tokio::process::Command`. No direct Kubernetes API client library is used — this approach works with any cluster configuration (see certificate verification below).
 
 ### State
 
@@ -172,10 +172,34 @@ pub struct AppState {
 
 Clusters are stored in-memory only (not persisted). Kubeconfigs are stored encrypted in the database and written to temporary files at command execution time.
 
+### Automatic kubeconfig import
+
+Top-level files in `~/.kube/`, and in one optional user-chosen directory (not recursive), are imported at startup and re-checked every 10 seconds (`shell/kubeconfig_sync.rs`).
+
+- A file is imported if it is a regular file (or a symlink to one) of at most 1 MiB that parses as a kubeconfig with at least one context. Anything else is ignored.
+- One entry per file; `current-context` wins. A file matching a manual upload (same content, or same context and cluster URL) is skipped.
+- A changed file updates its entry in place (same id, stays active). The exception is an active entry whose server, `proxy-url`, CA, `insecure-skip-tls-verify`, `tls-server-name`, `exec`, `auth-provider` or `tokenFile` changes (or which uses `<<` merge keys): it is deactivated and must be activated again. Rotating a token or certificate keeps it active. The entry keeps the context it was imported with, so `kubectl config use-context` elsewhere does not move it. If that context disappears, the entry is deactivated.
+- An imported entry must be activated before the app will connect to it, open a terminal with it, or let the AI use it. Manual uploads need no activation.
+- A deleted file removes its entry. A missing or unreadable directory, or a half-written file, removes nothing.
+- If the active entry is removed or deactivated this way, cluster commands fail until you activate one; kubectl is not allowed to fall back to its default cluster.
+- Relative certificate, key, token and plugin paths are made absolute on import.
+- Changing or clearing the watched directory removes the entries imported from it.
+- Deleting an imported entry in the app keeps it deleted until the file changes. The file itself is never touched.
+- Manual uploads are never modified or removed.
+
+> Note: a kubeconfig can name an `exec` credential plugin, which kubectl runs as a local program. The AI can use an imported entry only while it is the active one, but only watch directories whose contents you trust.
+
+### Cluster certificate verification
+
+A single setting, **off by default**. While off, every temporary kubeconfig handed to kubectl, helm or a terminal gets `insecure-skip-tls-verify: true` on all clusters and has `certificate-authority[-data]` removed. Connections can then be intercepted and credentials captured; turn verification on for untrusted networks. Stored content and files on disk are never rewritten. A change applies to the next command; already-running port forwards, log streams and terminals keep the setting they started with.
+
+The rewrite happens in one place, `shell::kubeconfig::write_kubeconfig_file`, which also creates the file owner-only.
+
 ### Security
 
 - **Input validation**: `validate_resource_name()` enforces Kubernetes DNS subdomain rules and prevents command injection
-- **Temp file cleanup**: `TempFileCleanup` guard auto-deletes kubeconfig temp files on scope exit
+- **Temp file cleanup**: `TempFileCleanup` guard auto-deletes kubeconfig temp files on scope exit. Terminal sessions, port forwards and log streams keep theirs in an owner-only `session-kubeconfigs/` directory under the app data directory; each is deleted when its session ends, and leftovers from a crashed run are purged at startup without touching another running instance
+- **Process cleanup**: stopping a port forward or log stream kills its `kubectl` process
 - **No credential logging**: kubeconfig content never appears in audit logs
 - **Three-tier command safety**: shell commands additionally classified by `classifier.rs` (Tier 1 auto, Tier 2 approval, Tier 3 deny)
 

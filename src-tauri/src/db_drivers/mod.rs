@@ -2,6 +2,7 @@
 // Provides unified interface for multiple database systems
 
 pub mod cassandra;
+pub mod classifier;
 pub mod error;
 pub mod import_export;
 pub mod mongodb;

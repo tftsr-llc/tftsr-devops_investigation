@@ -222,6 +222,12 @@ listProvidersCmd() → ProviderInfo[]
 ```
 Returns the list of supported providers with their available models and configuration schema.
 
+### `list_provider_models`
+```typescript
+listProviderModelsCmd(providerConfig: ProviderConfig) → string[]
+```
+Live model-discovery lookup: calls the given provider's real `list_models()` API endpoint (OpenAI, Azure OpenAI, Anthropic, Gemini, Mistral, Ollama) using the supplied `api_url`/`api_key`, returning the current sorted model IDs. Rejects (frontend falls back to free-text model entry) for providers/formats with no discovery endpoint — e.g. Custom REST (`api_format: "custom_rest"`) and generic GenAI (`api_format: "generic-genai"`) gateways. Gated by the `CloudAi` entitlement for cloud providers. Backing trait method: `ai::provider::Provider::list_models()` (default impl errors with "no discovery support"; overridden per-provider in `ai/openai.rs`, `ai/anthropic.rs`, `ai/gemini.rs`, `ai/mistral.rs`, `ai/ollama.rs`).
+
 ---
 
 ## Document Commands
@@ -249,6 +255,23 @@ Saves edited Markdown content back to the database.
 exportDocumentCmd(docId: string, format: 'md' | 'pdf', outputDir: string) → string
 ```
 Exports document to file. Returns the absolute path of the written file. PDF generation uses `printpdf`.
+
+---
+
+## Kubeconfig Sync Commands
+
+All require the `KUBERNETES` entitlement. Fields are snake_case.
+
+| Command | Arguments | Returns |
+|---------|-----------|---------|
+| `get_kubeconfig_sync_settings` | none | `{ watch_dir: string \| null, verify_certificates: bool }` |
+| `set_kubeconfig_watch_dir` | `dir: string \| null` | `()`. Must be an existing absolute directory (empty or null clears it); audited; syncs immediately |
+| `set_kubeconfig_verify_certificates` | `enabled: bool` | `()`. Audited; applies to the next command run |
+| `sync_kubeconfigs` | none | `{ added, updated, removed }` |
+
+`list_kubeconfigs` items include `source_path: string | null` (null for manual uploads).
+
+**Event** `kubeconfigs-changed`: emitted with `{ added, updated, removed }` whenever a sync changes anything.
 
 ---
 
@@ -1514,3 +1537,59 @@ string, and issues the migration. The caller polls `get_task_status` on the
 source node and deletes the temporary token (`delete_user_token`) once the task
 finishes. `migrate_vm` (intra-cluster) returns the task so the UI can poll and
 surface the real Proxmox exit status instead of a false success.
+
+---
+
+## Licensing Commands
+
+Handlers live in `src-tauri/src/licensing/commands.rs` (not `src-tauri/src/commands/`
+— the whole licensing module is self-contained under `src-tauri/src/licensing/`). See
+[Licensing](Licensing.md) for the full design.
+
+### `activate_license`
+```typescript
+activateLicenseCmd(key: string) → LicenseState
+```
+Validates `key` against Keygen (`POST .../actions/validate-key`), activates this
+machine (`POST .../machines`, `Authorization: License <key>`), fetches entitlements,
+persists the encrypted key + machine id + grace evidence, and caches the resulting
+`LicenseState` in `AppState.license_state`.
+
+### `import_offline_license`
+```typescript
+importOfflineLicenseCmd(certText: string) → LicenseState
+```
+Verifies a Keygen license file entirely locally (Ed25519 signature, fingerprint
+match, file-TTL check — see [Licensing](Licensing.md)) and persists it. No network
+access.
+
+### `license_status`
+```typescript
+licenseStatusCmd() → LicenseState
+```
+Returns the cached `LicenseState` if one exists (no network call, no DB read — the
+common case for UI polling). On the very first call after launch, computes it fresh
+from the `licensing` DB table (offline certs re-verified; online state evaluated via
+`grace::check`, not a live revalidation) and caches the result.
+
+### `deactivate_license`
+```typescript
+deactivateLicenseCmd() → void
+```
+Best-effort deactivates the machine server-side (online mode only; ignored if the
+server is unreachable — the user isn't held hostage by a network failure) and always
+clears the local `licensing` row, resetting to `Unlicensed`.
+
+```typescript
+type LicenseState =
+  | { type: "Unlicensed" }
+  | { type: "ValidOnline"; entitlements: string[]; machines_used: number; machines_max: number | null }
+  | { type: "ValidOffline"; entitlements: string[]; expiry: string | null }
+  | { type: "Grace"; entitlements: string[]; expires_at: string }
+  | { type: "Locked"; reason: string };
+```
+
+A `license://status` event carrying the same `LicenseState` shape is emitted by the
+background revalidation scheduler (`licensing::scheduler::spawn` →
+`licensing::commands::run_revalidation_tick`) on every tick — the frontend
+(`LicenseBanner.tsx`) listens for it rather than polling.

@@ -1,30 +1,17 @@
 import React from "react";
-import { Terminal } from "@/components/Kubernetes/Terminal";
+import { ShellTab, type ShellTabData } from "@/components/dock/ShellTab";
 
-export interface TerminalTabData {
-  clusterId: string;
-  namespace: string;
-  podName?: string;
-  containerName?: string;
-}
+export type TerminalTabData = ShellTabData;
 
 interface TerminalTabProps {
   data: TerminalTabData;
 }
 
 /**
- * In-dock wrapper around the existing xterm-based Terminal component.
- * Delegates session management to Terminal itself.
+ * In-dock wrapper around the real, PTY-backed generic shell (ShellTab).
+ * Kept as a thin named alias so `BottomPanel`'s dispatcher and the
+ * `BottomPanelTabType.TERMINAL` tab type don't need to change.
  */
 export function TerminalTab({ data }: TerminalTabProps) {
-  return (
-    <div className="h-full w-full p-2" data-testid="terminal-tab">
-      <Terminal
-        clusterId={data.clusterId}
-        namespace={data.namespace}
-        podName={data.podName}
-        containerName={data.containerName}
-      />
-    </div>
-  );
+  return <ShellTab data={data} />;
 }

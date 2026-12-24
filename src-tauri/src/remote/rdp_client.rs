@@ -12,7 +12,7 @@ use ironrdp::pdu::gcc::KeyboardType;
 use ironrdp::pdu::rdp::capability_sets::MajorPlatformType;
 use ironrdp::pdu::rdp::client_info::PerformanceFlags;
 use ironrdp::session::image::DecodedImage;
-use ironrdp::session::{ActiveStage, ActiveStageOutput};
+use ironrdp::session::{ActiveStageBuilder, ActiveStageOutput};
 use ironrdp_input::{MouseButton, MousePosition, Scancode, WheelRotations};
 use ironrdp_pdu::input::fast_path::FastPathInputEvent;
 use serde::{Deserialize, Serialize};
@@ -48,7 +48,9 @@ impl ironrdp::connector::sspi::network_client::NetworkClient for SimpleNetworkCl
 
 // ─── Public types ─────────────────────────────────────────────────────────────
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// `Debug` is implemented manually (never derived) to redact `password` --
+/// matches `SshTunnelConfig`'s redaction pattern in `remote/ssh_tunnel.rs`.
+#[derive(Clone, Serialize, Deserialize)]
 pub struct RdpConfig {
     pub host: String,
     pub port: u16,
@@ -59,6 +61,29 @@ pub struct RdpConfig {
     pub bit_depth: u32,
     pub domain: Option<String>,
     pub ssh_config: Option<SshTunnelConfig>,
+    /// Global jump server to route the SSH tunnel through first, when the
+    /// connection has opted in (`use_global_jump_server`) and a jump server
+    /// is actually configured/enabled. `None` means connect directly to
+    /// `ssh_config`'s host with no jump hop -- same behavior as before this
+    /// field existed.
+    pub jump_config: Option<SshTunnelConfig>,
+}
+
+impl std::fmt::Debug for RdpConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RdpConfig")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("username", &self.username)
+            .field("password", &"<redacted>")
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .field("bit_depth", &self.bit_depth)
+            .field("domain", &self.domain)
+            .field("ssh_config", &self.ssh_config)
+            .field("jump_config", &self.jump_config)
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -198,7 +223,8 @@ impl RdpClientSession {
         );
 
         let (connection_result, mut framed) = if let Some(ssh_config) = &self.config.ssh_config {
-            self.connect_via_ssh_tunnel(ssh_config, &addr).await?
+            self.connect_via_ssh_tunnel(ssh_config, self.config.jump_config.as_ref(), &addr)
+                .await?
         } else {
             self.connect_direct(&addr).await?
         };
@@ -210,7 +236,17 @@ impl RdpClientSession {
             st.connected = true;
         }
 
-        let mut active_stage = ActiveStage::new(connection_result);
+        let mut active_stage = ActiveStageBuilder {
+            static_channels: connection_result.static_channels,
+            user_channel_id: connection_result.user_channel_id,
+            io_channel_id: connection_result.io_channel_id,
+            message_channel_id: connection_result.message_channel_id,
+            share_id: connection_result.share_id,
+            compression_type: connection_result.compression_type,
+            enable_server_pointer: connection_result.enable_server_pointer,
+            pointer_software_rendering: connection_result.pointer_software_rendering,
+        }
+        .build();
 
         'outer: loop {
             // Non-blocking check for resize requests
@@ -254,7 +290,11 @@ impl RdpClientSession {
 
             match framed.read_pdu() {
                 Ok((action, payload)) => {
-                    let outputs = active_stage.process(&mut image, action, &payload)?;
+                    // Frame arrival time lets the session answer the server's bandwidth
+                    // measurement truthfully (None would report 0 kbps).
+                    let received_at = framed.last_read_at();
+                    let outputs =
+                        active_stage.process(&mut image, action, &payload, received_at)?;
                     for out in outputs {
                         match out {
                             ActiveStageOutput::ResponseFrame(data) => {
@@ -375,6 +415,9 @@ impl RdpClientSession {
                 None,
             )
             .context("connect_finalize (TLS)")?
+            // A server redirection (load balancer hand-off) is not supported here.
+            .into_connected()
+            .context("server redirected the RDP connection (unsupported)")?
         };
 
         // Handshake done: shorten the read timeout so the active loop wakes
@@ -394,18 +437,26 @@ impl RdpClientSession {
     async fn connect_via_ssh_tunnel(
         &self,
         ssh_config: &SshTunnelConfig,
+        jump_config: Option<&SshTunnelConfig>,
         rdp_addr: &str,
     ) -> Result<(
         ConnectionResult,
         ironrdp_blocking::Framed<Box<dyn RdpStream>>,
     )> {
         info!(
-            "Connecting via SSH tunnel to {} (SSH: {}:{})",
-            rdp_addr, ssh_config.hostname, ssh_config.port
+            "Connecting via SSH tunnel to {} (SSH: {}:{}{})",
+            rdp_addr,
+            ssh_config.hostname,
+            ssh_config.port,
+            if jump_config.is_some() {
+                ", via global jump server"
+            } else {
+                ""
+            }
         );
 
         let mut ssh_tunnel = SshTunnel::new(ssh_config.clone());
-        ssh_tunnel.connect().await?;
+        ssh_tunnel.connect_via(jump_config).await?;
 
         let parts: Vec<&str> = rdp_addr.split(':').collect();
         if parts.len() != 2 {
@@ -446,12 +497,16 @@ impl RdpClientSession {
                 None,
             )
             .context("connect_finalize (SSH)")?
+            // A server redirection (load balancer hand-off) is not supported here.
+            .into_connected()
+            .context("server redirected the RDP connection (unsupported)")?
         };
         Ok((conn, framed))
     }
 
     // ── Connector config ──────────────────────────────────────────────────────
 
+    #[allow(deprecated)] // Config::enable_audio_playback is deprecated but still required
     fn build_connector_config(&self) -> connector::Config {
         connector::Config {
             credentials: Credentials::UsernamePassword {
@@ -461,7 +516,11 @@ impl RdpClientSession {
             domain: self.config.domain.clone(),
             enable_tls: true,
             enable_credssp: true,
-            keyboard_type: KeyboardType::IbmEnhanced,
+            // Standard RDP Security (PROTOCOL_RDP) is a legacy fallback with no modern encryption
+            // guarantees; this app always negotiates TLS/CredSSP above, so standard security must
+            // stay disabled. Flip only for known-local, non-TCP transports (e.g. named pipes).
+            enable_standard_rdp_security: false,
+            keyboard_type: KeyboardType::IBM_ENHANCED,
             keyboard_subtype: 0,
             keyboard_layout: 0,
             keyboard_functional_keys_count: 12,
@@ -471,6 +530,7 @@ impl RdpClientSession {
                 width: self.config.width as u16,
                 height: self.config.height as u16,
             },
+            monitor_layout: None,
             bitmap: None,
             client_build: 0,
             client_name: "tftsr-rdp-client".to_owned(),
@@ -481,7 +541,21 @@ impl RdpClientSession {
             enable_server_pointer: true,
             request_data: None,
             autologon: false,
+            // Same behavior as before: no audio playback on the client. The legacy flag is
+            // still a required field of Config; audio_playback_mode takes precedence.
             enable_audio_playback: false,
+            audio_playback_mode: Some(connector::AudioPlaybackMode::Disabled),
+            redirect_multiple_audio_devices: false,
+            desktop_physical_size: None,
+            desktop_orientation: None,
+            device_scale_factor: None,
+            monitor_extended_layout: None,
+            relative_mouse_input: false,
+            dynamic_time_zone: None,
+            rdp_version: ironrdp::pdu::gcc::RdpVersion::V5_PLUS,
+            // No audio-capture path is wired up anywhere else in this app (no rdpsnd/microphone
+            // redirection code exists), so leave client mic capture disabled.
+            enable_audio_capture: false,
             pointer_software_rendering: true,
             performance_flags: PerformanceFlags::default(),
             desktop_scale_factor: 0,
@@ -490,6 +564,13 @@ impl RdpClientSession {
             compression_type: None,
             multitransport_flags: None,
             timezone_info: ironrdp_pdu::rdp::client_info::TimezoneInfo::default(),
+            // Standard desktop session (not RemoteApp/RAIL), so a plain LAN profile and no RAIL
+            // capabilities are advertised, matching this client's existing behavior.
+            connection_type: ironrdp::pdu::gcc::ConnectionType::Lan,
+            remote_application_mode: false,
+            rail_support_level: ironrdp::pdu::rdp::capability_sets::RailSupportLevel::empty(),
+            // EGFX pipeline isn't registered as a static/dynamic channel here, so don't advertise it.
+            support_dyn_vc_gfx_protocol: false,
         }
     }
 
@@ -677,10 +758,16 @@ fn blocking_tls_upgrade(
     rustls::StreamOwned<rustls::ClientConnection, TcpStream>,
     Vec<u8>,
 )> {
-    let mut config = rustls::ClientConfig::builder()
-        .dangerous()
-        .with_custom_certificate_verifier(Arc::new(NoCertificateVerification))
-        .with_no_client_auth();
+    // Explicit provider (aws_lc_rs, the one enabled in Cargo.toml) instead of the
+    // process-default lookup that rustls deprecated.
+    let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .context("select TLS protocol versions")?
+    .dangerous()
+    .with_custom_certificate_verifier(Arc::new(NoCertificateVerification))
+    .with_no_client_auth();
 
     // CredSSP does not support TLS session resumption.
     config.resumption = rustls::client::Resumption::disabled();
@@ -826,6 +913,7 @@ mod tests {
             bit_depth: 32,
             domain: None,
             ssh_config: None,
+            jump_config: None,
         }
     }
 
@@ -900,6 +988,7 @@ mod tests {
             bit_depth: 32,
             domain: None,
             ssh_config: Some(ssh),
+            jump_config: None,
         };
         let sc = cfg.ssh_config.unwrap();
         assert_eq!(
@@ -907,5 +996,25 @@ mod tests {
             Some("/home/user/.ssh/id_ed25519".to_string())
         );
         assert!(sc.password.is_none());
+    }
+
+    #[test]
+    fn rdp_config_debug_redacts_password() {
+        let cfg = RdpConfig {
+            host: "192.168.1.10".to_string(),
+            port: 3389,
+            username: "win_user".to_string(),
+            password: "plaintext-rdp-password".to_string(),
+            width: 1920,
+            height: 1080,
+            bit_depth: 32,
+            domain: None,
+            ssh_config: None,
+            jump_config: None,
+        };
+        let rendered = format!("{cfg:?}");
+        assert!(!rendered.contains("plaintext-rdp-password"));
+        assert!(rendered.contains("<redacted>"));
+        assert!(rendered.contains("192.168.1.10"));
     }
 }

@@ -11,7 +11,7 @@ import { toast } from 'sonner';
 
 interface PreviewData {
   columns: string[];
-  rows: any[][];
+  rows: unknown[][];
   totalRows: number;
 }
 
@@ -152,8 +152,8 @@ export function ImportExport() {
               <Label>File Format</Label>
               <Select
                 value={importFormat}
-                onValueChange={(value: any) => {
-                  setImportFormat(value);
+                onValueChange={(value: string) => {
+                  setImportFormat(value as 'csv' | 'json');
                   setImportFile(null);
                   setPreview(null);
                 }}
@@ -250,7 +250,10 @@ export function ImportExport() {
         <TabsContent value="export" className="space-y-4 mt-4">
           <div>
             <Label>Export Format</Label>
-            <Select value={exportFormat} onValueChange={(value: any) => setExportFormat(value)}>
+            <Select
+              value={exportFormat}
+              onValueChange={(value: string) => setExportFormat(value as 'csv' | 'json' | 'sql')}
+            >
               <SelectTrigger className="w-48">
                 <SelectValue />
               </SelectTrigger>

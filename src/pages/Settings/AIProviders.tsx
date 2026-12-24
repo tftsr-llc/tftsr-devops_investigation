@@ -1,5 +1,8 @@
 import React, { useState, useEffect } from "react";
 import { Plus, Pencil, Trash2, CheckCircle, XCircle, Zap } from "lucide-react";
+import { InlineUpsell } from "@/components/InlineUpsell";
+import { ENTITLEMENTS } from "@/lib/entitlements";
+import { useEntitlement } from "@/hooks/useEntitlement";
 import {
   Card,
   CardHeader,
@@ -24,6 +27,7 @@ import {
   loadAiProvidersCmd,
   deleteAiProviderCmd,
   listOllamaModelsCmd,
+  listProviderModelsCmd,
   type ProviderConfig,
   type OllamaModel,
 } from "@/lib/tauriCommands";
@@ -71,6 +75,7 @@ const emptyProvider: ProviderConfig = {
 };
 
 export default function AIProviders() {
+  const { entitled: agenticEntitled } = useEntitlement(ENTITLEMENTS.AGENTIC);
   const {
     ai_providers,
     active_provider,
@@ -90,6 +95,9 @@ export default function AIProviders() {
   const [isCustomModel, setIsCustomModel] = useState(false);
   const [customModelInput, setCustomModelInput] = useState("");
   const [ollamaModels, setOllamaModels] = useState<OllamaModel[]>([]);
+  const [dynamicModels, setDynamicModels] = useState<string[]>([]);
+  const [isLoadingModels, setIsLoadingModels] = useState(false);
+  const [modelLookupError, setModelLookupError] = useState<string | null>(null);
 
   // Load providers from database on mount
   // Note: Auto-testing of active provider is handled in App.tsx on startup
@@ -121,6 +129,63 @@ export default function AIProviders() {
     }
   }, [form.provider_type]);
 
+  /**
+   * Providers with a real, callable model-discovery endpoint (excluding
+   * Ollama, which has its own dedicated flow above, and Custom REST, whose
+   * curated hardcoded dropdown + text fallback is intentionally untouched).
+   */
+  const isDynamicLookupEligible = (config: ProviderConfig) => {
+    if (config.provider_type === "ollama") return false;
+    if (config.provider_type === "custom" && config.api_format === CUSTOM_REST_FORMAT) {
+      return false;
+    }
+    return true;
+  };
+
+  const fetchDynamicModels = async (config: ProviderConfig) => {
+    if (!isDynamicLookupEligible(config) || !config.api_key) {
+      setDynamicModels([]);
+      setModelLookupError(null);
+      return;
+    }
+    // Clear the previous provider's model list immediately so a stale
+    // dropdown isn't selectable while the new fetch is in flight.
+    setDynamicModels([]);
+    setIsLoadingModels(true);
+    setModelLookupError(null);
+    try {
+      const models = await listProviderModelsCmd(config);
+      setDynamicModels(models);
+      // If the currently configured model isn't in the discovered list
+      // (deprecated/fine-tuned/region-specific IDs), don't let the Select
+      // silently fall back to the placeholder while a value is still saved
+      // — surface it via the "Custom model..." free-text path instead.
+      if (config.model && !models.includes(config.model)) {
+        setIsCustomModel(true);
+        setCustomModelInput(config.model);
+      }
+    } catch (err) {
+      // No discovery endpoint for this provider/format, or the lookup
+      // failed (bad key, network, etc) — fall back to free-text entry.
+      console.error("Failed to list models dynamically:", err);
+      setDynamicModels([]);
+      setModelLookupError(String(err));
+    } finally {
+      setIsLoadingModels(false);
+    }
+  };
+
+  // Auto-fetch the live model list whenever the provider type/format/URL
+  // change, provided an API key is already present (e.g. editing an
+  // existing provider). Does NOT fire on every keystroke of the API key —
+  // use the "Refresh models" button for that after typing a new key.
+  useEffect(() => {
+    if (isAdding) {
+      fetchDynamicModels(form);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isAdding, form.provider_type, form.api_format, form.api_url]);
+
   const startAdd = () => {
     setForm({ ...emptyProvider });
     setEditIndex(null);
@@ -128,6 +193,8 @@ export default function AIProviders() {
     setTestResult(null);
     setIsCustomModel(false);
     setCustomModelInput("");
+    setDynamicModels([]);
+    setModelLookupError(null);
   };
 
   const startEdit = (index: number) => {
@@ -139,6 +206,8 @@ export default function AIProviders() {
     setEditIndex(index);
     setIsAdding(true);
     setTestResult(null);
+    setDynamicModels([]);
+    setModelLookupError(null);
 
     const isCustomRestProvider =
       nextForm.provider_type === "custom" && apiFormat === CUSTOM_REST_FORMAT;
@@ -314,6 +383,9 @@ export default function AIProviders() {
             </CardTitle>
           </CardHeader>
           <CardContent className="space-y-4">
+            {form.provider_type !== "ollama" && (
+              <InlineUpsell code={ENTITLEMENTS.CLOUD_AI} />
+            )}
             <div className="grid grid-cols-2 gap-4">
               <div className="space-y-2">
                 <Label>Name</Label>
@@ -336,10 +408,19 @@ export default function AIProviders() {
                         ? { api_url: "https://api.openai.com/v1", supports_tool_calling: true }
                         : type === "anthropic"
                         ? { api_url: "https://api.anthropic.com", supports_tool_calling: true }
+                        : type === "gemini"
+                        ? { api_url: "https://generativelanguage.googleapis.com", supports_tool_calling: false }
+                        : type === "mistral"
+                        ? { api_url: "https://api.mistral.ai/v1", supports_tool_calling: true }
                         : type === "azure"
                         ? { supports_tool_calling: true }
                         : { supports_tool_calling: false }; // Custom providers default to false
-                    setForm({ ...form, provider_type: type, ...defaults });
+                    setForm({ ...form, provider_type: type, model: "", ...defaults });
+                    // Reset the custom-model escape hatch so switching type
+                    // doesn't leave stale free-text visible while form.model
+                    // is now "" (which would make handleSave silently no-op).
+                    setIsCustomModel(false);
+                    setCustomModelInput("");
                   }}
                 >
                   <SelectTrigger>
@@ -348,6 +429,8 @@ export default function AIProviders() {
                   <SelectContent>
                     <SelectItem value="openai">OpenAI</SelectItem>
                     <SelectItem value="anthropic">Anthropic</SelectItem>
+                    <SelectItem value="gemini">Google Gemini</SelectItem>
+                    <SelectItem value="mistral">Mistral AI</SelectItem>
                     <SelectItem value="ollama">Ollama</SelectItem>
                     <SelectItem value="azure">Azure OpenAI</SelectItem>
                     <SelectItem value="custom">Custom</SelectItem>
@@ -375,7 +458,21 @@ export default function AIProviders() {
               </div>
               {!(form.provider_type === "custom" && form.api_format === CUSTOM_REST_FORMAT) && (
                 <div className="space-y-2">
-                  <Label>Model</Label>
+                  <div className="flex items-center justify-between">
+                    <Label>Model</Label>
+                    {isDynamicLookupEligible(form) && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="h-6 px-2 text-xs"
+                        disabled={isLoadingModels || !form.api_key}
+                        onClick={() => fetchDynamicModels(form)}
+                      >
+                        {isLoadingModels ? "Loading..." : "Refresh models"}
+                      </Button>
+                    )}
+                  </div>
                   {form.provider_type === "ollama" ? (
                     <Select
                       value={form.model}
@@ -398,12 +495,58 @@ export default function AIProviders() {
                         )}
                       </SelectContent>
                     </Select>
+                  ) : isDynamicLookupEligible(form) && dynamicModels.length > 0 ? (
+                    <>
+                      <Select
+                        value={isCustomModel ? CUSTOM_MODEL_OPTION : form.model}
+                        onValueChange={(value) => {
+                          if (value === CUSTOM_MODEL_OPTION) {
+                            setIsCustomModel(true);
+                            setCustomModelInput(form.model);
+                          } else {
+                            setIsCustomModel(false);
+                            setCustomModelInput("");
+                            setForm({ ...form, model: value });
+                          }
+                        }}
+                      >
+                        <SelectTrigger>
+                          <SelectValue placeholder="Select a model..." />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {dynamicModels.map((model) => (
+                            <SelectItem key={model} value={model}>
+                              {model}
+                            </SelectItem>
+                          ))}
+                          <SelectItem value={CUSTOM_MODEL_OPTION}>Custom model...</SelectItem>
+                        </SelectContent>
+                      </Select>
+                      {isCustomModel && (
+                        <Input
+                          value={customModelInput}
+                          onChange={(e) => {
+                            const value = e.target.value;
+                            setCustomModelInput(value);
+                            setForm({ ...form, model: value });
+                          }}
+                          placeholder="Enter custom model ID"
+                        />
+                      )}
+                    </>
                   ) : (
-                    <Input
-                      value={form.model}
-                      onChange={(e) => setForm({ ...form, model: e.target.value })}
-                      placeholder="gpt-4o"
-                    />
+                    <>
+                      <Input
+                        value={form.model}
+                        onChange={(e) => setForm({ ...form, model: e.target.value })}
+                        placeholder="gpt-4o"
+                      />
+                      {isDynamicLookupEligible(form) && modelLookupError && (
+                        <p className="text-xs text-muted-foreground">
+                          Live model list unavailable ({form.api_key ? "check API key/URL" : "enter an API key"}) — using free text entry.
+                        </p>
+                      )}
+                    </>
                   )}
                 </div>
               )}
@@ -575,8 +718,9 @@ export default function AIProviders() {
                     </div>
                   )}
 
-                  {/* Tool Calling Support Toggle */}
+                  {/* Tool Calling Support Toggle — agentic is a paid feature */}
                   <div className="space-y-2 pt-4 border-t">
+                    {!agenticEntitled && <InlineUpsell code={ENTITLEMENTS.AGENTIC} />}
                     <div className="flex items-center justify-between">
                       <div className="space-y-0.5">
                         <Label htmlFor="supports-tool-calling" className="text-base">Tool Calling Support</Label>
@@ -588,17 +732,18 @@ export default function AIProviders() {
                         id="supports-tool-calling"
                         type="checkbox"
                         checked={form.supports_tool_calling ?? false}
+                        disabled={!agenticEntitled}
                         onChange={(e) =>
                           setForm({ ...form, supports_tool_calling: e.target.checked })
                         }
-                        className="h-5 w-5 rounded border-gray-300 text-primary focus:ring-primary cursor-pointer"
+                        className="h-5 w-5 rounded border-gray-300 text-primary focus:ring-primary cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
                       />
                     </div>
                     <Button
                       variant="outline"
                       size="sm"
                       onClick={handleAutoDetectToolCalling}
-                      disabled={isTestingConnection || isDetectingToolCalling}
+                      disabled={isTestingConnection || isDetectingToolCalling || !agenticEntitled}
                       className="w-full"
                     >
                       <Zap className="w-4 h-4 mr-2" />

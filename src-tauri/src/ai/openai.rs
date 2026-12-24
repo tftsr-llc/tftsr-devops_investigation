@@ -44,113 +44,78 @@ impl Provider for OpenAiProvider {
             self.chat_openai(messages, config, tools).await
         }
     }
-}
 
-#[cfg(test)]
-mod tests {
-    use super::{is_generic_genai_format, OpenAiProvider};
+    /// Query the OpenAI-compatible `GET /models` discovery endpoint.
+    ///
+    /// Covers OpenAI and any Custom provider configured with the default
+    /// OpenAI-compatible `api_format` (LM Studio, vLLM, LiteLLM, enterprise
+    /// gateways, etc). Custom REST / GenAI formats have no standard discovery
+    /// endpoint, so this errors for those and the caller falls back to the
+    /// curated list / free text.
+    ///
+    /// NOTE: does NOT cover Azure OpenAI. Azure's model-listing endpoint has
+    /// a different shape (`GET {endpoint}/openai/models?api-version=<ver>`
+    /// with an `api-key` header, not `GET {api_url}/models` with a Bearer
+    /// token) and there is currently no config field for the required
+    /// `api-version` query parameter. Calling this against an Azure endpoint
+    /// will fail closed (401/404) and the UI falls back to free-text entry —
+    /// this is a known limitation, not a silent correctness bug, but real
+    /// Azure discovery support needs a follow-up with its own request path.
+    async fn list_models(&self, config: &ProviderConfig) -> anyhow::Result<Vec<String>> {
+        let api_format = config.api_format.as_deref().unwrap_or("openai");
+        if is_generic_genai_format(Some(api_format)) {
+            anyhow::bail!(
+                "Dynamic model discovery is not supported for the '{api_format}' API format"
+            );
+        }
 
-    #[test]
-    fn generic_genai_format_is_recognized() {
-        assert!(is_generic_genai_format(Some("generic-genai")));
-    }
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(15))
+            .build()?;
 
-    #[test]
-    fn custom_rest_format_backward_compatible() {
-        // Keep backward compatibility with old format name
-        assert!(is_generic_genai_format(Some("custom_rest")));
-    }
+        let api_url = config.api_url.trim_end_matches('/');
+        let url = format!("{api_url}/models");
 
-    #[test]
-    fn openai_format_is_not_generic_genai() {
-        assert!(!is_generic_genai_format(Some("openai")));
-        assert!(!is_generic_genai_format(None));
-    }
+        let auth_header = config
+            .custom_auth_header
+            .as_deref()
+            .unwrap_or("Authorization");
+        let auth_prefix = config.custom_auth_prefix.as_deref().unwrap_or("Bearer ");
+        let auth_value = format!("{auth_prefix}{api_key}", api_key = config.api_key);
 
-    #[test]
-    fn parse_genericai_chatgpt_tool_calls_from_json_text() {
-        // GenAI ChatGPT format: returns tool calls as JSON object in msg
-        let content = r#"{"tool_calls":[{"id":"call_1","type":"function","function":{"name":"execute_shell_command","arguments":{"command":"kubectl get namespaces"}}}]}"#;
+        let resp = client
+            .get(&url)
+            .header(auth_header, auth_value)
+            .header("Content-Type", "application/json")
+            .send()
+            .await?;
 
-        let result = OpenAiProvider::parse_tool_calls_from_text(content);
-        assert!(result.is_some());
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = resp
+                .text()
+                .await
+                .unwrap_or_else(|_| "unable to read response body".to_string());
+            anyhow::bail!("Failed to list models ({status}): {text}");
+        }
 
-        let calls = result.unwrap();
-        assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0].id, "call_1");
-        assert_eq!(calls[0].name, "execute_shell_command");
-        assert!(calls[0].arguments.contains("kubectl get namespaces"));
-    }
+        let json: serde_json::Value = resp.json().await?;
+        let models: Vec<String> = json["data"]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|m| m["id"].as_str().map(|s| s.to_string()))
+                    .collect()
+            })
+            .unwrap_or_default();
 
-    #[test]
-    fn parse_genericai_claude_tool_calls_from_xml_wrapper() {
-        // GenAI Claude format: XML wrapper around JSON array
-        let content = r#"<tool_calls>
-[{"id":"call_1","type":"function","function":{"name":"execute_shell_command","arguments":{"command":"kubectl get pods"}}}]
-</tool_calls>"#;
+        if models.is_empty() {
+            anyhow::bail!("Provider returned no models");
+        }
 
-        let result = OpenAiProvider::parse_tool_calls_from_text(content);
-        assert!(result.is_some());
-
-        let calls = result.unwrap();
-        assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0].id, "call_1");
-        assert_eq!(calls[0].name, "execute_shell_command");
-        assert!(calls[0].arguments.contains("kubectl get pods"));
-    }
-
-    #[test]
-    fn parse_multiple_tool_calls_from_text() {
-        let content = r#"{"tool_calls":[
-            {"id":"call_1","function":{"name":"kubectl_get","arguments":{"resource":"pods"}}},
-            {"id":"call_2","function":{"name":"kubectl_describe","arguments":{"resource":"svc/nginx"}}}
-        ]}"#;
-
-        let result = OpenAiProvider::parse_tool_calls_from_text(content);
-        assert!(result.is_some());
-
-        let calls = result.unwrap();
-        assert_eq!(calls.len(), 2);
-        assert_eq!(calls[0].name, "kubectl_get");
-        assert_eq!(calls[1].name, "kubectl_describe");
-    }
-
-    #[test]
-    fn parse_tool_calls_returns_none_for_normal_text() {
-        let content = "Hello, I found 5 pods running in the cluster.";
-        let result = OpenAiProvider::parse_tool_calls_from_text(content);
-        assert!(result.is_none());
-    }
-
-    #[test]
-    fn parse_tool_calls_handles_arguments_as_string() {
-        // Some providers return arguments as string, not object
-        let content = r#"{"tool_calls":[{"id":"call_1","function":{"name":"test","arguments":"{\"key\":\"value\"}"}}]}"#;
-
-        let result = OpenAiProvider::parse_tool_calls_from_text(content);
-        assert!(result.is_some());
-
-        let calls = result.unwrap();
-        assert_eq!(calls[0].arguments, r#"{"key":"value"}"#);
-    }
-
-    #[test]
-    fn parse_tool_calls_generates_fallback_id_when_missing() {
-        // Some providers may omit id field - generate fallback to prevent silent drop
-        let content = r#"{"tool_calls":[
-            {"function":{"name":"kubectl_get","arguments":{"resource":"pods"}}},
-            {"id":"call_2","function":{"name":"kubectl_describe","arguments":{"resource":"svc"}}}
-        ]}"#;
-
-        let result = OpenAiProvider::parse_tool_calls_from_text(content);
-        assert!(result.is_some());
-
-        let calls = result.unwrap();
-        assert_eq!(calls.len(), 2);
-        assert_eq!(calls[0].id, "tool_call_0"); // Fallback generated
-        assert_eq!(calls[0].name, "kubectl_get");
-        assert_eq!(calls[1].id, "call_2"); // Original preserved
-        assert_eq!(calls[1].name, "kubectl_describe");
+        let mut sorted = models;
+        sorted.sort();
+        Ok(sorted)
     }
 }
 
@@ -644,5 +609,214 @@ impl OpenAiProvider {
         } else {
             Some(parsed)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_generic_genai_format, OpenAiProvider};
+    use crate::ai::provider::Provider;
+    use crate::state::ProviderConfig;
+
+    fn test_config(api_url: String, api_format: Option<&str>) -> ProviderConfig {
+        ProviderConfig {
+            name: "openai".to_string(),
+            provider_type: "openai".to_string(),
+            api_url,
+            api_key: "test-key".to_string(),
+            model: "gpt-4o".to_string(),
+            max_tokens: None,
+            temperature: None,
+            custom_endpoint_path: None,
+            custom_auth_header: None,
+            custom_auth_prefix: None,
+            api_format: api_format.map(|s| s.to_string()),
+            session_id: None,
+            user_id: None,
+            use_datastore_upload: None,
+            supports_tool_calling: None,
+        }
+    }
+
+    #[test]
+    fn generic_genai_format_is_recognized() {
+        assert!(is_generic_genai_format(Some("generic-genai")));
+    }
+
+    #[test]
+    fn custom_rest_format_backward_compatible() {
+        // Keep backward compatibility with old format name
+        assert!(is_generic_genai_format(Some("custom_rest")));
+    }
+
+    #[test]
+    fn openai_format_is_not_generic_genai() {
+        assert!(!is_generic_genai_format(Some("openai")));
+        assert!(!is_generic_genai_format(None));
+    }
+
+    #[test]
+    fn parse_genericai_chatgpt_tool_calls_from_json_text() {
+        // GenAI ChatGPT format: returns tool calls as JSON object in msg
+        let content = r#"{"tool_calls":[{"id":"call_1","type":"function","function":{"name":"execute_shell_command","arguments":{"command":"kubectl get namespaces"}}}]}"#;
+
+        let result = OpenAiProvider::parse_tool_calls_from_text(content);
+        assert!(result.is_some());
+
+        let calls = result.unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].id, "call_1");
+        assert_eq!(calls[0].name, "execute_shell_command");
+        assert!(calls[0].arguments.contains("kubectl get namespaces"));
+    }
+
+    #[test]
+    fn parse_genericai_claude_tool_calls_from_xml_wrapper() {
+        // GenAI Claude format: XML wrapper around JSON array
+        let content = r#"<tool_calls>
+[{"id":"call_1","type":"function","function":{"name":"execute_shell_command","arguments":{"command":"kubectl get pods"}}}]
+</tool_calls>"#;
+
+        let result = OpenAiProvider::parse_tool_calls_from_text(content);
+        assert!(result.is_some());
+
+        let calls = result.unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].id, "call_1");
+        assert_eq!(calls[0].name, "execute_shell_command");
+        assert!(calls[0].arguments.contains("kubectl get pods"));
+    }
+
+    #[test]
+    fn parse_multiple_tool_calls_from_text() {
+        let content = r#"{"tool_calls":[
+            {"id":"call_1","function":{"name":"kubectl_get","arguments":{"resource":"pods"}}},
+            {"id":"call_2","function":{"name":"kubectl_describe","arguments":{"resource":"svc/nginx"}}}
+        ]}"#;
+
+        let result = OpenAiProvider::parse_tool_calls_from_text(content);
+        assert!(result.is_some());
+
+        let calls = result.unwrap();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].name, "kubectl_get");
+        assert_eq!(calls[1].name, "kubectl_describe");
+    }
+
+    #[test]
+    fn parse_tool_calls_returns_none_for_normal_text() {
+        let content = "Hello, I found 5 pods running in the cluster.";
+        let result = OpenAiProvider::parse_tool_calls_from_text(content);
+        assert!(result.is_none());
+    }
+
+    #[test]
+    fn parse_tool_calls_handles_arguments_as_string() {
+        // Some providers return arguments as string, not object
+        let content = r#"{"tool_calls":[{"id":"call_1","function":{"name":"test","arguments":"{\"key\":\"value\"}"}}]}"#;
+
+        let result = OpenAiProvider::parse_tool_calls_from_text(content);
+        assert!(result.is_some());
+
+        let calls = result.unwrap();
+        assert_eq!(calls[0].arguments, r#"{"key":"value"}"#);
+    }
+
+    #[test]
+    fn parse_tool_calls_generates_fallback_id_when_missing() {
+        // Some providers may omit id field - generate fallback to prevent silent drop
+        let content = r#"{"tool_calls":[
+            {"function":{"name":"kubectl_get","arguments":{"resource":"pods"}}},
+            {"id":"call_2","function":{"name":"kubectl_describe","arguments":{"resource":"svc"}}}
+        ]}"#;
+
+        let result = OpenAiProvider::parse_tool_calls_from_text(content);
+        assert!(result.is_some());
+
+        let calls = result.unwrap();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].id, "tool_call_0"); // Fallback generated
+        assert_eq!(calls[0].name, "kubectl_get");
+        assert_eq!(calls[1].id, "call_2"); // Original preserved
+        assert_eq!(calls[1].name, "kubectl_describe");
+    }
+
+    #[tokio::test]
+    async fn list_models_returns_sorted_ids_on_success() {
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("GET", "/models")
+            .match_header("authorization", "Bearer test-key")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"data":[{"id":"gpt-4o-mini"},{"id":"gpt-4o"},{"id":"gpt-4-turbo"}]}"#)
+            .create_async()
+            .await;
+
+        let config = test_config(server.url(), None);
+        let models = OpenAiProvider.list_models(&config).await.unwrap();
+
+        mock.assert_async().await;
+        assert_eq!(models, vec!["gpt-4-turbo", "gpt-4o", "gpt-4o-mini"]);
+    }
+
+    #[tokio::test]
+    async fn list_models_errors_on_http_failure() {
+        let mut server = mockito::Server::new_async().await;
+        let _mock = server
+            .mock("GET", "/models")
+            .with_status(500)
+            .with_body("server error")
+            .create_async()
+            .await;
+
+        let config = test_config(server.url(), None);
+        let result = OpenAiProvider.list_models(&config).await;
+
+        assert!(result.is_err());
+        assert!(result.unwrap_err().to_string().contains("500"));
+    }
+
+    #[tokio::test]
+    async fn list_models_errors_on_empty_model_list() {
+        let mut server = mockito::Server::new_async().await;
+        let _mock = server
+            .mock("GET", "/models")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"data":[]}"#)
+            .create_async()
+            .await;
+
+        let config = test_config(server.url(), None);
+        let result = OpenAiProvider.list_models(&config).await;
+
+        assert!(result.is_err());
+    }
+
+    #[tokio::test]
+    async fn list_models_rejects_custom_rest_format_without_network_call() {
+        // Custom REST / GenAI formats have no discovery endpoint; must fail
+        // fast with a clear message instead of hitting the network.
+        let config = test_config("http://127.0.0.1:1".to_string(), Some("custom_rest"));
+        let result = OpenAiProvider.list_models(&config).await;
+
+        assert!(result.is_err());
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("not supported for the 'custom_rest'"));
+    }
+
+    #[tokio::test]
+    async fn list_models_rejects_generic_genai_format_without_network_call() {
+        let config = test_config("http://127.0.0.1:1".to_string(), Some("generic-genai"));
+        let result = OpenAiProvider.list_models(&config).await;
+
+        assert!(result.is_err());
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("not supported for the 'generic-genai'"));
     }
 }

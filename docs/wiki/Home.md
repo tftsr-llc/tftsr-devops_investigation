@@ -2,7 +2,7 @@
 
 **Troubleshooting and RCA Assistant** is a secure desktop application for guided IT incident triage, root cause analysis (RCA), and post-mortem documentation. Built with Tauri 2.x (Rust + WebView) and React 18.
 
-**CI:** ![build](http://172.0.0.29:3000/sarman/tftsr-devops_investigation/actions/workflows/test.yml/badge.svg) — rustfmt · clippy · 64 Rust tests · tsc · vitest — all green
+**CI:** ![build](https://gogs.tftsr.com/sarman/tftsr-devops_investigation/actions/workflows/test.yml/badge.svg) — rustfmt · clippy · cargo test · tsc · vitest — all green (see CI output for current test counts)
 
 ## Quick Navigation
 
@@ -22,6 +22,7 @@
 | [Kubernetes Management](wiki/Kubernetes-Management) | Lens-style cluster management and terminals |
 | [Database Management](wiki/Database-Management) | Connections, query history, bookmarks, import/export |
 | [MCP Servers](wiki/MCP-Servers) | Discovery, tools, resources, and connection state |
+| [Licensing](wiki/Licensing) | Online/offline license activation, grace period, entitlements |
 | [Troubleshooting](wiki/Troubleshooting) | Known issues and fixes |
 
 ## Key Features
@@ -74,5 +75,5 @@ Download from [Releases](https://gogs.tftsr.com/sarman/tftsr-devops_investigatio
 | Database | rusqlite + SQLCipher (AES-256) |
 | Secret storage | tauri-plugin-stronghold |
 | State | Zustand |
-| Testing | Vitest (13 frontend) + `#[cfg(test)]` (64 Rust tests) |
+| Testing | Vitest (frontend) + `#[cfg(test)]` (Rust) — see CI output for current test counts |
 | CI/CD | Gitea Actions (act_runner v0.3.1) + Gitea |

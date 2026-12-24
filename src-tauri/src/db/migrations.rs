@@ -582,6 +582,232 @@ pub fn run_migrations(conn: &Connection) -> anyhow::Result<()> {
              ALTER TABLE database_connections ADD COLUMN ssh_private_key_encrypted TEXT;
              ALTER TABLE database_connections ADD COLUMN ssh_key_passphrase_encrypted TEXT;",
         ),
+        (
+            // Singleton row (id always 1) -- a single-seat desktop app has exactly
+            // one active license at a time, either online (license_key_encrypted +
+            // machine_id) or offline (offline_cert), never both. last_ok_server_time/
+            // monotonic_high_water are the online path's grace-period evidence (see
+            // licensing::grace); unused in offline mode, where the certificate's own
+            // signature and TTL are re-verified fresh on every launch instead.
+            "043_create_licensing",
+            "CREATE TABLE IF NOT EXISTS licensing (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                mode TEXT NOT NULL CHECK (mode IN ('online', 'offline')),
+                license_key_encrypted TEXT,
+                machine_id TEXT,
+                fingerprint TEXT,
+                offline_cert TEXT,
+                last_ok_server_time TEXT,
+                monotonic_high_water TEXT,
+                entitlements TEXT NOT NULL DEFAULT '[]',
+                updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+            );",
+        ),
+        (
+            // Team shared audit trail (Phase 7, TEAM_AUDIT). Peers replicate each
+            // other's audit chain + incident history READ-ONLY over a LAN Noise
+            // channel; everything a peer sends is quarantined in these peer_*
+            // tables, keyed by origin_node_id, and never presented as editable.
+            "044_create_peer_nodes",
+            "CREATE TABLE IF NOT EXISTS peer_nodes (
+                node_id TEXT PRIMARY KEY,
+                display_name TEXT NOT NULL DEFAULT '',
+                static_pubkey TEXT NOT NULL DEFAULT '',
+                paired INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'discovered',
+                last_error TEXT NOT NULL DEFAULT '',
+                first_seen TEXT NOT NULL DEFAULT (datetime('now')),
+                last_seen TEXT NOT NULL DEFAULT (datetime('now'))
+            );",
+        ),
+        (
+            "045_create_peer_audit_log",
+            "CREATE TABLE IF NOT EXISTS peer_audit_log (
+                origin_node_id TEXT NOT NULL,
+                id TEXT NOT NULL,
+                timestamp TEXT NOT NULL DEFAULT '',
+                action TEXT NOT NULL DEFAULT '',
+                entity_type TEXT NOT NULL DEFAULT '',
+                entity_id TEXT NOT NULL DEFAULT '',
+                user_id TEXT NOT NULL DEFAULT '',
+                details TEXT NOT NULL DEFAULT '{}',
+                prev_hash TEXT NOT NULL DEFAULT '',
+                entry_hash TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY (origin_node_id, id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_peer_audit_origin_ts
+                ON peer_audit_log(origin_node_id, timestamp);",
+        ),
+        (
+            "046_create_peer_issues",
+            "CREATE TABLE IF NOT EXISTS peer_issues (
+                origin_node_id TEXT NOT NULL,
+                id TEXT NOT NULL,
+                title TEXT NOT NULL DEFAULT '',
+                description TEXT NOT NULL DEFAULT '',
+                severity TEXT NOT NULL DEFAULT 'medium',
+                status TEXT NOT NULL DEFAULT 'open',
+                category TEXT NOT NULL DEFAULT 'general',
+                source TEXT NOT NULL DEFAULT 'manual',
+                created_at TEXT NOT NULL DEFAULT '',
+                updated_at TEXT NOT NULL DEFAULT '',
+                resolved_at TEXT,
+                assigned_to TEXT NOT NULL DEFAULT '',
+                tags TEXT NOT NULL DEFAULT '[]',
+                PRIMARY KEY (origin_node_id, id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_peer_issues_origin_updated
+                ON peer_issues(origin_node_id, updated_at);
+            CREATE TABLE IF NOT EXISTS peer_resolution_steps (
+                origin_node_id TEXT NOT NULL,
+                id TEXT NOT NULL,
+                issue_id TEXT NOT NULL,
+                step_order INTEGER NOT NULL DEFAULT 0,
+                why_question TEXT NOT NULL DEFAULT '',
+                answer TEXT NOT NULL DEFAULT '',
+                evidence TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY (origin_node_id, id)
+            );
+            CREATE TABLE IF NOT EXISTS peer_timeline_events (
+                origin_node_id TEXT NOT NULL,
+                id TEXT NOT NULL,
+                issue_id TEXT NOT NULL,
+                event_type TEXT NOT NULL DEFAULT '',
+                description TEXT NOT NULL DEFAULT '',
+                metadata TEXT NOT NULL DEFAULT '{}',
+                created_at TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY (origin_node_id, id)
+            );
+            CREATE TABLE IF NOT EXISTS peer_documents (
+                origin_node_id TEXT NOT NULL,
+                id TEXT NOT NULL,
+                issue_id TEXT NOT NULL,
+                doc_type TEXT NOT NULL DEFAULT '',
+                title TEXT NOT NULL DEFAULT '',
+                content_md TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL DEFAULT 0,
+                updated_at INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (origin_node_id, id)
+            );",
+        ),
+        (
+            "047_create_peer_sync_state",
+            "CREATE TABLE IF NOT EXISTS peer_sync_state (
+                origin_node_id TEXT NOT NULL,
+                datatype TEXT NOT NULL,
+                high_water TEXT NOT NULL DEFAULT '',
+                updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+                PRIMARY KEY (origin_node_id, datatype)
+            );",
+        ),
+        (
+            // Enterprise audit/history offload to a customer PostgreSQL (Phase 8,
+            // AUDIT_OFFLOAD). Singleton config row; the DB password is stored
+            // AES-256-GCM-encrypted. High-water marks make the offload worker
+            // resumable + idempotent; origin_fingerprint keys this machine's rows
+            // on the shared server.
+            "048_create_audit_offload",
+            "CREATE TABLE IF NOT EXISTS audit_offload (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                enabled INTEGER NOT NULL DEFAULT 0,
+                host TEXT NOT NULL DEFAULT '',
+                port INTEGER NOT NULL DEFAULT 5432,
+                dbname TEXT NOT NULL DEFAULT '',
+                username TEXT NOT NULL DEFAULT '',
+                password_encrypted TEXT NOT NULL DEFAULT '',
+                require_tls INTEGER NOT NULL DEFAULT 1,
+                offload_audit INTEGER NOT NULL DEFAULT 1,
+                offload_issues INTEGER NOT NULL DEFAULT 1,
+                schema_name TEXT NOT NULL DEFAULT 'trcaa_offload',
+                origin_fingerprint TEXT NOT NULL DEFAULT '',
+                high_water_audit TEXT NOT NULL DEFAULT '',
+                high_water_issues TEXT NOT NULL DEFAULT '',
+                schema_ready INTEGER NOT NULL DEFAULT 0,
+                last_error TEXT NOT NULL DEFAULT '',
+                last_success_at TEXT NOT NULL DEFAULT '',
+                updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+            );",
+        ),
+        (
+            // Optional, app-wide SSH jump/bastion host (singleton row, id always
+            // 1). Any SSH tunnel elsewhere in the app (DB tunnels, RDP/VNC
+            // tunnels) may optionally route through this host first. Secrets
+            // (password/private key data/passphrase) are AES-256-GCM-encrypted
+            // at rest via `crate::integrations::auth::encrypt_token`, matching
+            // the `audit_offload` pattern -- never stored in plaintext
+            // `AppSettings` JSON, which is a world-readable file on disk.
+            // `private_key_path` is a filesystem path, not a secret, and is
+            // stored in the clear (matches `SshTunnelConfig.private_key_path`).
+            "049_create_jump_server",
+            "CREATE TABLE IF NOT EXISTS jump_server (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                enabled INTEGER NOT NULL DEFAULT 0,
+                hostname TEXT NOT NULL DEFAULT '',
+                port INTEGER NOT NULL DEFAULT 22,
+                username TEXT NOT NULL DEFAULT '',
+                password_encrypted TEXT NOT NULL DEFAULT '',
+                private_key_path TEXT NOT NULL DEFAULT '',
+                private_key_data_encrypted TEXT NOT NULL DEFAULT '',
+                key_passphrase_encrypted TEXT NOT NULL DEFAULT '',
+                updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+            );",
+        ),
+        (
+            // Per-tunnel opt-in to piggyback on the global jump server
+            // (migration 049) instead of connecting directly to the tunnel's
+            // own configured SSH host. Defaults to 0 (off) so existing rows
+            // keep today's direct-connect behavior unless a user explicitly
+            // opts in from the UI.
+            //
+            // SUGGESTION B in the PR review: these were originally one
+            // migration bundling two ALTER TABLEs in a single
+            // `execute_batch`. Because the duplicate-column error is
+            // deliberately swallowed (so re-running over a hand-patched DB is
+            // safe), a partially-applied state -- first ALTER succeeds,
+            // second fails for any reason -- would either abort with the
+            // first column added but unrecorded, or, once the first column
+            // existed, swallow the "duplicate column" error from statement
+            // one and never reach statement two, while still marking the
+            // whole migration as applied. Split into two independently-named
+            // single-statement migrations so each column's application is
+            // tracked separately and can never be silently skipped.
+            "050_add_remote_connections_use_global_jump_server",
+            "ALTER TABLE remote_connections ADD COLUMN use_global_jump_server INTEGER NOT NULL DEFAULT 0;",
+        ),
+        (
+            // Second half of the split described on migration 050 above.
+            // Kept as 051 rather than renaming 050 so any database that
+            // already recorded the old bundled name isn't re-run from
+            // scratch (see the `_add_use_global_jump_server_columns` legacy
+            // suffix still matched in the idempotent-ALTER list below).
+            "051_add_database_connections_use_global_jump_server",
+            "ALTER TABLE database_connections ADD COLUMN use_global_jump_server INTEGER NOT NULL DEFAULT 0;",
+        ),
+        (
+            // Set only on entries auto-imported from disk; NULL for manual uploads.
+            "052_add_kubeconfig_source_path",
+            "ALTER TABLE kubeconfig_files ADD COLUMN source_path TEXT;",
+        ),
+        (
+            // SHA-256 of the source file as last imported, to detect changes.
+            "053_add_kubeconfig_source_hash",
+            "ALTER TABLE kubeconfig_files ADD COLUMN source_hash TEXT;",
+        ),
+        (
+            "054_create_kubeconfig_sync",
+            "CREATE TABLE IF NOT EXISTS kubeconfig_sync_settings (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                watch_dir TEXT,
+                verify_certificates INTEGER NOT NULL DEFAULT 0,
+                active_lost INTEGER NOT NULL DEFAULT 0
+            );
+            INSERT OR IGNORE INTO kubeconfig_sync_settings (id) VALUES (1);
+            CREATE TABLE IF NOT EXISTS kubeconfig_sync_dismissed (
+                source_path TEXT PRIMARY KEY,
+                source_hash TEXT NOT NULL
+            );",
+        ),
     ];
 
     for (name, sql) in migrations {
@@ -605,6 +831,8 @@ pub fn run_migrations(conn: &Connection) -> anyhow::Result<()> {
                 || name.ends_with("_add_proxmox_username_column")
                 || name.ends_with("_add_database_ssh_tunnel_columns")
                 || name.ends_with("_add_database_ssh_credential_columns")
+                || name.ends_with("_add_use_global_jump_server_columns")
+                || name.ends_with("_use_global_jump_server")
             {
                 // Use execute for ALTER TABLE (SQLite only allows one statement per command)
                 // Skip error if column already exists (SQLITE_ERROR with "duplicate column name")
@@ -673,6 +901,157 @@ mod tests {
         assert!(columns.contains(&"uploaded_at".to_string()));
         assert!(columns.contains(&"pii_warning_acknowledged".to_string()));
         assert!(columns.contains(&"is_paste".to_string()));
+    }
+
+    #[test]
+    fn test_create_jump_server_table() {
+        let conn = setup_test_db();
+
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='jump_server'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 1, "jump_server table should be created");
+
+        let mut stmt = conn.prepare("PRAGMA table_info(jump_server)").unwrap();
+        let columns: Vec<String> = stmt
+            .query_map([], |row| row.get::<_, String>(1))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+
+        for expected in [
+            "id",
+            "enabled",
+            "hostname",
+            "port",
+            "username",
+            "password_encrypted",
+            "private_key_path",
+            "private_key_data_encrypted",
+            "key_passphrase_encrypted",
+            "updated_at",
+        ] {
+            assert!(
+                columns.contains(&expected.to_string()),
+                "jump_server should have column {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_remote_connections_and_database_connections_have_use_jump_server_column() {
+        let conn = setup_test_db();
+
+        for table in ["remote_connections", "database_connections"] {
+            let mut stmt = conn
+                .prepare(&format!("PRAGMA table_info({table})"))
+                .unwrap();
+            let columns: Vec<String> = stmt
+                .query_map([], |row| row.get::<_, String>(1))
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
+            assert!(
+                columns.contains(&"use_global_jump_server".to_string()),
+                "{table} should have a use_global_jump_server column"
+            );
+        }
+    }
+
+    /// SUGGESTION B regression test: the two `use_global_jump_server` columns
+    /// must be added by two independently-tracked migrations, so that a
+    /// partially-applied state can't mark itself done while silently skipping
+    /// the second column.
+    #[test]
+    fn test_use_global_jump_server_columns_are_two_independent_migrations() {
+        let conn = setup_test_db();
+
+        let recorded: Vec<String> = conn
+            .prepare("SELECT name FROM _migrations WHERE name LIKE '%use_global_jump_server%' ORDER BY name")
+            .unwrap()
+            .query_map([], |row| row.get::<_, String>(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+
+        assert_eq!(
+            recorded,
+            vec![
+                "050_add_remote_connections_use_global_jump_server".to_string(),
+                "051_add_database_connections_use_global_jump_server".to_string(),
+            ],
+            "each column should be tracked by its own migration row"
+        );
+    }
+
+    /// If only the *first* of the two split migrations has been recorded (the
+    /// exact partially-applied state SUGGESTION B was about), re-running
+    /// migrations must still add the second column rather than considering the
+    /// work done.
+    #[test]
+    fn test_partially_applied_jump_server_migration_still_adds_second_column() {
+        let conn = Connection::open_in_memory().unwrap();
+        run_migrations(&conn).unwrap();
+
+        // Simulate a DB that got the remote_connections column but never the
+        // database_connections one: drop the second migration's bookkeeping
+        // row and the column itself.
+        conn.execute(
+            "DELETE FROM _migrations WHERE name = '051_add_database_connections_use_global_jump_server'",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "ALTER TABLE database_connections DROP COLUMN use_global_jump_server",
+            [],
+        )
+        .unwrap();
+
+        // Re-running must notice migration 051 is outstanding and re-apply it,
+        // even though 050 is already recorded.
+        run_migrations(&conn).unwrap();
+
+        let mut stmt = conn
+            .prepare("PRAGMA table_info(database_connections)")
+            .unwrap();
+        let columns: Vec<String> = stmt
+            .query_map([], |row| row.get::<_, String>(1))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert!(
+            columns.contains(&"use_global_jump_server".to_string()),
+            "re-running migrations must re-add the missing second column"
+        );
+    }
+
+    /// Running migrations twice must be a no-op, not an error -- the
+    /// duplicate-column path has to stay swallowed for both split migrations.
+    #[test]
+    fn test_jump_server_migrations_are_idempotent() {
+        let conn = Connection::open_in_memory().unwrap();
+        run_migrations(&conn).unwrap();
+        run_migrations(&conn).unwrap();
+        run_migrations(&conn).unwrap();
+
+        for table in ["remote_connections", "database_connections"] {
+            let mut stmt = conn
+                .prepare(&format!("PRAGMA table_info({table})"))
+                .unwrap();
+            let count = stmt
+                .query_map([], |row| row.get::<_, String>(1))
+                .unwrap()
+                .filter(|c| c.as_deref() == Ok("use_global_jump_server"))
+                .count();
+            assert_eq!(
+                count, 1,
+                "{table} should have exactly one use_global_jump_server column after repeated runs"
+            );
+        }
     }
 
     #[test]
@@ -1054,7 +1433,7 @@ mod tests {
 
         assert_eq!(name, "Test Provider");
         assert!(!use_datastore_upload);
-        assert!(created_at.len() > 0);
+        assert!(!created_at.is_empty());
     }
 
     #[test]
@@ -1925,5 +2304,49 @@ users:
             )
             .unwrap();
         assert_eq!(stored, "enc:sshpw");
+    }
+
+    #[test]
+    fn test_043_licensing_singleton_row_enforced() {
+        let conn = setup_test_db();
+
+        conn.execute(
+            "INSERT INTO licensing (id, mode, license_key_encrypted, machine_id, fingerprint, entitlements)
+             VALUES (1, 'online', 'enc:key', 'mach_1', 'fp_1', '[\"PRO\"]')",
+            [],
+        )
+        .expect("first singleton insert must succeed");
+
+        let second = conn.execute("INSERT INTO licensing (id, mode) VALUES (2, 'online')", []);
+        assert!(
+            second.is_err(),
+            "a second row (or any id != 1) must be rejected by the CHECK constraint"
+        );
+
+        let bad_mode = conn.execute(
+            "INSERT OR REPLACE INTO licensing (id, mode) VALUES (1, 'not-a-real-mode')",
+            [],
+        );
+        assert!(
+            bad_mode.is_err(),
+            "mode must be constrained to online/offline"
+        );
+    }
+
+    #[test]
+    fn test_043_licensing_offline_row_omits_online_only_columns() {
+        let conn = setup_test_db();
+
+        conn.execute(
+            "INSERT INTO licensing (id, mode, offline_cert, entitlements)
+             VALUES (1, 'offline', '-----BEGIN LICENSE FILE-----...-----END LICENSE FILE-----', '[\"PRO\"]')",
+            [],
+        )
+        .expect("offline-mode insert with no online columns must succeed");
+
+        let mode: String = conn
+            .query_row("SELECT mode FROM licensing WHERE id = 1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(mode, "offline");
     }
 }

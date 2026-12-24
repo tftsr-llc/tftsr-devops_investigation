@@ -71,7 +71,11 @@ pub struct SslConfig {
 }
 
 /// SSH tunnel configuration for database connections
-#[derive(Debug, Clone, Serialize, Deserialize)]
+///
+/// `Debug` is implemented manually (never derived) to redact `password`,
+/// `private_key_data`, and `key_passphrase` -- matches `SshTunnelConfig`'s
+/// redaction pattern in `remote/ssh_tunnel.rs`.
+#[derive(Clone, Serialize, Deserialize)]
 pub struct DbSshTunnelConfig {
     pub enabled: bool,
     pub hostname: String,
@@ -83,8 +87,32 @@ pub struct DbSshTunnelConfig {
     pub key_passphrase: Option<String>,
 }
 
+impl std::fmt::Debug for DbSshTunnelConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let redacted = |opt: &Option<String>| match opt {
+            Some(_) => "Some(<redacted>)",
+            None => "None",
+        };
+        f.debug_struct("DbSshTunnelConfig")
+            .field("enabled", &self.enabled)
+            .field("hostname", &self.hostname)
+            .field("port", &self.port)
+            .field("username", &self.username)
+            .field("auth_method", &self.auth_method)
+            .field("password", &redacted(&self.password))
+            .field("private_key_data", &redacted(&self.private_key_data))
+            .field("key_passphrase", &redacted(&self.key_passphrase))
+            .finish()
+    }
+}
+
 /// Database connection configuration
-#[derive(Debug, Clone, Serialize, Deserialize)]
+///
+/// `Debug` is implemented manually (never derived) to redact `password` --
+/// matches `SshTunnelConfig`'s redaction pattern in `remote/ssh_tunnel.rs`.
+/// `ssh_tunnel_config` is `Option<DbSshTunnelConfig>`, which redacts its own
+/// secrets via its own manual `Debug` impl above.
+#[derive(Clone, Serialize, Deserialize)]
 pub struct ConnectionConfig {
     pub database_type: DatabaseType,
     pub host: String,
@@ -95,6 +123,22 @@ pub struct ConnectionConfig {
     pub ssl_config: Option<SslConfig>,
     pub ssh_tunnel_config: Option<DbSshTunnelConfig>,
     pub options: HashMap<String, String>,
+}
+
+impl std::fmt::Debug for ConnectionConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConnectionConfig")
+            .field("database_type", &self.database_type)
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("database", &self.database)
+            .field("username", &self.username)
+            .field("password", &"<redacted>")
+            .field("ssl_config", &self.ssl_config)
+            .field("ssh_tunnel_config", &self.ssh_tunnel_config)
+            .field("options", &self.options)
+            .finish()
+    }
 }
 
 /// Represents a single data value from query results
@@ -253,6 +297,7 @@ pub struct TransactionHandle {
 }
 
 #[cfg(test)]
+#[allow(clippy::approx_constant)]
 mod tests {
     use super::*;
 
@@ -308,5 +353,44 @@ mod tests {
         assert!(DataValue::Null.is_null());
         assert!(!DataValue::Integer(0).is_null());
         assert!(!DataValue::String("".to_string()).is_null());
+    }
+
+    #[test]
+    fn test_db_ssh_tunnel_config_debug_redacts_secrets() {
+        let cfg = DbSshTunnelConfig {
+            enabled: true,
+            hostname: "bastion.example.com".to_string(),
+            port: 22,
+            username: "user".to_string(),
+            auth_method: Some("password".to_string()),
+            password: Some("s3cret-pw".to_string()),
+            private_key_data: Some("PRIVATE-KEY-DATA".to_string()),
+            key_passphrase: Some("key-pass".to_string()),
+        };
+        let rendered = format!("{cfg:?}");
+        assert!(!rendered.contains("s3cret-pw"));
+        assert!(!rendered.contains("PRIVATE-KEY-DATA"));
+        assert!(!rendered.contains("key-pass"));
+        assert!(rendered.contains("<redacted>"));
+        assert!(rendered.contains("bastion.example.com"));
+    }
+
+    #[test]
+    fn test_connection_config_debug_redacts_password() {
+        let cfg = ConnectionConfig {
+            database_type: DatabaseType::PostgreSQL,
+            host: "db.example.com".to_string(),
+            port: 5432,
+            database: Some("app".to_string()),
+            username: "postgres".to_string(),
+            password: "top-secret".to_string(),
+            ssl_config: None,
+            ssh_tunnel_config: None,
+            options: HashMap::new(),
+        };
+        let rendered = format!("{cfg:?}");
+        assert!(!rendered.contains("top-secret"));
+        assert!(rendered.contains("<redacted>"));
+        assert!(rendered.contains("db.example.com"));
     }
 }

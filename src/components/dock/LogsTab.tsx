@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { save } from "@tauri-apps/plugin-dialog";
 import { Download, DownloadCloud, Search, Square, Trash2, Play } from "lucide-react";
@@ -87,9 +87,13 @@ export function LogsTab({ data }: LogsTabProps) {
   // The effective pod + containers depend on mode.
   const selectedPodData = pods.find((p) => p.name === selectedPodName);
   const podName = isWorkloadMode ? selectedPodName : (data.podName ?? "");
-  const containers = isWorkloadMode
-    ? (selectedPodData?.containers ?? [])
-    : (data.containers ?? []);
+  const containers = useMemo(
+    () =>
+      isWorkloadMode
+        ? (selectedPodData?.containers ?? [])
+        : (data.containers ?? []),
+    [isWorkloadMode, selectedPodData, data.containers]
+  );
   const containersKey = containers.join(",");
 
   const [selectedContainer, setSelectedContainer] = useState<string>(

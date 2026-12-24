@@ -180,6 +180,7 @@ impl MySQLTypeConverter {
 }
 
 #[cfg(test)]
+#[allow(clippy::approx_constant)]
 mod tests {
     use super::*;
 

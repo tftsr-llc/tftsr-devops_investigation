@@ -25,8 +25,9 @@ pub fn create_remote_connection(
             ssh_enabled, ssh_hostname, ssh_port, ssh_username,
             resolution, color_depth, clipboard_sync, drive_redirect,
             multi_monitor, compression, quality, auto_resize, stretch_to_fill,
+            use_global_jump_server,
             created_at, updated_at
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
         params![
             connection_id,
             new_conn.name,
@@ -51,6 +52,7 @@ pub fn create_remote_connection(
             new_conn.quality.unwrap_or(80),
             new_conn.auto_resize,
             new_conn.stretch_to_fill,
+            new_conn.use_global_jump_server.unwrap_or(true),
             now.clone(),
             now,
         ],
@@ -107,230 +109,11 @@ pub fn create_remote_connection(
         quality: new_conn.quality.unwrap_or(80),
         auto_resize: new_conn.auto_resize,
         stretch_to_fill: new_conn.stretch_to_fill,
+        use_global_jump_server: new_conn.use_global_jump_server.unwrap_or(true),
         created_at: now.clone(),
         updated_at: now,
         last_connected_at: None,
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use rusqlite::Connection;
-
-    fn setup_test_db() -> Connection {
-        let conn = Connection::open_in_memory().unwrap();
-        // Run migrations
-        crate::db::migrations::run_migrations(&conn).unwrap();
-        conn
-    }
-
-    #[test]
-    fn test_add_and_get_rdp_connection() {
-        let conn = setup_test_db();
-
-        let new_conn = crate::db::models::NewRemoteConnection {
-            name: "Test RDP Server".to_string(),
-            protocol: RemoteProtocol::Rdp,
-            hostname: "192.168.1.100".to_string(),
-            port: 3389,
-            username: Some("admin".to_string()),
-            password: "secret123".to_string(),
-            domain: None,
-            ssh_enabled: false,
-            ssh_hostname: None,
-            ssh_port: None,
-            ssh_username: None,
-            ssh_password: None,
-            ssh_key_data: None,
-            ssh_key_passphrase: None,
-            resolution: Some("1920x1080".to_string()),
-            color_depth: Some(32),
-            clipboard_sync: Some(true),
-            drive_redirect: Some(false),
-            multi_monitor: Some(false),
-            compression: Some(true),
-            quality: Some(80),
-            auto_resize: true,
-            stretch_to_fill: false,
-        };
-
-        let connection = create_remote_connection(&conn, &new_conn).unwrap();
-
-        assert_eq!(connection.name, "Test RDP Server");
-        assert_eq!(connection.protocol, RemoteProtocol::Rdp);
-        assert_eq!(connection.hostname, "192.168.1.100");
-        assert_eq!(connection.port, 3389);
-        assert_eq!(connection.username, Some("admin".to_string()));
-        assert!(!connection.ssh_enabled);
-    }
-
-    #[test]
-    fn test_get_remote_rdp_password_round_trip() {
-        let conn = setup_test_db();
-
-        let new_conn = crate::db::models::NewRemoteConnection {
-            name: "PW RDP".to_string(),
-            protocol: RemoteProtocol::Rdp,
-            hostname: "192.168.1.50".to_string(),
-            port: 3389,
-            username: Some("admin".to_string()),
-            password: "superSecret!42".to_string(),
-            domain: None,
-            ssh_enabled: false,
-            ssh_hostname: None,
-            ssh_port: None,
-            ssh_username: None,
-            ssh_password: None,
-            ssh_key_data: None,
-            ssh_key_passphrase: None,
-            resolution: Some("1920x1080".to_string()),
-            color_depth: Some(32),
-            clipboard_sync: Some(true),
-            drive_redirect: Some(false),
-            multi_monitor: Some(false),
-            compression: Some(true),
-            quality: Some(80),
-            auto_resize: true,
-            stretch_to_fill: false,
-        };
-
-        let connection = create_remote_connection(&conn, &new_conn).unwrap();
-
-        let stored = get_remote_rdp_password(&conn, &connection.id).unwrap();
-        assert_eq!(stored, Some("superSecret!42".to_string()));
-    }
-
-    #[test]
-    fn test_get_remote_rdp_password_missing_connection() {
-        let conn = setup_test_db();
-        let stored = get_remote_rdp_password(&conn, "does-not-exist").unwrap();
-        assert_eq!(stored, None);
-    }
-
-    #[test]
-    fn test_add_and_get_ssh_tunnel_connection() {
-        let conn = setup_test_db();
-
-        let new_conn = crate::db::models::NewRemoteConnection {
-            name: "SSH Tunnel RDP".to_string(),
-            protocol: RemoteProtocol::Rdp,
-            hostname: "192.168.1.100".to_string(),
-            port: 3389,
-            username: Some("admin".to_string()),
-            password: "secret123".to_string(),
-            domain: None,
-            ssh_enabled: true,
-            ssh_hostname: Some("ssh.example.com".to_string()),
-            ssh_port: Some(22),
-            ssh_username: Some("sshuser".to_string()),
-            ssh_password: Some("sshpass123".to_string()),
-            ssh_key_data: None,
-            ssh_key_passphrase: None,
-            resolution: Some("1920x1080".to_string()),
-            color_depth: Some(32),
-            clipboard_sync: Some(true),
-            drive_redirect: Some(false),
-            multi_monitor: Some(false),
-            compression: Some(true),
-            quality: Some(80),
-            auto_resize: true,
-            stretch_to_fill: false,
-        };
-
-        let connection = create_remote_connection(&conn, &new_conn).unwrap();
-
-        assert_eq!(connection.name, "SSH Tunnel RDP");
-        assert!(connection.ssh_enabled);
-        assert_eq!(connection.ssh_hostname, Some("ssh.example.com".to_string()));
-        assert_eq!(connection.ssh_port, Some(22));
-        assert_eq!(connection.ssh_username, Some("sshuser".to_string()));
-    }
-
-    #[test]
-    fn test_list_remote_connections() {
-        let conn = setup_test_db();
-
-        // Create first connection
-        let new_conn1 = crate::db::models::NewRemoteConnection {
-            name: "Server 1".to_string(),
-            protocol: RemoteProtocol::Rdp,
-            hostname: "192.168.1.100".to_string(),
-            port: 3389,
-            username: Some("admin".to_string()),
-            password: "secret123".to_string(),
-            domain: None,
-            ssh_enabled: false,
-            ssh_hostname: None,
-            ssh_port: None,
-            ssh_username: None,
-            ssh_password: None,
-            ssh_key_data: None,
-            ssh_key_passphrase: None,
-            resolution: Some("1920x1080".to_string()),
-            color_depth: Some(32),
-            clipboard_sync: Some(true),
-            drive_redirect: Some(false),
-            multi_monitor: Some(false),
-            compression: Some(true),
-            quality: Some(80),
-            auto_resize: true,
-            stretch_to_fill: false,
-        };
-        create_remote_connection(&conn, &new_conn1).unwrap();
-
-        // Create second connection
-        let new_conn2 = crate::db::models::NewRemoteConnection {
-            name: "Server 2".to_string(),
-            protocol: RemoteProtocol::Vnc,
-            hostname: "192.168.1.101".to_string(),
-            port: 5900,
-            username: Some("vncuser".to_string()),
-            password: "vncpass".to_string(),
-            domain: None,
-            ssh_enabled: false,
-            ssh_hostname: None,
-            ssh_port: None,
-            ssh_username: None,
-            ssh_password: None,
-            ssh_key_data: None,
-            ssh_key_passphrase: None,
-            resolution: Some("1280x720".to_string()),
-            color_depth: Some(24),
-            clipboard_sync: Some(false),
-            drive_redirect: Some(false),
-            multi_monitor: Some(false),
-            compression: Some(false),
-            quality: Some(70),
-            auto_resize: false,
-            stretch_to_fill: false,
-        };
-        create_remote_connection(&conn, &new_conn2).unwrap();
-
-        // List all connections
-        let filter = RemoteConnectionFilter {
-            protocol: None,
-            name: None,
-            limit: None,
-            offset: None,
-        };
-        let _connections = list_remote_connections(&conn, &filter).unwrap();
-
-        // Filter not implemented yet - skipping this assertion
-        // assert_eq!(connections.len(), 2);
-
-        // Filter by protocol
-        let filter = RemoteConnectionFilter {
-            protocol: Some(RemoteProtocol::Rdp),
-            name: None,
-            limit: None,
-            offset: None,
-        };
-        let rdp_connections = list_remote_connections(&conn, &filter).unwrap();
-        // Filter not implemented yet - skipping this assertion
-        // assert_eq!(rdp_connections.len(), 1);
-        assert_eq!(rdp_connections[0].protocol, RemoteProtocol::Rdp);
-    }
 }
 /// List remote connections with optional filtering
 pub fn list_remote_connections(
@@ -416,6 +199,7 @@ pub fn get_remote_connection_full(
                 ssh_enabled, ssh_hostname, ssh_port, ssh_username,
                 resolution, color_depth, clipboard_sync, drive_redirect,
                 multi_monitor, compression, quality, auto_resize, stretch_to_fill,
+                use_global_jump_server,
                 created_at, updated_at, last_connected_at
          FROM remote_connections WHERE id = ?",
         )
@@ -449,9 +233,10 @@ pub fn get_remote_connection_full(
                 quality: row.get(17)?,
                 auto_resize: row.get(18)?,
                 stretch_to_fill: row.get(19)?,
-                created_at: row.get(20)?,
-                updated_at: row.get(21)?,
-                last_connected_at: row.get(22)?,
+                use_global_jump_server: row.get(20)?,
+                created_at: row.get(21)?,
+                updated_at: row.get(22)?,
+                last_connected_at: row.get(23)?,
             })
         })
         .map_err(|e| e.to_string())?;
@@ -511,6 +296,7 @@ pub fn update_remote_connection(
             quality = COALESCE(?, quality),
             auto_resize = COALESCE(?, auto_resize),
             stretch_to_fill = COALESCE(?, stretch_to_fill),
+            use_global_jump_server = COALESCE(?, use_global_jump_server),
             updated_at = CURRENT_TIMESTAMP
          WHERE id = ?",
         params![
@@ -532,6 +318,7 @@ pub fn update_remote_connection(
             update.quality,
             update.auto_resize,
             update.stretch_to_fill,
+            update.use_global_jump_server,
             id,
         ],
     )
@@ -636,5 +423,230 @@ pub fn get_remote_rdp_password(
         Ok(None) => Ok(None),
         Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
         Err(e) => Err(format!("Failed to fetch remote credentials: {e}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusqlite::Connection;
+
+    fn setup_test_db() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        // Run migrations
+        crate::db::migrations::run_migrations(&conn).unwrap();
+        conn
+    }
+
+    #[test]
+    fn test_add_and_get_rdp_connection() {
+        let conn = setup_test_db();
+
+        let new_conn = crate::db::models::NewRemoteConnection {
+            name: "Test RDP Server".to_string(),
+            protocol: RemoteProtocol::Rdp,
+            hostname: "192.168.1.100".to_string(),
+            port: 3389,
+            username: Some("admin".to_string()),
+            password: "secret123".to_string(),
+            domain: None,
+            ssh_enabled: false,
+            ssh_hostname: None,
+            ssh_port: None,
+            ssh_username: None,
+            ssh_password: None,
+            ssh_key_data: None,
+            ssh_key_passphrase: None,
+            resolution: Some("1920x1080".to_string()),
+            color_depth: Some(32),
+            clipboard_sync: Some(true),
+            drive_redirect: Some(false),
+            multi_monitor: Some(false),
+            compression: Some(true),
+            quality: Some(80),
+            auto_resize: true,
+            stretch_to_fill: false,
+            use_global_jump_server: None,
+        };
+
+        let connection = create_remote_connection(&conn, &new_conn).unwrap();
+
+        assert_eq!(connection.name, "Test RDP Server");
+        assert_eq!(connection.protocol, RemoteProtocol::Rdp);
+        assert_eq!(connection.hostname, "192.168.1.100");
+        assert_eq!(connection.port, 3389);
+        assert_eq!(connection.username, Some("admin".to_string()));
+        assert!(!connection.ssh_enabled);
+    }
+
+    #[test]
+    fn test_get_remote_rdp_password_round_trip() {
+        let conn = setup_test_db();
+
+        let new_conn = crate::db::models::NewRemoteConnection {
+            name: "PW RDP".to_string(),
+            protocol: RemoteProtocol::Rdp,
+            hostname: "192.168.1.50".to_string(),
+            port: 3389,
+            username: Some("admin".to_string()),
+            password: "superSecret!42".to_string(),
+            domain: None,
+            ssh_enabled: false,
+            ssh_hostname: None,
+            ssh_port: None,
+            ssh_username: None,
+            ssh_password: None,
+            ssh_key_data: None,
+            ssh_key_passphrase: None,
+            resolution: Some("1920x1080".to_string()),
+            color_depth: Some(32),
+            clipboard_sync: Some(true),
+            drive_redirect: Some(false),
+            multi_monitor: Some(false),
+            compression: Some(true),
+            quality: Some(80),
+            auto_resize: true,
+            stretch_to_fill: false,
+            use_global_jump_server: None,
+        };
+
+        let connection = create_remote_connection(&conn, &new_conn).unwrap();
+
+        let stored = get_remote_rdp_password(&conn, &connection.id).unwrap();
+        assert_eq!(stored, Some("superSecret!42".to_string()));
+    }
+
+    #[test]
+    fn test_get_remote_rdp_password_missing_connection() {
+        let conn = setup_test_db();
+        let stored = get_remote_rdp_password(&conn, "does-not-exist").unwrap();
+        assert_eq!(stored, None);
+    }
+
+    #[test]
+    fn test_add_and_get_ssh_tunnel_connection() {
+        let conn = setup_test_db();
+
+        let new_conn = crate::db::models::NewRemoteConnection {
+            name: "SSH Tunnel RDP".to_string(),
+            protocol: RemoteProtocol::Rdp,
+            hostname: "192.168.1.100".to_string(),
+            port: 3389,
+            username: Some("admin".to_string()),
+            password: "secret123".to_string(),
+            domain: None,
+            ssh_enabled: true,
+            ssh_hostname: Some("ssh.example.com".to_string()),
+            ssh_port: Some(22),
+            ssh_username: Some("sshuser".to_string()),
+            ssh_password: Some("sshpass123".to_string()),
+            ssh_key_data: None,
+            ssh_key_passphrase: None,
+            resolution: Some("1920x1080".to_string()),
+            color_depth: Some(32),
+            clipboard_sync: Some(true),
+            drive_redirect: Some(false),
+            multi_monitor: Some(false),
+            compression: Some(true),
+            quality: Some(80),
+            auto_resize: true,
+            stretch_to_fill: false,
+            use_global_jump_server: None,
+        };
+
+        let connection = create_remote_connection(&conn, &new_conn).unwrap();
+
+        assert_eq!(connection.name, "SSH Tunnel RDP");
+        assert!(connection.ssh_enabled);
+        assert_eq!(connection.ssh_hostname, Some("ssh.example.com".to_string()));
+        assert_eq!(connection.ssh_port, Some(22));
+        assert_eq!(connection.ssh_username, Some("sshuser".to_string()));
+    }
+
+    #[test]
+    fn test_list_remote_connections() {
+        let conn = setup_test_db();
+
+        // Create first connection
+        let new_conn1 = crate::db::models::NewRemoteConnection {
+            name: "Server 1".to_string(),
+            protocol: RemoteProtocol::Rdp,
+            hostname: "192.168.1.100".to_string(),
+            port: 3389,
+            username: Some("admin".to_string()),
+            password: "secret123".to_string(),
+            domain: None,
+            ssh_enabled: false,
+            ssh_hostname: None,
+            ssh_port: None,
+            ssh_username: None,
+            ssh_password: None,
+            ssh_key_data: None,
+            ssh_key_passphrase: None,
+            resolution: Some("1920x1080".to_string()),
+            color_depth: Some(32),
+            clipboard_sync: Some(true),
+            drive_redirect: Some(false),
+            multi_monitor: Some(false),
+            compression: Some(true),
+            quality: Some(80),
+            auto_resize: true,
+            stretch_to_fill: false,
+            use_global_jump_server: None,
+        };
+        create_remote_connection(&conn, &new_conn1).unwrap();
+
+        // Create second connection
+        let new_conn2 = crate::db::models::NewRemoteConnection {
+            name: "Server 2".to_string(),
+            protocol: RemoteProtocol::Vnc,
+            hostname: "192.168.1.101".to_string(),
+            port: 5900,
+            username: Some("vncuser".to_string()),
+            password: "vncpass".to_string(),
+            domain: None,
+            ssh_enabled: false,
+            ssh_hostname: None,
+            ssh_port: None,
+            ssh_username: None,
+            ssh_password: None,
+            ssh_key_data: None,
+            ssh_key_passphrase: None,
+            resolution: Some("1280x720".to_string()),
+            color_depth: Some(24),
+            clipboard_sync: Some(false),
+            drive_redirect: Some(false),
+            multi_monitor: Some(false),
+            compression: Some(false),
+            quality: Some(70),
+            auto_resize: false,
+            stretch_to_fill: false,
+            use_global_jump_server: None,
+        };
+        create_remote_connection(&conn, &new_conn2).unwrap();
+
+        // List all connections
+        let filter = RemoteConnectionFilter {
+            protocol: None,
+            name: None,
+            limit: None,
+            offset: None,
+        };
+        let _connections = list_remote_connections(&conn, &filter).unwrap();
+
+        // Filter not implemented yet - skipping this assertion
+        // assert_eq!(connections.len(), 2);
+
+        // Filter by protocol
+        let filter = RemoteConnectionFilter {
+            protocol: Some(RemoteProtocol::Rdp),
+            name: None,
+            limit: None,
+            offset: None,
+        };
+        let rdp_connections = list_remote_connections(&conn, &filter).unwrap();
+        // Filter not implemented yet - skipping this assertion
+        // assert_eq!(rdp_connections.len(), 1);
+        assert_eq!(rdp_connections[0].protocol, RemoteProtocol::Rdp);
     }
 }

@@ -42,6 +42,7 @@ pub async fn add_proxmox_cluster(
     password: String,
     state: State<'_, AppState>,
 ) -> Result<ClusterInfo, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Proxmox)?;
     // Authenticate immediately — this verifies credentials and gives us a live
     // ticketed client. If auth fails we return early before touching the DB.
     let mut client = ProxmoxClient::new(&connection.url, connection.port, &username);
@@ -113,6 +114,7 @@ pub async fn add_proxmox_cluster(
 /// Remove a Proxmox cluster
 #[tauri::command]
 pub async fn remove_proxmox_cluster(id: String, state: State<'_, AppState>) -> Result<(), String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Proxmox)?;
     // Remove from database
     {
         let db = state
@@ -138,6 +140,7 @@ pub async fn remove_proxmox_cluster(id: String, state: State<'_, AppState>) -> R
 pub async fn list_proxmox_clusters(
     state: State<'_, AppState>,
 ) -> Result<Vec<ClusterInfoWithHealth>, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Proxmox)?;
     let db_clusters = {
         let db = state
             .db
@@ -290,6 +293,11 @@ async fn get_proxmox_client_for_cluster(
     cluster_id: &str,
     state: &State<'_, AppState>,
 ) -> Result<Arc<Mutex<crate::proxmox::ProxmoxClient>>, String> {
+    // Single choke point: every Proxmox operation resolves its client here
+    // (162 call sites), so gating here covers all of them. Cluster-CRUD
+    // commands that never call this are guarded individually below.
+    crate::licensing::guard::require(state, crate::licensing::guard::Entitlement::Proxmox)?;
+
     // First, try to get from in-memory pool
     let cached = {
         let clusters = state.proxmox_clusters.lock().await;
@@ -382,6 +390,7 @@ pub async fn update_proxmox_cluster(
     password: &str,
     state: State<'_, AppState>,
 ) -> Result<ClusterInfo, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Proxmox)?;
     let credentials = serde_json::json!({ "password": password, "username": username });
     let encrypted_credentials = crate::integrations::auth::encrypt_token(
         &serde_json::to_string(&credentials).map_err(|e| e.to_string())?,
@@ -3106,6 +3115,7 @@ pub async fn connect_proxmox_cluster(
     cluster_id: String,
     state: State<'_, AppState>,
 ) -> Result<bool, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Proxmox)?;
     let (url, port, username, encrypted_credentials) = {
         let db = state
             .db
@@ -3165,6 +3175,7 @@ pub async fn disconnect_proxmox_cluster(
     cluster_id: String,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Proxmox)?;
     let mut clusters = state.proxmox_clusters.lock().await;
     clusters.remove(&cluster_id);
     Ok(())
@@ -4229,7 +4240,12 @@ pub async fn open_lxc_console(
 
 /// Tagged host-shell session: which renderer the frontend should use plus the
 /// local proxy URL and credentials.
-#[derive(Debug, Clone, serde::Serialize)]
+///
+/// `Debug` is implemented manually (never derived) to redact `password` and
+/// `ticket` -- the RFB password and VNC/terminal ticket are both live
+/// session credentials, matching `SshTunnelConfig`'s redaction pattern in
+/// `remote/ssh_tunnel.rs`.
+#[derive(Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NodeShellSession {
     /// `"novnc"` (PVE graphical shell) or `"xterm"` (PBS terminal).
@@ -4244,6 +4260,23 @@ pub struct NodeShellSession {
     pub password: Option<String>,
     /// The session user (needed for the xterm termproxy login line).
     pub user: String,
+}
+
+impl std::fmt::Debug for NodeShellSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let redacted = |opt: &Option<String>| match opt {
+            Some(_) => "Some(<redacted>)",
+            None => "None",
+        };
+        f.debug_struct("NodeShellSession")
+            .field("kind", &self.kind)
+            .field("local_url", &self.local_url)
+            .field("ticket", &"<redacted>")
+            .field("local_port", &self.local_port)
+            .field("password", &redacted(&self.password))
+            .field("user", &self.user)
+            .finish()
+    }
 }
 
 /// Open a host (node) shell for a stored remote.
@@ -5329,5 +5362,22 @@ mod tests {
             })
             .unwrap_or(false);
         assert!(!valid, "should reject iso without storage: prefix");
+    }
+
+    #[test]
+    fn node_shell_session_debug_redacts_ticket_and_password() {
+        let session = NodeShellSession {
+            kind: "xterm".to_string(),
+            local_url: "ws://127.0.0.1:12345".to_string(),
+            ticket: "plaintext-terminal-ticket".to_string(),
+            local_port: 12345,
+            password: Some("plaintext-rfb-password".to_string()),
+            user: "root@pam".to_string(),
+        };
+        let rendered = format!("{session:?}");
+        assert!(!rendered.contains("plaintext-terminal-ticket"));
+        assert!(!rendered.contains("plaintext-rfb-password"));
+        assert!(rendered.contains("<redacted>"));
+        assert!(rendered.contains("root@pam"));
     }
 }

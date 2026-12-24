@@ -1,8 +1,16 @@
 // Copyright (c) 2025 Shaun Arman
 // MIT License - see LICENSE file for details
 
+// async-trait's generated Pin<Box<dyn Future>> return type is already
+// #[must_use]; this nightly clippy's double_must_use lint then flags the
+// trait's own #[must_use] (added by the async_trait macro itself, not by
+// us) as redundant. False positive on every #[async_trait] trait in this
+// crate — not a real redundant-must-use bug anywhere in our code.
+#![allow(clippy::double_must_use)]
+
 pub mod ai;
 pub mod audit;
+pub mod audit_offload;
 
 pub mod cli;
 pub mod commands;
@@ -11,6 +19,7 @@ pub mod db_drivers;
 pub mod docs;
 pub mod integrations;
 pub mod kube;
+pub mod licensing;
 pub mod mcp;
 pub mod metrics;
 pub mod ollama;
@@ -20,6 +29,7 @@ pub mod remote;
 pub mod secure_storage;
 pub mod shell;
 pub mod state;
+pub mod team;
 
 use sha2::{Digest, Sha256};
 use state::AppState;
@@ -121,6 +131,21 @@ pub fn run() {
     let conn = db::connection::init_db(&data_dir).expect("Failed to initialize database");
     tracing::info!("Database initialized at {data_dir:?}");
 
+    // Also purges decrypted kubeconfigs left behind by a previous run.
+    if let Err(e) = shell::session_kubeconfig::init(&data_dir) {
+        tracing::warn!("{e}");
+    }
+
+    // Must be in place before anything can hand a kubeconfig to kubectl.
+    match shell::kubeconfig_sync::load_settings(&conn) {
+        Ok(s) => shell::kubeconfig::set_verify_certificates(s.verify_certificates),
+        Err(e) => {
+            // Unknown preference: keep verification on rather than guess "off".
+            shell::kubeconfig::set_verify_certificates(true);
+            tracing::warn!("Failed to load kubeconfig settings: {e}");
+        }
+    }
+
     // Initialize database pool manager
     let db_pool_manager = Arc::new(tokio::sync::Mutex::new(
         crate::db_drivers::DatabasePoolManager::new(),
@@ -142,6 +167,9 @@ pub fn run() {
         pty_sessions: Arc::new(crate::shell::SessionManager::new()),
         rdp_manager: Arc::new(std::sync::Mutex::new(crate::remote::rdp::RdpManager::new())),
         db_pool_manager,
+        license_state: Arc::new(Mutex::new(None)),
+        team: Arc::new(crate::team::TeamRuntime::new()),
+        offload: Arc::new(crate::audit_offload::OffloadRuntime::new()),
     };
     let stronghold_salt = format!(
         "tftsr-stronghold-salt-v1-{:x}",
@@ -175,10 +203,29 @@ pub fn run() {
                 }
             });
 
-            // Auto-detect kubeconfig
-            // Note: Kubeconfig auto-detection is implemented in shell::kubeconfig::auto_detect_kubeconfig
-            // but not called at startup because it requires database access which may not be initialized yet.
-            // Users can manually upload kubeconfig files via the frontend UI.
+            // Import kubeconfigs from ~/.kube and the watched directory, then
+            // keep watching.
+            shell::kubeconfig_sync::spawn(app.handle().clone());
+
+            // Online license revalidation (no-ops for offline-mode/no-license installs)
+            crate::licensing::scheduler::spawn(app.handle().clone());
+
+            // Resume team sharing (Phase 7) if it was enabled and the node is
+            // entitled — best-effort, never blocks launch.
+            let team_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                use tauri::Manager;
+                let state = team_handle.state::<AppState>();
+                crate::team::commands::resume_if_enabled(&state).await;
+            });
+
+            // Resume audit offload (Phase 8) if enabled + entitled.
+            let offload_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                use tauri::Manager;
+                let state = offload_handle.state::<AppState>();
+                crate::audit_offload::commands::resume_if_enabled(&state).await;
+            });
 
             Ok(())
         })
@@ -229,6 +276,9 @@ pub fn run() {
             commands::database::establish_db_ssh_tunnel,
             commands::database::verify_db_ssh_tunnel,
             commands::database::get_db_ssh_config,
+            commands::jump_server::load_jump_server_config,
+            commands::jump_server::save_jump_server_config,
+            commands::jump_server::test_jump_server_connection,
             // Table browser
             commands::table_browser::browse_table_data,
             commands::table_browser::get_table_row_count,
@@ -259,6 +309,7 @@ pub fn run() {
             commands::ai::test_provider_connection,
             commands::ai::detect_tool_calling_support,
             commands::ai::list_providers,
+            commands::ai::list_provider_models,
             commands::system::save_ai_provider,
             commands::system::load_ai_providers,
             commands::system::delete_ai_provider,
@@ -433,6 +484,10 @@ pub fn run() {
             commands::shell::list_kubeconfigs,
             commands::shell::activate_kubeconfig,
             commands::shell::delete_kubeconfig,
+            commands::shell::get_kubeconfig_sync_settings,
+            commands::shell::set_kubeconfig_watch_dir,
+            commands::shell::set_kubeconfig_verify_certificates,
+            commands::shell::sync_kubeconfigs,
             commands::shell::respond_to_shell_approval,
             commands::shell::list_command_executions,
             commands::shell::check_kubectl_installed,
@@ -440,10 +495,13 @@ pub fn run() {
             // PTY Sessions
             commands::shell::start_pty_exec_session,
             commands::shell::start_pty_attach_session,
+            commands::shell::start_pty_shell_session,
             commands::shell::send_pty_stdin,
             commands::shell::resize_pty_session,
             commands::shell::terminate_pty_session,
             commands::shell::list_pty_sessions,
+            // Local Terminal Tool (Feature 2)
+            commands::shell::start_local_terminal_session,
             // Kubernetes Management
             commands::kube::add_cluster,
             commands::kube::connect_cluster_from_kubeconfig,
@@ -635,6 +693,27 @@ pub fn run() {
             commands::proxmox::get_pbs_node_status,
             // Proxmox Subscription Update
             commands::proxmox::update_subscription,
+            // Licensing
+            licensing::commands::activate_license,
+            licensing::commands::import_offline_license,
+            licensing::commands::license_status,
+            licensing::commands::deactivate_license,
+            licensing::commands::license_enforcement_enabled,
+            // Team shared audit trail (Phase 7)
+            team::commands::team_status,
+            team::commands::team_set_enabled,
+            team::commands::team_set_display_name,
+            team::commands::team_list_peers,
+            team::commands::team_pair_peer,
+            team::commands::team_unpair_peer,
+            team::commands::team_list_peer_audit,
+            team::commands::team_list_peer_issues,
+            team::commands::team_verify_peer_chain,
+            // Enterprise audit offload (Phase 8)
+            audit_offload::commands::offload_status,
+            audit_offload::commands::offload_save_config,
+            audit_offload::commands::offload_test_connection,
+            audit_offload::commands::offload_set_enabled,
         ])
         .run(tauri::generate_context!())
         .expect("Error running Troubleshooting and RCA Assistant application");
@@ -652,5 +731,84 @@ mod tests {
     #[test]
     fn test_default_log_directive_uses_debug_when_enabled() {
         assert_eq!(default_log_directive(true), "debug");
+    }
+}
+
+/// Guard: the packaged app must ship the WebView inspector.
+///
+/// Moved here from `tests/devtools_feature.rs` (a separate integration-test
+/// binary) per PR #247 review: `cargo test` already links six separate test
+/// binaries in this crate — the `[profile.test]` comment in Cargo.toml
+/// documents that count as consistent with the DinD OOM kills seen in CI's
+/// 2GiB-limited test job — and this test needs nothing from the crate but
+/// `std::fs` plus `CARGO_MANIFEST_DIR`, so it costs nothing to run as a unit
+/// test instead of an eighth linked binary.
+///
+/// This is a deliberate, TEMPORARY beta-debugging guard, not a permanent
+/// posture — see the `devtools` note on the `tauri` dependency in Cargo.toml.
+/// Delete this module in the same commit that drops the feature.
+#[cfg(test)]
+mod devtools_feature_tests {
+    use std::fs;
+    use std::path::PathBuf;
+
+    fn manifest_text() -> String {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        fs::read_to_string(&path).unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()))
+    }
+
+    /// The `tauri` dependency must request the `devtools` feature.
+    ///
+    /// Asserted against the manifest text rather than `cfg!(feature = ...)`:
+    /// `devtools` belongs to the `tauri` crate, not this one, so no `cfg` in
+    /// our own code can observe it. Reading the manifest is the only way to
+    /// pin it.
+    #[test]
+    fn tauri_dependency_enables_devtools_so_release_builds_are_inspectable() {
+        let manifest = manifest_text();
+
+        let tauri_line = manifest
+            .lines()
+            .map(str::trim)
+            .find(|line| line.starts_with("tauri = "))
+            .expect("src-tauri/Cargo.toml must declare a `tauri = ...` dependency");
+
+        assert!(
+            tauri_line.contains("\"devtools\""),
+            "the `tauri` dependency must enable the `devtools` feature so the packaged \
+             (release) app exposes a WebView inspector — without it a user-reported \
+             runtime bug cannot be diagnosed at all. Found: {tauri_line}"
+        );
+    }
+
+    /// The tradeoff must stay documented next to the switch.
+    ///
+    /// Enabling devtools ships an inspector to end users. That is an accepted,
+    /// temporary cost for a beta debugging cycle, but an undocumented
+    /// `features = ["devtools"]` reads as an accident and would be silently
+    /// carried into a stable release. Pin the rationale to the manifest so the
+    /// next reader knows it was a decision.
+    #[test]
+    fn the_devtools_tradeoff_is_documented_in_the_manifest() {
+        let manifest = manifest_text();
+        let idx = manifest
+            .find("tauri = ")
+            .expect("src-tauri/Cargo.toml must declare a `tauri = ...` dependency");
+
+        // Comment block immediately preceding the dependency line.
+        let preamble = &manifest[..idx];
+        let comment_block: String = preamble
+            .lines()
+            .rev()
+            .take_while(|line| line.trim_start().starts_with('#'))
+            .collect::<Vec<_>>()
+            .join("\n")
+            .to_lowercase();
+
+        assert!(
+            comment_block.contains("devtools"),
+            "the comment block above the `tauri` dependency must explain why \
+             `devtools` is enabled and that it exposes an inspector to end users"
+        );
     }
 }

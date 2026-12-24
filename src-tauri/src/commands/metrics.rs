@@ -34,16 +34,7 @@ fn write_temp_kubeconfig(content: &str) -> Result<TempKubeconfig, String> {
         std::env::temp_dir().join(format!("kubeconfig-metrics-{}.yaml", uuid::Uuid::now_v7()));
     let guard = TempKubeconfig(path);
 
-    std::fs::write(guard.path(), content.as_bytes())
-        .map_err(|e| format!("Failed to write kubeconfig: {e}"))?;
-
-    // Ensure owner-only permissions (0600 on Unix)
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(guard.path(), std::fs::Permissions::from_mode(0o600))
-            .map_err(|e| format!("Failed to set kubeconfig permissions: {e}"))?;
-    }
+    crate::shell::kubeconfig::write_kubeconfig_file(guard.path(), content)?;
 
     Ok(guard)
 }
@@ -55,6 +46,7 @@ pub async fn get_pod_metrics(
     namespace: String,
     state: State<'_, AppState>,
 ) -> Result<Vec<PodMetrics>, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let clusters = state.clusters.lock().await;
     let cluster = clusters
         .get(&cluster_id)
@@ -95,6 +87,7 @@ pub async fn get_node_metrics(
     cluster_id: String,
     state: State<'_, AppState>,
 ) -> Result<Vec<NodeMetrics>, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     let clusters = state.clusters.lock().await;
     let cluster = clusters
         .get(&cluster_id)

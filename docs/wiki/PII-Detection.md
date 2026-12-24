@@ -112,3 +112,6 @@ write_audit_event(
 - The SHA-256 hash in the audit log allows integrity verification
 - If redaction is skipped (no PII detected), the audit log still records the send
 - Stored `pii_spans.original_value` metadata is cleared after redaction is finalized
+
+## Settings toggles are the single source of truth
+`pii::detector::PII_TOGGLE_IDS` lists the toggle ids. Tests fail if a `PiiType` has no toggle, a toggle controls nothing, a scanned pattern is outside the toggles, or `Security.tsx` / `settingsStore.ts` list different ids. Adding a pattern type therefore requires adding (or mapping to) a toggle.

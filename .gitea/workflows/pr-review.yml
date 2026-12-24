@@ -23,32 +23,36 @@ jobs:
         shell: bash
         env:
           REPOSITORY: ${{ github.repository }}
+          GITEA_TOKEN: ${{ secrets.TFT_GITEA_TOKEN }}
+          HEAD_REF: ${{ github.head_ref }}
         run: |
           set -euo pipefail
           git init
-          git remote add origin "https://gogs.tftsr.com/${REPOSITORY}.git"
-          git fetch --depth=1 origin ${{ github.head_ref }}
+          git remote add origin "https://x-access-token:${GITEA_TOKEN}@gogs.tftsr.com/${REPOSITORY}.git"
+          git fetch --depth=1 origin "$HEAD_REF"
           git checkout FETCH_HEAD
 
       - name: Build review batches
         id: context
         shell: bash
+        env:
+          BASE_REF: ${{ github.base_ref }}
         run: |
           set -euo pipefail
-          git fetch origin ${{ github.base_ref }}
+          git fetch origin "$BASE_REF"
 
           # List changed source files (exclude generated/lock files)
-          git diff --name-only origin/${{ github.base_ref }}..HEAD \
+          git diff --name-only "origin/${BASE_REF}..HEAD" \
             -- ':!Cargo.lock' ':!package-lock.json' ':!*.lock' \
             > /tmp/pr_files.txt
 
           FILE_COUNT=$(wc -l < /tmp/pr_files.txt | tr -d ' ')
-          echo "files_changed=${FILE_COUNT}" >> $GITHUB_OUTPUT
+          echo "files_changed=${FILE_COUNT}" >> "$GITHUB_OUTPUT"
 
           if [ "$FILE_COUNT" -eq 0 ]; then
             echo "No reviewable files changed."
-            echo "diff_size=0" >> $GITHUB_OUTPUT
-            echo "batch_count=0" >> $GITHUB_OUTPUT
+            echo "diff_size=0" >> "$GITHUB_OUTPUT"
+            echo "batch_count=0" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -68,7 +72,7 @@ jobs:
           BATCH_BYTES=0
           TOTAL_LINES=0
           BATCH_FILE="/tmp/pr_batch_001.txt"
-          > "$BATCH_FILE"
+          : > "$BATCH_FILE"
 
            while IFS= read -r file; do
              [ -f "$file" ] || continue
@@ -81,7 +85,7 @@ jobs:
                  grep -v -E "$SECRET_PATTERN" "$file" | grep -v -E "$B64_PATTERN" || true
                else
                  printf '[File too large for full view (%s lines) — showing changed sections only]\n' "$file_lines"
-                 git diff -U50 origin/${{ github.base_ref }}..HEAD -- "$file" \
+                 git diff -U50 "origin/${BASE_REF}..HEAD" -- "$file" \
                    | grep -v -E "$SECRET_PATTERN" \
                    | grep -v -E "$B64_PATTERN" \
                    || true
@@ -99,8 +103,8 @@ jobs:
                BATCH=$((BATCH + 1))
                BATCH_LINES=0
                BATCH_BYTES=0
-               BATCH_FILE="/tmp/pr_batch_$(printf '%03d' $BATCH).txt"
-               > "$BATCH_FILE"
+               BATCH_FILE="/tmp/pr_batch_$(printf '%03d' "$BATCH").txt"
+               : > "$BATCH_FILE"
              fi
 
              cat /tmp/fc_tmp.txt >> "$BATCH_FILE"
@@ -111,8 +115,8 @@ jobs:
 
           rm -f /tmp/fc_tmp.txt
 
-          echo "batch_count=${BATCH}" >> $GITHUB_OUTPUT
-          echo "diff_size=${TOTAL_LINES}" >> $GITHUB_OUTPUT
+          echo "batch_count=${BATCH}" >> "$GITHUB_OUTPUT"
+          echo "diff_size=${TOTAL_LINES}" >> "$GITHUB_OUTPUT"
           echo "Built ${BATCH} batch(es) from ${FILE_COUNT} files (${TOTAL_LINES} total lines)"
 
       - name: Build codebase index
@@ -155,7 +159,7 @@ jobs:
           } > /tmp/codebase_index.txt
 
           INDEX_LINES=$(wc -l < /tmp/codebase_index.txt | tr -d ' ')
-          echo "index_lines=${INDEX_LINES}" >> $GITHUB_OUTPUT
+          echo "index_lines=${INDEX_LINES}" >> "$GITHUB_OUTPUT"
           echo "Built codebase index: ${INDEX_LINES} lines"
 
       - name: Fetch PR comment history
@@ -168,7 +172,7 @@ jobs:
           REPOSITORY: ${{ github.repository }}
         run: |
           set -euo pipefail
-          > /tmp/pr_comments.txt
+          : > /tmp/pr_comments.txt
 
           # Fetch automated review posts (what this action posts each round)
           REVIEWS=$(curl -sf --max-time 30 --connect-timeout 10 \
@@ -194,7 +198,7 @@ jobs:
           } >> /tmp/pr_comments.txt
 
           LINES=$(wc -l < /tmp/pr_comments.txt | tr -d ' ')
-          echo "comment_lines=${LINES}" >> $GITHUB_OUTPUT
+          echo "comment_lines=${LINES}" >> "$GITHUB_OUTPUT"
           echo "Fetched PR history: ${LINES} lines"
 
       - name: Analyze iteratively
@@ -204,6 +208,28 @@ jobs:
         env:
           LITELLM_URL: https://llm.tftsr.com/v1
           LITELLM_API_KEY: ${{ secrets.OLLAMA_API_KEY }}
+          # Explicit output-token budget. MUST be sent: when max_tokens is
+          # omitted the LiteLLM gateway silently applies its own 4096 default,
+          # and bedrock-opus-5 is reasoning-enabled — on the ~170KB review
+          # prompts it spends the entire 4096 on internal reasoning and returns
+          # finish_reason=length with content, reasoning_content and
+          # thinking_blocks all empty. That is exactly how run 6470 failed:
+          # every batch HTTP 200 but "no usable text in any content field".
+          # Probed against the live endpoint with a real 174KB review prompt
+          # (66640 prompt tokens):
+          #   no max_tokens    -> finish=length, completion_tokens=4096,
+          #                       content_len=0 reasoning_len=0 thinking_len=0
+          #   max_tokens=32000 -> finish=stop, completion_tokens=10095,
+          #                       content_len=2021 (complete review)
+          # Ceiling: 100000 accepted; 200000 rejected with
+          #   "maximum tokens ... exceeds the model limit of 128000".
+          # 32000 is chosen deliberately: a real batch needed 10095 completion
+          # tokens, most of it reasoning, so 4096 cannot work and 16000 leaves
+          # thin margin as diffs grow. 32000 gives ~3x headroom over measured
+          # usage while staying far below the 128000 hard ceiling, so future
+          # prompt growth or a model swap with a smaller cap does not turn this
+          # into a hard 400.
+          LLM_MAX_TOKENS: "32000"
           PR_TITLE: ${{ github.event.pull_request.title }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_BODY: ${{ github.event.pull_request.body }}
@@ -211,14 +237,82 @@ jobs:
         run: |
           set -euo pipefail
           CHANGED_FILES=$(tr '\n' ' ' < /tmp/pr_files.txt)
-          > /tmp/pr_all_findings.txt
+          : > /tmp/pr_all_findings.txt
           OVERALL_VERDICT="APPROVE"
+
+          # VERDICT PARSING — line-anchored on the STRUCTURED verdict line, never
+          # a phrase search over the review body.
+          #
+          # This used to be `grep -q "REQUEST CHANGES"` against the whole batch
+          # text. That reads any mention of the phrase as a vote, so a PR whose
+          # code, docs, tests or review prose merely DISCUSSES the phrase gets
+          # escalated. PR #242 hit exactly this: both batches ended in
+          # "**Verdict**: APPROVE", zero WARNINGs, 0 failed and 0 truncated
+          # batches, yet the posted aggregate was REQUEST CHANGES — purely
+          # because the review talked about the string "REQUEST CHANGES". A
+          # review signal that fires on its own vocabulary is noise, and it is
+          # the mirror image of the false-APPROVE the truncation floor exists to
+          # prevent: both make the verdict stop meaning anything.
+          #
+          # So parse only what the prompt actually asks the model to emit (see
+          # the OUTPUT FORMAT block below): a line reading
+          #   **Verdict**: APPROVE | APPROVE WITH COMMENTS | REQUEST CHANGES
+          # Requirements this pattern is built for:
+          #   - FULL-LINE anchoring (^...$) so a phrase inside a sentence, a
+          #     bullet of prose, or a quoted rule can never vote.
+          #   - Tolerant of leading whitespace/bullets: the prompt's own example
+          #     is indented three spaces, and models copy that indentation or
+          #     prefix it with "- ".
+          #   - Tolerant of the "**Verdict:** X" bold variant, of a wholly
+          #     unemphasised "Verdict: X", and of emphasis or a trailing period
+          #     around the value, because those are the shapes models actually
+          #     produce. Being generous HERE is safe (still full-line anchored)
+          #     and matters: a missed genuine REQUEST CHANGES line would
+          #     recreate the silent-approval bug, which is the strictly worse
+          #     direction to err in. The label itself is still required, so
+          #     "**Overall Verdict**: X" (the aggregate footer this workflow
+          #     writes) does NOT match and cannot feed itself back in.
+          # Fenced code blocks are stripped before matching, so a review that
+          # quotes an example verdict line (as any review OF this workflow will)
+          # cannot vote with it either.
+          # Matching is per batch, against that batch's own $BATCH_REVIEW text —
+          # not against the accumulated /tmp/pr_all_findings.txt — so the
+          # "## Batch N of M" headers, banners and footers the aggregation adds
+          # around each batch cannot interfere with the anchoring.
+          # TAIL: the verdict VALUE may be followed by trailing rationale, which
+          #     models routinely emit: "**Verdict**: REQUEST CHANGES — three
+          #     blockers below", "... (see BLOCKER 1)", "..., blocking on the
+          #     schema". The original tail only tolerated emphasis chars, a
+          #     quote, a period and whitespace, so every one of those genuine
+          #     BLOCKING lines failed the full-line match, contributed NOTHING to
+          #     aggregation, and left OVERALL_VERDICT at its initial "APPROVE" —
+          #     i.e. the anchoring fix itself reintroduced the silent-approval
+          #     bug for exactly the reviews that must not be silently approved.
+          #     So the tail is permissive, but SEPARATOR-GATED: any trailing text
+          #     must begin with a NON-ALPHANUMERIC character. That is what keeps
+          #     "APPROVE" from matching an APPROVE-prefixed WORD while still
+          #     allowing "— ...", "(...)" and ", ..." continuations.
+          #   - `[#>]*` absorbs ATX-heading and blockquote markers: models
+          #     routinely render the verdict as `### **Verdict**: X` or quote it
+          #     as `> **Verdict**: X`. Without it those lines vote for nothing
+          #     and the aggregate silently stays APPROVE — the same
+          #     silent-approval miss as the over-tight tail above. Safe for the
+          #     same reason: the `Verdict` label and the full-line anchors are
+          #     unchanged, so prose still cannot vote and `Overall Verdict`
+          #     (even quoted as `> Overall Verdict:`) still cannot match, so the
+          #     footer cannot feed itself back in. It can only raise, never lower.
+          VERDICT_RE_HEAD='^[[:space:]]*[#>]*[[:space:]]*[-*+]?[[:space:]]*[*_]*Verdict[*_]*[[:space:]]*:[*_`"[:space:]]*'
+          VERDICT_RE_TAIL='([^[:alnum:]].*)?$'
           BATCH_SUCCESS=0
           BATCH_FAILED=0
+          BATCH_TRUNCATED=0
 
           for i in $(seq 1 "$BATCH_COUNT"); do
-            BATCH_FILE="/tmp/pr_batch_$(printf '%03d' $i).txt"
+            BATCH_FILE="/tmp/pr_batch_$(printf '%03d' "$i").txt"
             [ -f "$BATCH_FILE" ] || continue
+            # Reset per-batch state: under `set -u` an unset banner from a
+            # previous iteration would either leak or abort the job.
+            TRUNCATION_BANNER=""
 
             # Build the prompt for this batch
             {
@@ -308,9 +402,10 @@ jobs:
             } > /tmp/prompt_batch.txt
 
             jq -cn \
-              --arg model "qwen3.5-122b-think" \
+              --arg model "bedrock-opus-5" \
+              --argjson max_tokens "${LLM_MAX_TOKENS}" \
               --rawfile content /tmp/prompt_batch.txt \
-              '{model: $model, messages: [{role: "user", content: $content}], stream: false}' \
+              '{model: $model, messages: [{role: "user", content: $content}], stream: false, max_tokens: $max_tokens}' \
               > /tmp/body.json
 
             echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] PR #${PR_NUMBER} - Batch ${i}/${BATCH_COUNT} ($(wc -c < /tmp/body.json) bytes)..."
@@ -360,9 +455,108 @@ jobs:
               continue
             fi
 
-            BATCH_REVIEW=$(jq -r '.choices[0].message.content // empty' /tmp/llm_response.json)
+            # Extract the reply text. bedrock-opus-5 is reasoning-enabled: the
+            # assistant text may arrive in .content, in .reasoning_content, or in
+            # .thinking_blocks[].thinking (and Bedrock also mirrors it under
+            # provider_specific_fields.reasoningContentBlocks[].reasoningText.text).
+            # Reading only .content misreports a valid 200 response as empty, so
+            # fall back through every field and take the first non-blank one.
+            BATCH_REVIEW=$(jq -r 'def ne: if type=="string" and test("\\S") then . else empty end; [ (.choices[0].message.content? | ne), (.choices[0].message.reasoning_content? | ne), ([.choices[0].message.thinking_blocks[]?.thinking? | ne] | join("\n\n") | ne), ([.choices[0].message.provider_specific_fields?.reasoningContentBlocks[]?.reasoningText?.text? | ne] | join("\n\n") | ne) ] | first // empty' /tmp/llm_response.json)
+
+            # OUTPUT TRUNCATION is its own failure mode, distinct from "the text
+            # arrived in an unexpected field". finish_reason=length means the
+            # model hit the output-token cap; with a reasoning model that can
+            # happen BEFORE it emits any visible prose, so the response looks
+            # identical to an empty one. Name it explicitly and print the cap in
+            # force, so nobody re-diagnoses this as a response-shape problem
+            # again (that was the wrong conclusion the first time round).
+            FINISH_REASON=$(jq -r '.choices[0].finish_reason // "?"' /tmp/llm_response.json 2>/dev/null || echo "?")
+            if [ "$FINISH_REASON" = "length" ]; then
+              echo "ERROR: Batch ${i} OUTPUT TRUNCATED — the model hit its output-token cap (max_tokens=${LLM_MAX_TOKENS}) before finishing."
+              # VERDICT POLICY ON TRUNCATION — why this is not just a log line:
+              # the aggregate verdict is derived by grepping the returned text
+              # for "REQUEST CHANGES" / "APPROVE WITH COMMENTS". A truncated
+              # reply is cut off at an arbitrary point, and the "**Verdict**"
+              # line is the LAST thing the prompt asks for — so a batch that
+              # was about to say REQUEST CHANGES contributes NOTHING to
+              # aggregation and OVERALL_VERDICT silently stays at its initial
+              # "APPROVE". A review that never finished would then be posted
+              # as a clean approval, with the only trace in job logs nobody
+              # reads. That is exactly the "coverage loss hidden behind green"
+              # failure this workflow refuses to accept elsewhere.
+              #
+              # Policy: truncation makes a clean APPROVE unreachable. We floor
+              # the aggregate at "APPROVE WITH COMMENTS" (never downgrading a
+              # REQUEST CHANGES already recorded by another batch) rather than
+              # forcing REQUEST CHANGES, because we do not know what the
+              # missing text said — asserting blocking findings we never saw
+              # would be its own fabrication. "APPROVE WITH COMMENTS" is the
+              # honest signal: not clean, needs human eyes.
+              #
+              # The count and the floor are applied HERE, before the
+              # empty/partial split, so they apply to BOTH truncation shapes.
+              # Truncation with ZERO visible text (the shape production run
+              # 6470 actually hit) is the worst case, not the mild one: it
+              # loses the batch entirely. When that landed inside the
+              # partial-text arm only, such a batch was counted as merely
+              # "failed", the footer reported "0 truncated", and the verdict
+              # stayed a clean APPROVE — the exact silent-approval outcome this
+              # policy exists to prevent. BATCH_SUCCESS/BATCH_FAILED
+              # accounting is deliberately untouched below: a zero-text batch
+              # is still a failed batch, it is now also a counted truncated one.
+              BATCH_TRUNCATED=$((BATCH_TRUNCATED + 1))
+              if [ "$OVERALL_VERDICT" = "APPROVE" ]; then
+                OVERALL_VERDICT="APPROVE WITH COMMENTS"
+              fi
+              if [ -z "$BATCH_REVIEW" ]; then
+                echo "       No visible text was produced at all: the whole ${LLM_MAX_TOKENS}-token budget went to internal reasoning."
+                echo "       This is NOT a response-shape/extraction problem — raise LLM_MAX_TOKENS (model ceiling is 128000) or shrink MAX_BATCH_BYTES so batches ask for less."
+                # No banner here: there is no batch body to attach it to. The
+                # empty-text path below emits its own BATCH_NOTE naming the cap.
+              else
+                echo "       Partial review recovered (${#BATCH_REVIEW} chars); findings for this batch may be incomplete."
+                echo "       Raise LLM_MAX_TOKENS (model ceiling is 128000) if this recurs."
+                # The banner carries the same warning into the POSTED review
+                # body so the incompleteness is visible to reviewers, not only
+                # to whoever opens the job log.
+                TRUNCATION_BANNER="> **:warning: INCOMPLETE REVIEW — OUTPUT TRUNCATED.** The model hit its output-token cap (max_tokens=${LLM_MAX_TOKENS}) partway through this batch, so the text below is cut off and its findings and verdict are incomplete. Absence of findings here does NOT mean this batch is clean. Treat this batch as unreviewed and re-run or review it manually."
+              fi
+              # Deliberately NOT auto-retried with a smaller input. A silent
+              # re-split would review fewer files while still reporting the
+              # batch as successful, which hides coverage loss — worse than a
+              # loudly-labelled failure. With max_tokens=32000 against an
+              # observed 10095 completion tokens on a 174KB prompt there is ~3x
+              # headroom, and MAX_BATCH_BYTES already caps input at 400000, so
+              # truncation should mean "tune the cap", not "quietly review less".
+            fi
+
             if [ -z "$BATCH_REVIEW" ]; then
-              echo "ERROR: Empty content in batch ${i} response"
+              if [ "$FINISH_REASON" = "length" ]; then
+                echo "ERROR: Batch ${i} produced no review text because the output cap was hit (see above)"
+              else
+                echo "ERROR: Batch ${i} response contained no usable text in any content field"
+              fi
+              # Diagnostics only — key NAMES, field lengths and finish_reason.
+              # Never the raw body: it echoes reviewed source code and could
+              # carry secrets. Same scrubbing rationale as the HTTP error path.
+              jq -r '{finish_reason: (.choices[0].finish_reason // "?"), top_keys: (keys? // [] | join(",")), message_keys: (.choices[0].message? | if type=="object" then keys|join(",") else "<none>" end), content_len: ((.choices[0].message.content? // "") | tostring | length), reasoning_len: ((.choices[0].message.reasoning_content? // "") | tostring | length), thinking_blocks: ((.choices[0].message.thinking_blocks? // []) | length), thinking_len: ([(.choices[0].message.thinking_blocks[]?.thinking? // "") | length] | add // 0)} | to_entries | map("\(.key)=\(.value)") | join(" ")' \
+                /tmp/llm_response.json 2>/dev/null \
+                || echo "(could not inspect response shape)"
+              # Non-fatal: record the gap and keep reviewing the other batches.
+              # The job only fails if EVERY batch came back empty (checked below).
+              if [ "$FINISH_REASON" = "length" ]; then
+                BATCH_NOTE="Review unavailable — the LLM hit its output-token cap (max_tokens=${LLM_MAX_TOKENS}) before producing any review text."
+              else
+                BATCH_NOTE="Review unavailable — LLM returned no usable text for this batch."
+              fi
+              {
+                echo "## Batch ${i} of ${BATCH_COUNT}"
+                echo ""
+                echo "$BATCH_NOTE"
+                echo ""
+                echo "---"
+                echo ""
+              } >> /tmp/pr_all_findings.txt
               BATCH_FAILED=$((BATCH_FAILED + 1))
               continue
             fi
@@ -370,19 +564,65 @@ jobs:
             echo "Batch ${i} review length: ${#BATCH_REVIEW} chars"
             BATCH_SUCCESS=$((BATCH_SUCCESS + 1))
 
-            # Track harshest verdict across batches
-            if echo "$BATCH_REVIEW" | grep -q "REQUEST CHANGES"; then
+            # Track harshest verdict across batches.
+            #
+            # Strip fenced code blocks first: a review OF this workflow (or of
+            # any docs/tests that document the verdict vocabulary) will quote
+            # example verdict lines, and a quoted example must not cast a vote.
+            # Everything else is left byte-for-byte so the ^...$ anchors below
+            # see the model's real line structure.
+            FENCE_RE='^[[:space:]]*(```|~~~)'
+            BATCH_VERDICT_TEXT=$(
+              in_fence=0
+              while IFS= read -r vline; do
+                if [[ "$vline" =~ $FENCE_RE ]]; then
+                  in_fence=$((1 - in_fence))
+                  continue
+                fi
+                if [ "$in_fence" -eq 0 ]; then
+                  printf '%s\n' "$vline"
+                fi
+              done <<< "$BATCH_REVIEW"
+              :
+            )
+            # Check ORDER is load-bearing, and so is the absence of a
+            # bare-APPROVE branch. With the separator-gated tail, a bare
+            # "APPROVE" pattern also matches "APPROVE WITH COMMENTS" (the
+            # " WITH COMMENTS" is now legal trailing text), so the checks run
+            # harshest-first: REQUEST CHANGES, then APPROVE WITH COMMENTS. There
+            # is deliberately NO `elif ... APPROVE -> OVERALL_VERDICT=APPROVE`
+            # arm: OVERALL_VERDICT starts at "APPROVE" and this block only ever
+            # ESCALATES it, so aggregation is monotonic — a later batch saying
+            # plain APPROVE can never soften a REQUEST CHANGES (or an AWC)
+            # already recorded by an earlier batch. Do not add a bare-APPROVE
+            # assignment here; it would make the review's verdict depend on
+            # batch order. Pinned by the xbatch-monotonic-* guards in
+            # scripts/validate-pr-review-extraction.sh.
+            if printf '%s\n' "$BATCH_VERDICT_TEXT" \
+                 | grep -Eqi -- "${VERDICT_RE_HEAD}REQUEST[[:space:]]+CHANGES${VERDICT_RE_TAIL}"; then
               OVERALL_VERDICT="REQUEST CHANGES"
-            elif echo "$BATCH_REVIEW" | grep -q "APPROVE WITH COMMENTS" && [ "$OVERALL_VERDICT" != "REQUEST CHANGES" ]; then
+            elif printf '%s\n' "$BATCH_VERDICT_TEXT" \
+                   | grep -Eqi -- "${VERDICT_RE_HEAD}APPROVE[[:space:]]+WITH[[:space:]]+COMMENTS${VERDICT_RE_TAIL}" \
+                 && [ "$OVERALL_VERDICT" != "REQUEST CHANGES" ]; then
               OVERALL_VERDICT="APPROVE WITH COMMENTS"
             fi
 
             if [ "$BATCH_COUNT" -eq 1 ]; then
-              echo "$BATCH_REVIEW" >> /tmp/pr_all_findings.txt
+              {
+                if [ -n "$TRUNCATION_BANNER" ]; then
+                  echo "$TRUNCATION_BANNER"
+                  echo ""
+                fi
+                echo "$BATCH_REVIEW"
+              } >> /tmp/pr_all_findings.txt
             else
               {
                 echo "## Batch ${i} of ${BATCH_COUNT}"
                 echo ""
+                if [ -n "$TRUNCATION_BANNER" ]; then
+                  echo "$TRUNCATION_BANNER"
+                  echo ""
+                fi
                 echo "$BATCH_REVIEW"
                 echo ""
                 echo "---"
@@ -402,9 +642,23 @@ jobs:
           # Assemble final review
           if [ "$BATCH_COUNT" -eq 1 ]; then
             cp /tmp/pr_all_findings.txt /tmp/pr_review.txt
+            # A single truncated batch has no aggregate footer of its own, and
+            # its own "**Verdict**" line was cut off — so state the forced
+            # verdict explicitly rather than letting a headless review read as
+            # an approval.
+            if [ "$BATCH_TRUNCATED" -gt 0 ]; then
+              {
+                echo ""
+                echo "---"
+                echo ""
+                echo "**Overall Verdict**: ${OVERALL_VERDICT}"
+                echo ""
+                echo "_Output was truncated, so this review is incomplete and cannot be a clean APPROVE._"
+              } >> /tmp/pr_review.txt
+            fi
           else
             {
-              echo "_This PR was reviewed in ${BATCH_COUNT} batches (${BATCH_FAILED} batch(es) failed)._"
+              echo "_This PR was reviewed in ${BATCH_COUNT} batches (${BATCH_FAILED} batch(es) failed, ${BATCH_TRUNCATED} truncated)._"
               echo ""
               cat /tmp/pr_all_findings.txt
               echo "---"
@@ -412,6 +666,9 @@ jobs:
               echo "**Overall Verdict**: ${OVERALL_VERDICT}"
               echo ""
               echo "_Overall verdict reflects the most critical finding across all batches._"
+              if [ "$BATCH_TRUNCATED" -gt 0 ]; then
+                echo "_${BATCH_TRUNCATED} batch(es) were truncated mid-review, so the verdict cannot be a clean APPROVE — see the truncation warnings above._"
+              fi
             } > /tmp/pr_review.txt
           fi
 

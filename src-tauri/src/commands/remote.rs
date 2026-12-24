@@ -24,6 +24,10 @@ pub fn list_remote_connections(
     app_state: State<'_, AppState>,
     filter: Option<String>,
 ) -> Result<Vec<RemoteConnectionSummary>, String> {
+    crate::licensing::guard::require(
+        &app_state,
+        crate::licensing::guard::Entitlement::RemoteDesktop,
+    )?;
     let conn = app_state.db.lock().unwrap();
 
     let filter_struct = RemoteConnectionFilter {
@@ -45,6 +49,10 @@ pub fn get_remote_connection(
     app_state: State<'_, AppState>,
     id: String,
 ) -> Result<RemoteConnectionSummary, String> {
+    crate::licensing::guard::require(
+        &app_state,
+        crate::licensing::guard::Entitlement::RemoteDesktop,
+    )?;
     let conn = app_state.db.lock().unwrap();
 
     db_get(&conn, &id).map_err(|e| {
@@ -59,6 +67,10 @@ pub fn create_remote_connection(
     app_state: State<'_, AppState>,
     new_conn: NewRemoteConnection,
 ) -> Result<RemoteConnectionSummary, String> {
+    crate::licensing::guard::require(
+        &app_state,
+        crate::licensing::guard::Entitlement::RemoteDesktop,
+    )?;
     let conn = app_state.db.lock().unwrap();
 
     let connection = db_create(&conn, &new_conn).map_err(|e| {
@@ -89,6 +101,10 @@ pub fn update_remote_connection(
     id: String,
     update: RemoteConnectionUpdate,
 ) -> Result<RemoteConnectionSummary, String> {
+    crate::licensing::guard::require(
+        &app_state,
+        crate::licensing::guard::Entitlement::RemoteDesktop,
+    )?;
     let conn = app_state.db.lock().unwrap();
 
     db_update(&conn, &id, &update).map_err(|e| {
@@ -100,6 +116,10 @@ pub fn update_remote_connection(
 /// Delete a remote connection
 #[tauri::command]
 pub fn delete_remote_connection(app_state: State<'_, AppState>, id: String) -> Result<(), String> {
+    crate::licensing::guard::require(
+        &app_state,
+        crate::licensing::guard::Entitlement::RemoteDesktop,
+    )?;
     let conn = app_state.db.lock().unwrap();
 
     db_delete(&conn, &id).map_err(|e| {
@@ -119,10 +139,21 @@ pub async fn start_rdp_session(
     connection_id: String,
     password: Option<String>,
 ) -> Result<RdpSession, String> {
+    crate::licensing::guard::require(
+        &app_state,
+        crate::licensing::guard::Entitlement::RemoteDesktop,
+    )?;
     info!("Starting RDP session for connection: {}", connection_id);
 
     // Get the full connection details, SSH credentials, and stored RDP password.
-    let (connection, ssh_password, ssh_private_key, ssh_key_passphrase, stored_rdp_password) = {
+    let (
+        connection,
+        ssh_password,
+        ssh_private_key,
+        ssh_key_passphrase,
+        stored_rdp_password,
+        jump_config,
+    ) = {
         let conn = app_state.db.lock().unwrap();
         let connection = get_remote_connection_full(&conn, &connection_id)
             .map_err(|e| format!("Failed to get connection: {}", e))?;
@@ -130,7 +161,35 @@ pub async fn start_rdp_session(
             .map_err(|e| format!("Failed to get SSH credentials: {}", e))?;
         let stored_rdp_pw = get_remote_rdp_password(&conn, &connection_id)
             .map_err(|e| format!("Failed to get RDP credentials: {}", e))?;
-        (connection, ssh_pw, ssh_key, ssh_pass, stored_rdp_pw)
+
+        // Resolve whether this connection's SSH tunnel should route through
+        // the app-wide global jump server (WARNING #2 in the PR review: the
+        // RDP/VNC "use global jump server" switch was previously a
+        // complete no-op -- neither persisted nor wired into the actual
+        // tunnel establishment).
+        let jump_server_cfg = crate::remote::jump_server::load(&conn)
+            .map_err(|e| format!("Failed to load jump server config: {e}"))?;
+        let jump_server_available = jump_server_cfg
+            .as_ref()
+            .map(|c| c.enabled && c.is_configured())
+            .unwrap_or(false);
+        let jump_config = if crate::remote::jump_server::should_use_jump_server(
+            Some(connection.use_global_jump_server),
+            jump_server_available,
+        ) {
+            jump_server_cfg.as_ref().map(|c| c.to_ssh_tunnel_config())
+        } else {
+            None
+        };
+
+        (
+            connection,
+            ssh_pw,
+            ssh_key,
+            ssh_pass,
+            stored_rdp_pw,
+            jump_config,
+        )
     };
 
     // Prefer an explicitly supplied password; otherwise use the stored one.
@@ -156,6 +215,7 @@ pub async fn start_rdp_session(
             ssh_password,
             ssh_private_key,
             ssh_key_passphrase,
+            jump_config,
         )
         .map_err(|e| format!("Failed to create RDP session: {}", e))?;
 
@@ -187,6 +247,10 @@ pub async fn start_rdp_session(
 /// Stop an RDP session
 #[tauri::command]
 pub fn stop_rdp_session(app_state: State<'_, AppState>, session_id: String) -> Result<(), String> {
+    crate::licensing::guard::require(
+        &app_state,
+        crate::licensing::guard::Entitlement::RemoteDesktop,
+    )?;
     info!("Stopping RDP session: {}", session_id);
 
     let rdp_manager = app_state.rdp_manager.lock().unwrap();
@@ -205,6 +269,10 @@ pub fn get_rdp_session(
     app_state: State<'_, AppState>,
     session_id: String,
 ) -> Result<Option<RdpSession>, String> {
+    crate::licensing::guard::require(
+        &app_state,
+        crate::licensing::guard::Entitlement::RemoteDesktop,
+    )?;
     let rdp_manager = app_state.rdp_manager.lock().unwrap();
     let session = rdp_manager.get_session(&session_id);
     Ok(session)
@@ -218,6 +286,10 @@ pub async fn resize_rdp_session(
     width: u32,
     height: u32,
 ) -> Result<(), String> {
+    crate::licensing::guard::require(
+        &app_state,
+        crate::licensing::guard::Entitlement::RemoteDesktop,
+    )?;
     let rdp_manager = {
         let guard = app_state.rdp_manager.lock().unwrap();
         (*guard).clone()
@@ -238,6 +310,10 @@ pub fn get_rdp_diagnostics(
     app_state: State<'_, AppState>,
     session_id: String,
 ) -> Result<RdpDiagnostics, String> {
+    crate::licensing::guard::require(
+        &app_state,
+        crate::licensing::guard::Entitlement::RemoteDesktop,
+    )?;
     let rdp_manager = app_state.rdp_manager.lock().unwrap();
 
     rdp_manager

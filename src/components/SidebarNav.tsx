@@ -1,6 +1,8 @@
 import { NavLink, useLocation } from "react-router-dom";
-import { ChevronDown, ChevronRight } from "lucide-react";
+import { ChevronDown, ChevronRight, Lock } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
+import { useEntitlement } from "@/hooks/useEntitlement";
+import type { EntitlementCode } from "@/lib/entitlements";
 
 export interface NavItem {
   /** Stable identifier used to track expand/collapse state — not a route. */
@@ -10,6 +12,16 @@ export interface NavItem {
   label: string;
   icon?: LucideIcon;
   children?: NavItem[];
+  /** When set, a lock badge shows if the license doesn't carry this code.
+   * Cosmetic — the route wrapper and Rust guards do the real gating. */
+  entitlement?: EntitlementCode;
+}
+
+/** Trailing lock badge for a nav item whose entitlement is missing. */
+function NavLockBadge({ code }: { code: EntitlementCode }) {
+  const { entitled, loading } = useEntitlement(code);
+  if (loading || entitled) return null;
+  return <Lock className="ml-auto h-3 w-3 shrink-0 text-muted-foreground/60" />;
 }
 
 interface SidebarNavProps {
@@ -63,11 +75,16 @@ export function SidebarNav({
               >
                 {item.icon && <item.icon className="w-4 h-4 shrink-0" />}
                 {!collapsed && <span>{item.label}</span>}
+                {!collapsed && item.entitlement && (
+                  <span className="ml-auto">
+                    <NavLockBadge code={item.entitlement} />
+                  </span>
+                )}
                 {!collapsed &&
                   (isExpanded ? (
-                    <ChevronDown className="w-3 h-3 ml-auto" />
+                    <ChevronDown className={`w-3 h-3 ${item.entitlement ? "" : "ml-auto"}`} />
                   ) : (
-                    <ChevronRight className="w-3 h-3 ml-auto" />
+                    <ChevronRight className={`w-3 h-3 ${item.entitlement ? "" : "ml-auto"}`} />
                   ))}
               </button>
               {!collapsed && isExpanded && (
@@ -96,6 +113,7 @@ export function SidebarNav({
               depth > 0 && <span className="w-4 h-4 shrink-0" />
             )}
             {!collapsed && <span>{item.label}</span>}
+            {!collapsed && item.entitlement && <NavLockBadge code={item.entitlement} />}
           </NavLink>
         );
       })}

@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "@/lib/invoke";
 
 // ─── Types matching Rust backend models ───────────────────────────────────────
 
@@ -257,6 +257,7 @@ export interface AppSettings {
   default_model: string;
   ollama_url: string;
   debug_logging_enabled: boolean;
+  pii_enabled_patterns: Record<string, boolean>;
 }
 
 // ─── TriageMessage (for UI store, not a DB type) ──────────────────────────────
@@ -291,6 +292,15 @@ export const chatMessageCmd = (
   });
 
 export const listProvidersCmd = () => invoke<ProviderInfo[]>("list_providers");
+
+/**
+ * Dynamically fetch the live list of models available to a provider config
+ * (using its API key/URL), via the provider's own discovery endpoint.
+ * Rejects for providers/formats with no discovery endpoint (e.g. Custom
+ * REST) — callers should catch and fall back to a static list or free text.
+ */
+export const listProviderModelsCmd = (providerConfig: ProviderConfig) =>
+  invoke<string[]>("list_provider_models", { providerConfig });
 
 // ─── Analysis / PII commands ──────────────────────────────────────────────────
 
@@ -646,6 +656,7 @@ export interface UpdateCheckResult {
   updateAvailable: boolean;
   currentVersion: string;
   latestVersion: string;
+  channel: "stable" | "beta";
   releaseUrl: string;
   releaseNotes: string;
 }
@@ -713,7 +724,31 @@ export interface KubeconfigInfo {
   context: string;
   cluster_url?: string;
   is_active: boolean;
+  /** Set for entries imported from disk; absent for manual uploads. */
+  source_path?: string | null;
 }
+
+export interface KubeconfigSyncSettings {
+  watch_dir: string | null;
+  verify_certificates: boolean;
+}
+
+export interface KubeconfigSyncSummary {
+  added: number;
+  updated: number;
+  removed: number;
+}
+
+export const getKubeconfigSyncSettingsCmd = () =>
+  invoke<KubeconfigSyncSettings>("get_kubeconfig_sync_settings");
+
+export const setKubeconfigWatchDirCmd = (dir: string | null) =>
+  invoke<void>("set_kubeconfig_watch_dir", { dir });
+
+export const setKubeconfigVerifyCertificatesCmd = (enabled: boolean) =>
+  invoke<void>("set_kubeconfig_verify_certificates", { enabled });
+
+export const syncKubeconfigsCmd = () => invoke<KubeconfigSyncSummary>("sync_kubeconfigs");
 
 export interface CommandExecution {
   id: string;
@@ -1543,12 +1578,13 @@ export const listCustomResourcesCmd = (clusterId: string, group: string, version
 // ─── PTY Terminal Commands ────────────────────────────────────────────────────
 
 export interface PtySessionInfo {
-  session_id: string;
+  id: string;
   cluster_id: string;
   namespace: string;
-  pod_name: string;
-  container_name: string | null;
-  session_type: "exec" | "attach";
+  pod: string;
+  container: string | null;
+  session_type: "exec" | "attach" | "shell";
+  created_at: string;
 }
 
 export const startPtyExecSessionCmd = (
@@ -1578,6 +1614,12 @@ export const startPtyAttachSessionCmd = (
     container: containerName,
   });
 
+export const startPtyShellSessionCmd = (kubeconfigId?: string, cwd?: string) =>
+  invoke<string>("start_pty_shell_session", {
+    kubeconfigId: kubeconfigId ?? null,
+    cwd: cwd ?? null,
+  });
+
 export const sendPtyStdinCmd = (sessionId: string, data: string) =>
   // The backend command expects `data: Vec<u8>`, so the string must be encoded
   // to a UTF-8 byte sequence. Sending a raw string makes serde reject it with
@@ -1594,6 +1636,23 @@ export const terminatePtySessionCmd = (sessionId: string) =>
   invoke<void>("terminate_pty_session", { sessionId });
 
 export const listPtySessionsCmd = () => invoke<PtySessionInfo[]>("list_pty_sessions", {});
+
+// ─── Local Terminal Tool (Feature 2) ────────────────────────────────────────
+//
+// Generic, non-Kubernetes-scoped local-machine terminal. `shellChoice` is
+// only meaningful on Windows and must be exactly "cmd" or "powershell" (the
+// backend allowlists it); pass `undefined` on Linux/macOS.
+export type WindowsShellChoice = "cmd" | "powershell";
+
+export const startLocalTerminalSessionCmd = (
+  shellChoice?: WindowsShellChoice,
+  cwd?: string
+) =>
+  invoke<string>("start_local_terminal_session", {
+    shellChoice: shellChoice ?? null,
+    cwd: cwd ?? null,
+  });
+
 
 // ─── Metrics ─────────────────────────────────────────────────────────────────
 
@@ -1652,6 +1711,10 @@ export interface RemoteConnection {
   quality: number;
   auto_resize: boolean;
   stretch_to_fill: boolean;
+  // Opt-in to routing this connection's SSH tunnel through the app-wide
+  // global jump server (Settings > Global Jump Server). See
+  // `should_use_jump_server` on the backend for the exact opt-in semantics.
+  use_global_jump_server: boolean;
   // Metadata
   created_at: string;
   updated_at: string;
@@ -1684,6 +1747,7 @@ export interface NewRemoteConnection {
   quality?: number;
   auto_resize: boolean;
   stretch_to_fill: boolean;
+  use_global_jump_server?: boolean;
 }
 
 export interface RemoteConnectionUpdate {
@@ -1708,6 +1772,7 @@ export interface RemoteConnectionUpdate {
   quality?: number;
   auto_resize?: boolean;
   stretch_to_fill?: boolean;
+  use_global_jump_server?: boolean;
 }
 
 export interface RemoteCredentials {
@@ -1831,6 +1896,11 @@ export interface DatabaseConnection {
   ssh_port?: number;
   ssh_username?: string;
   ssh_auth_method?: 'password' | 'key';
+  // Opt-in to routing this connection's SSH tunnel through the app-wide
+  // global jump server. Returned by `list_database_connections`; the form
+  // seeds its checkbox from this and only defaults to `true` for new
+  // connections.
+  use_global_jump_server?: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -1848,7 +1918,7 @@ export interface QueryResult {
     nullable: boolean;
     primary_key: boolean;
   }>;
-  rows: any[][];
+  rows: unknown[][];
   total_rows: number;
   execution_time_ms: number;
 }
@@ -2004,7 +2074,8 @@ export const establishDbSshTunnelCmd = (
   ssh_auth_method: 'password' | 'key',
   ssh_password?: string,
   ssh_private_key?: string,
-  ssh_key_passphrase?: string
+  ssh_key_passphrase?: string,
+  use_global_jump_server?: boolean
 ) =>
   invoke<ConnectionTestResult>("establish_db_ssh_tunnel", {
     params: {
@@ -2016,6 +2087,7 @@ export const establishDbSshTunnelCmd = (
       ssh_password,
       ssh_private_key,
       ssh_key_passphrase,
+      use_global_jump_server,
     },
   });
 
@@ -2250,14 +2322,14 @@ export const exportQueryResultsCmd = (
 export const previewCsvFileCmd = (filePath: string, limit: number) =>
   invoke<{
     columns: string[];
-    rows: any[][];
+    rows: unknown[][];
     totalRows: number;
   }>("preview_csv_file", { filePath, limit });
 
 export const previewJsonFileCmd = (filePath: string, limit: number) =>
   invoke<{
     columns: string[];
-    rows: any[][];
+    rows: unknown[][];
     totalRows: number;
   }>("preview_json_file", { filePath, limit });
 
@@ -2318,3 +2390,79 @@ export interface ExplainResult {
 
 export const explainQueryCmd = (connectionId: string, query: string) =>
   invoke<ExplainResult>("explain_query", { connectionId: connectionId, query });
+
+// ─── Licensing ───────────────────────────────────────────────────────────────
+// Mirrors the Rust `LicenseState` enum (src-tauri/src/licensing/mod.rs), which
+// serializes with `#[serde(tag = "type")]` -- each variant is a `type` literal
+// discriminant plus its own fields.
+
+export type LicenseState =
+  | { type: "Unlicensed" }
+  | { type: "ValidOnline"; entitlements: string[]; machines_used: number; machines_max: number | null }
+  | { type: "ValidOffline"; entitlements: string[]; expiry: string | null }
+  | { type: "Grace"; entitlements: string[]; expires_at: string }
+  | { type: "Locked"; reason: string };
+
+export const activateLicenseCmd = (key: string) =>
+  invoke<LicenseState>("activate_license", { key });
+
+export const importOfflineLicenseCmd = (certText: string) =>
+  invoke<LicenseState>("import_offline_license", { certText: certText });
+
+export const licenseStatusCmd = () => invoke<LicenseState>("license_status");
+
+export const deactivateLicenseCmd = () => invoke<void>("deactivate_license");
+
+/** Whether the backend enforces licensing for this build. Debug builds and
+ * release builds compiled `--no-default-features` return `false`, so the UI
+ * can skip all lock badges/upsell panels — the Rust guards are authoritative
+ * either way; this is purely a UX affordance. */
+export const licenseEnforcementEnabledCmd = () =>
+  invoke<boolean>("license_enforcement_enabled");
+
+// ─── Global Jump Server (SSH bastion) ───────────────────────────────────────
+
+/** Redacted view of the global jump server config -- secrets are never
+ * returned as plaintext, only `has_*` booleans indicating whether one is
+ * stored, so this can be held safely in React state / persisted stores
+ * without ever risking a plaintext secret round-tripping through
+ * localStorage. Mirrors `commands::jump_server::JumpServerConfigView`. */
+export interface JumpServerConfigView {
+  enabled: boolean;
+  hostname: string;
+  port: number;
+  username: string;
+  has_password: boolean;
+  private_key_path: string | null;
+  has_private_key_data: boolean;
+  has_key_passphrase: boolean;
+}
+
+/** Wire shape for saving the jump server config. Secret fields use
+ * "unchanged unless specified" sentinel semantics matching the backend
+ * (`remote::jump_server::JumpServerSaveInput` /
+ * `remote::jump_server::merge_secrets`):
+ * - omit the field (`undefined`) -> keep whatever secret is already stored.
+ * - `""` (empty string) -> explicitly clear the stored secret.
+ * - non-empty string -> set/replace the stored secret.
+ * This means the frontend never needs to hold or resend a previously-saved
+ * secret just to leave it alone. */
+export interface JumpServerSaveInput {
+  enabled: boolean;
+  hostname: string;
+  port: number;
+  username: string;
+  password?: string;
+  private_key_path?: string;
+  private_key_data?: string;
+  key_passphrase?: string;
+}
+
+export const loadJumpServerConfigCmd = () =>
+  invoke<JumpServerConfigView | null>("load_jump_server_config");
+
+export const saveJumpServerConfigCmd = (input: JumpServerSaveInput) =>
+  invoke<void>("save_jump_server_config", { input });
+
+export const testJumpServerConnectionCmd = () =>
+  invoke<string>("test_jump_server_connection");

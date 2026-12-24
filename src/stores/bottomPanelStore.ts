@@ -6,6 +6,7 @@ import { persist } from "zustand/middleware";
 export enum BottomPanelTabType {
   POD_LOGS = "POD_LOGS",
   TERMINAL = "TERMINAL",
+  LOCAL_TERMINAL = "LOCAL_TERMINAL",
   EDIT_RESOURCE = "EDIT_RESOURCE",
   CREATE_RESOURCE = "CREATE_RESOURCE",
   INSTALL_CHART = "INSTALL_CHART",

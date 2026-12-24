@@ -493,7 +493,13 @@ pub async fn detect_pii(
     let content =
         std::fs::read_to_string(&file_path).map_err(|_| "Failed to read log file content")?;
 
-    let detector = PiiDetector::new();
+    let pii_enabled_patterns = state
+        .settings
+        .lock()
+        .map_err(|e| e.to_string())?
+        .pii_enabled_patterns
+        .clone();
+    let detector = PiiDetector::from_enabled(&pii_enabled_patterns);
     let spans = detector.detect(&content);
 
     // Store PII spans in the database for later use
@@ -537,14 +543,23 @@ const MAX_TEXT_SCAN_BYTES: usize = 32 * 1024; // 32 KB
 /// Scan arbitrary text for PII without creating any database records.
 /// Used by the backend before sending typed chat messages to AI providers.
 #[tauri::command]
-pub async fn scan_text_for_pii(text: String) -> Result<PiiDetectionResult, String> {
+pub async fn scan_text_for_pii(
+    text: String,
+    state: State<'_, AppState>,
+) -> Result<PiiDetectionResult, String> {
     if text.len() > MAX_TEXT_SCAN_BYTES {
         return Err(format!(
             "Text too large for inline PII scan ({} bytes; limit {MAX_TEXT_SCAN_BYTES})",
             text.len()
         ));
     }
-    let detector = PiiDetector::new();
+    let pii_enabled_patterns = state
+        .settings
+        .lock()
+        .map_err(|e| e.to_string())?
+        .pii_enabled_patterns
+        .clone();
+    let detector = PiiDetector::from_enabled(&pii_enabled_patterns);
     let spans = detector.detect(&text);
     let total_pii_found = spans.len();
     Ok(PiiDetectionResult {

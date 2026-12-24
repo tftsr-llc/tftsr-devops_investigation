@@ -1,6 +1,6 @@
 // Database Connection Manager Page
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { Button, Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui';
 import { Plus, RefreshCw, Trash2, Edit, TestTube } from 'lucide-react';
 import { ConnectionForm, type ConnectionFormData } from '@/components/Database/ConnectionForm';
@@ -23,11 +23,7 @@ export function ConnectionManager() {
   const [editingConnection, setEditingConnection] = useState<DatabaseConnection | null>(null);
   const [testingId, setTestingId] = useState<string | null>(null);
 
-  useEffect(() => {
-    loadConnections();
-  }, []);
-
-  async function loadConnections() {
+  const loadConnections = useCallback(async () => {
     setLoading(true);
     try {
       const conns = await listDatabaseConnectionsCmd();
@@ -38,7 +34,11 @@ export function ConnectionManager() {
     } finally {
       setLoading(false);
     }
-  }
+  }, [setConnections]);
+
+  useEffect(() => {
+    loadConnections();
+  }, [loadConnections]);
 
   const handleCreate = async (data: ConnectionFormData) => {
     try {
@@ -95,7 +95,8 @@ export function ConnectionManager() {
       data.ssh_auth_method || 'password',
       data.ssh_auth_method === 'password' ? data.ssh_password : undefined,
       data.ssh_auth_method === 'key' ? data.ssh_private_key : undefined,
-      data.ssh_auth_method === 'key' ? data.ssh_key_passphrase : undefined
+      data.ssh_auth_method === 'key' ? data.ssh_key_passphrase : undefined,
+      data.use_global_jump_server
     );
 
     if (!result.success) {

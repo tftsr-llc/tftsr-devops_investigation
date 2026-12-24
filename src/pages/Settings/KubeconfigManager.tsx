@@ -1,4 +1,7 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
+import { KubeconfigSyncCard } from '@/components/Kubernetes/KubeconfigSyncCard';
+import { useKubeconfigsChanged } from '@/hooks/useKubeconfigsChanged';
+import { isConnectable } from '@/lib/kubeconfigs';
 import { Upload, Check, Trash2, FileCode, FlaskConical } from 'lucide-react';
 import { Button, Card, CardHeader, CardTitle, CardContent, Badge } from '@/components/ui';
 import {
@@ -20,18 +23,20 @@ export default function KubeconfigManager() {
   const [testResult, setTestResult] = useState<{ id: string; output: string } | null>(null);
   const [testingId, setTestingId] = useState<string | null>(null);
 
-  const loadConfigs = async () => {
+  const loadConfigs = useCallback(async () => {
     try {
       const data = await listKubeconfigsCmd();
       setConfigs(data);
     } catch (err) {
       setError(String(err));
     }
-  };
+  }, []);
+
+  useKubeconfigsChanged(loadConfigs);
 
   useEffect(() => {
     loadConfigs();
-  }, []);
+  }, [loadConfigs]);
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -172,6 +177,8 @@ export default function KubeconfigManager() {
         </CardContent>
       </Card>
 
+      <KubeconfigSyncCard onChanged={loadConfigs} />
+
       {/* Configs List */}
       <Card>
         <CardHeader>
@@ -211,6 +218,12 @@ export default function KubeconfigManager() {
                         <div>
                           <span className="font-medium">Context:</span> {config.context}
                         </div>
+                        {config.source_path && (
+                          <div>
+                            <span className="font-medium">File:</span>{' '}
+                            <span>{config.source_path}</span>
+                          </div>
+                        )}
                         {config.cluster_url && (
                           <div>
                             <span className="font-medium">Cluster:</span> {config.cluster_url}
@@ -224,8 +237,12 @@ export default function KubeconfigManager() {
                         variant="outline"
                         size="sm"
                         onClick={() => handleTestConnection(config.id)}
-                        disabled={testingId === config.id}
-                        title="Test kubectl connection"
+                        disabled={testingId === config.id || !isConnectable(config)}
+                        title={
+                          isConnectable(config)
+                            ? 'Test kubectl connection'
+                            : 'Activate this imported entry to test it'
+                        }
                       >
                         <FlaskConical className="h-4 w-4 mr-1" />
                         {testingId === config.id ? 'Testing…' : 'Test'}
@@ -278,7 +295,7 @@ export default function KubeconfigManager() {
           <ul className="list-disc list-inside space-y-1 ml-2">
             <li>Upload your cluster's kubeconfig file (usually ~/.kube/config)</li>
             <li>Multiple clusters can be configured and switched between</li>
-            <li>The active configuration is used for kubectl commands</li>
+            <li>The active configuration is the default for kubectl commands — AI chat can also target any saved cluster by name (e.g. "check pods on PLAT2")</li>
             <li>All kubeconfig files are encrypted using AES-256-GCM</li>
             <li>Use the <strong>Test</strong> button to diagnose connection issues</li>
           </ul>

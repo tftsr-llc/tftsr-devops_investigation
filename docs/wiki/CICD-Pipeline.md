@@ -34,9 +34,9 @@ Node.js, Rust toolchain, cross-compilers) so that CI jobs skip package installat
 
 | Image tag | Used by jobs | Contents |
 |-----------|-------------|----------|
-| `tftsr-linux-amd64:rust1.89-node22` | `rust-fmt-check`, `rust-clippy`, `rust-tests`, `build-linux-amd64` | Rust 1.89 + rustfmt + clippy + Tauri amd64 libs + Node.js 22 |
-| `tftsr-windows-cross:rust1.89-node22` | `build-windows-amd64` | Rust 1.89 + mingw-w64 + NSIS + Node.js 22 |
-| `tftsr-linux-arm64:rust1.89-node22` | `build-linux-arm64` | Rust 1.89 + aarch64 cross-toolchain + arm64 multiarch libs + Node.js 22 |
+| `tftsr-linux-amd64:rust1.98-node22` | `rust-fmt-check`, `rust-clippy`, `rust-tests`, `build-linux-amd64` | Rust 1.98 + rustfmt + clippy + Tauri amd64 libs + Node.js 22 |
+| `tftsr-windows-cross:rust1.98-node22` | `build-windows-amd64` | Rust 1.98 + mingw-w64 + NSIS + Node.js 22 |
+| `tftsr-linux-arm64:rust1.98-node22` | `build-linux-arm64` | Rust 1.98 + aarch64 cross-toolchain + arm64 multiarch libs + Node.js 22 |
 
 Full image paths follow the pattern `${GITEA_REGISTRY}/sarman/<tag>` where `GITEA_REGISTRY`
 is configured in the act_runner environment.
@@ -52,8 +52,8 @@ is configured in the act_runner environment.
 
 ### Bumping the Rust toolchain version
 
-When upgrading the Rust version used in CI (e.g. 1.89 → 1.90), all of the following must
-be updated in a single PR and the images **must be built before** the PR is merged:
+When upgrading the Rust version used in CI (e.g. `<OLD>` → `<NEW>`), all of the following
+must be updated in a single PR and the images **must be built before** the PR is merged:
 
 1. `.docker/Dockerfile.linux-amd64` — `FROM rust:<VER>-slim`
 2. `.docker/Dockerfile.windows-cross` — `FROM rust:<VER>-slim`
@@ -61,6 +61,9 @@ be updated in a single PR and the images **must be built before** the PR is merg
 4. `.gitea/workflows/build-images.yml` — `docker build -t` and `docker push` tag lines
 5. `.gitea/workflows/release-beta.yml` — `container: image:` lines
 6. `.gitea/workflows/auto-tag.yml` — `container: image:` lines
+7. `.gitea/workflows/test.yml` — `container: image:` lines
+8. This page (`docs/wiki/CICD-Pipeline.md`) — the builder-image table, Test Pipeline, and
+   Release Pipeline sections
 
 **Before merging the PR:**
 - Manually dispatch `build-images.yml` on the `beta` branch via the Gitea Actions UI:
@@ -142,7 +145,7 @@ Pipeline jobs (run in parallel):
 ```
 
 **Docker images used:**
-- `tftsr-linux-amd64:rust1.89-node22` (from internal registry) — Rust steps
+- `tftsr-linux-amd64:rust1.98-node22` (from internal registry) — Rust steps
 - `node:22-alpine` — Frontend steps
 
 ---
@@ -156,15 +159,15 @@ Release jobs are executed in the same workflow and depend on `autotag` completio
 
 ```
 Jobs (run in parallel after autotag):
-  build-linux-amd64   → image: tftsr-linux-amd64:rust1.89-node22
+  build-linux-amd64   → image: tftsr-linux-amd64:rust1.98-node22
                          → cargo tauri build (x86_64-unknown-linux-gnu)
                          → {.deb, .rpm, .AppImage} uploaded to Gitea release
                          → fails fast if no Linux artifacts are produced
-  build-windows-amd64 → image: tftsr-windows-cross:rust1.89-node22
+  build-windows-amd64 → image: tftsr-windows-cross:rust1.98-node22
                          → cargo tauri build (x86_64-pc-windows-gnu) via mingw-w64
                          → {.exe, .msi} uploaded to Gitea release
                          → fails fast if no Windows artifacts are produced
-  build-linux-arm64   → image: tftsr-linux-arm64:rust1.89-node22 (ubuntu:22.04-based)
+  build-linux-arm64   → image: tftsr-linux-arm64:rust1.98-node22 (ubuntu:22.04-based)
                          → cargo tauri build (aarch64-unknown-linux-gnu)
                          → {.deb, .rpm, .AppImage} uploaded to Gitea release
                          → fails fast if no Linux artifacts are produced
@@ -426,6 +429,28 @@ The project ships two update channels:
 |----------|---------|---------|
 | `auto-tag.yml` | push to `master` | Stable release, wiki sync, CHANGELOG committed back to master |
 | `release-beta.yml` | push to `beta` | Pre-release, no wiki sync |
+| `sync-beta.yml` | push to `master` | Merges `master` into `beta` so `beta` never falls behind — internal to Gitea only, unrelated to the GitHub mirror below |
+
+### GitHub mirror sync — removed for v4.0.0
+
+`sync-outbound.yml`, `sync-inbound.yml`, and `release-mirror-github.yml` (a
+bidirectional Gitea⇄GitHub sync with the public mirror `msicie/apollo_nxt-trcaa`) were
+**permanently removed** starting with v4.0.0: this repo now carries proprietary
+licensing-adjacent code (`src-tauri/src/licensing/`) that must never reach that public
+mirror. The sync engine scripts they called (`scripts/sync/reconcile.sh`,
+`mirror_prs.sh`, `test_reconcile.sh`) and their GitHub-side workflow reference copies
+(`scripts/sync/github/gitea-sync-notify.yml`, `release-beta.yml`) were removed in the
+same change, since they have no remaining caller.
+
+**Manual follow-up required outside this repo's push access**: the GitHub-side
+workflows deployed at `msicie/apollo_nxt-trcaa`'s `.github/workflows/` —
+`gitea-sync-notify.yml` and `release-beta.yml` — still exist on GitHub and need to be
+removed there directly (`gh workflow disable` or delete via the GitHub UI/API), since
+that repo's `.github/` directory was never part of the sync surface itself and this
+repo has no push access to it.
+
+`sync-beta.yml` (above) is unaffected — it is a purely internal Gitea `master → beta`
+merge with no GitHub involvement at all.
 
 ### Beta tag numbering
 

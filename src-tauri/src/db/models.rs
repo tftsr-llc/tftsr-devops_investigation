@@ -693,6 +693,11 @@ pub struct RemoteConnection {
     pub quality: u32,
     pub auto_resize: bool,
     pub stretch_to_fill: bool,
+    // Opt-in to routing this connection's SSH tunnel through the app-wide
+    // global jump server (see `remote::jump_server`) instead of connecting
+    // directly to `ssh_hostname:ssh_port`. Mirrors the same-named column on
+    // `database_connections` -- see `should_use_jump_server`.
+    pub use_global_jump_server: bool,
     // Metadata
     pub created_at: String,
     pub updated_at: String,
@@ -700,7 +705,13 @@ pub struct RemoteConnection {
 }
 
 /// Input for creating a new remote connection
-#[derive(Debug, Clone, Serialize, Deserialize)]
+///
+/// `Debug` is implemented manually (never derived) to redact `password`,
+/// `ssh_password`, `ssh_key_data`, and `ssh_key_passphrase` -- this struct
+/// carries real plaintext credentials straight off the IPC boundary before
+/// they're ever encrypted, matching `SshTunnelConfig`'s redaction pattern
+/// in `remote/ssh_tunnel.rs`.
+#[derive(Clone, Serialize, Deserialize)]
 pub struct NewRemoteConnection {
     pub name: String,
     pub protocol: RemoteProtocol,
@@ -727,6 +738,46 @@ pub struct NewRemoteConnection {
     pub quality: Option<u32>,
     pub auto_resize: bool,
     pub stretch_to_fill: bool,
+    /// Opt-in to routing this connection's SSH tunnel through the app-wide
+    /// global jump server. `None` defaults to "on" when a jump server is
+    /// configured and enabled -- see `remote::jump_server::should_use_jump_server`.
+    #[serde(default)]
+    pub use_global_jump_server: Option<bool>,
+}
+
+impl std::fmt::Debug for NewRemoteConnection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let redacted = |opt: &Option<String>| match opt {
+            Some(_) => "Some(<redacted>)",
+            None => "None",
+        };
+        f.debug_struct("NewRemoteConnection")
+            .field("name", &self.name)
+            .field("protocol", &self.protocol)
+            .field("hostname", &self.hostname)
+            .field("port", &self.port)
+            .field("username", &self.username)
+            .field("password", &"<redacted>")
+            .field("domain", &self.domain)
+            .field("ssh_enabled", &self.ssh_enabled)
+            .field("ssh_hostname", &self.ssh_hostname)
+            .field("ssh_port", &self.ssh_port)
+            .field("ssh_username", &self.ssh_username)
+            .field("ssh_password", &redacted(&self.ssh_password))
+            .field("ssh_key_data", &redacted(&self.ssh_key_data))
+            .field("ssh_key_passphrase", &redacted(&self.ssh_key_passphrase))
+            .field("resolution", &self.resolution)
+            .field("color_depth", &self.color_depth)
+            .field("clipboard_sync", &self.clipboard_sync)
+            .field("drive_redirect", &self.drive_redirect)
+            .field("multi_monitor", &self.multi_monitor)
+            .field("compression", &self.compression)
+            .field("quality", &self.quality)
+            .field("auto_resize", &self.auto_resize)
+            .field("stretch_to_fill", &self.stretch_to_fill)
+            .field("use_global_jump_server", &self.use_global_jump_server)
+            .finish()
+    }
 }
 
 /// Update for an existing remote connection
@@ -753,6 +804,8 @@ pub struct RemoteConnectionUpdate {
     pub quality: Option<u32>,
     pub auto_resize: Option<bool>,
     pub stretch_to_fill: Option<bool>,
+    /// `Some(v)` sets the opt-in flag to `v`; `None` leaves it unchanged.
+    pub use_global_jump_server: Option<bool>,
 }
 
 /// Lightweight summary for listing remote connections
@@ -843,7 +896,11 @@ impl RemoteCredentials {
 }
 
 /// Input for creating remote credentials
-#[derive(Debug, Clone, Serialize, Deserialize)]
+///
+/// `Debug` is implemented manually (never derived) to redact secret material
+/// -- all four fields hold real plaintext credentials before encryption,
+/// matching `SshTunnelConfig`'s redaction pattern in `remote/ssh_tunnel.rs`.
+#[derive(Clone, Serialize, Deserialize)]
 pub struct NewRemoteCredentials {
     pub connection_id: String,
     pub rdp_password: Option<String>,
@@ -852,13 +909,47 @@ pub struct NewRemoteCredentials {
     pub ssh_key_passphrase: Option<String>,
 }
 
+impl std::fmt::Debug for NewRemoteCredentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let redacted = |opt: &Option<String>| match opt {
+            Some(_) => "Some(<redacted>)",
+            None => "None",
+        };
+        f.debug_struct("NewRemoteCredentials")
+            .field("connection_id", &self.connection_id)
+            .field("rdp_password", &redacted(&self.rdp_password))
+            .field("ssh_password", &redacted(&self.ssh_password))
+            .field("ssh_key", &redacted(&self.ssh_key))
+            .field("ssh_key_passphrase", &redacted(&self.ssh_key_passphrase))
+            .finish()
+    }
+}
+
 /// Update for existing remote credentials
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+///
+/// `Debug` is implemented manually (never derived) -- same rationale as
+/// [`NewRemoteCredentials`].
+#[derive(Clone, Serialize, Deserialize, Default)]
 pub struct RemoteCredentialsUpdate {
     pub rdp_password: Option<String>,
     pub ssh_password: Option<String>,
     pub ssh_key: Option<String>,
     pub ssh_key_passphrase: Option<String>,
+}
+
+impl std::fmt::Debug for RemoteCredentialsUpdate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let redacted = |opt: &Option<String>| match opt {
+            Some(_) => "Some(<redacted>)",
+            None => "None",
+        };
+        f.debug_struct("RemoteCredentialsUpdate")
+            .field("rdp_password", &redacted(&self.rdp_password))
+            .field("ssh_password", &redacted(&self.ssh_password))
+            .field("ssh_key", &redacted(&self.ssh_key))
+            .field("ssh_key_passphrase", &redacted(&self.ssh_key_passphrase))
+            .finish()
+    }
 }
 
 // ─── Database Management ────────────────────────────────────────────────────
@@ -884,6 +975,10 @@ pub struct DatabaseConnection {
     pub ssh_port: Option<u16>,
     pub ssh_username: Option<String>,
     pub ssh_auth_method: Option<String>, // "password" or "key"
+    /// Opt-in to routing this connection's SSH tunnel through the app-wide
+    /// global jump server instead of connecting directly to `ssh_hostname`.
+    /// New connections default to `true`; see `should_use_jump_server`.
+    pub use_global_jump_server: bool,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -918,6 +1013,7 @@ impl DatabaseConnection {
             ssh_port: None,
             ssh_username: None,
             ssh_auth_method: None,
+            use_global_jump_server: true,
             created_at: now.clone(),
             updated_at: now,
         }
@@ -979,4 +1075,80 @@ pub struct QueryBookmark {
     pub tags: Option<String>,
     pub description: Option<String>,
     pub created_at: String,
+}
+
+#[cfg(test)]
+mod secret_redaction_tests {
+    use super::*;
+
+    #[test]
+    fn new_remote_connection_debug_redacts_secrets() {
+        let conn = NewRemoteConnection {
+            name: "prod-rdp".to_string(),
+            protocol: RemoteProtocol::Rdp,
+            hostname: "10.0.0.5".to_string(),
+            port: 3389,
+            username: Some("admin".to_string()),
+            password: "plaintext-rdp-pw".to_string(),
+            domain: None,
+            ssh_enabled: true,
+            ssh_hostname: Some("bastion.example.com".to_string()),
+            ssh_port: Some(22),
+            ssh_username: Some("jump".to_string()),
+            ssh_password: Some("plaintext-ssh-pw".to_string()),
+            ssh_key_data: Some("PRIVATE-KEY-BLOB".to_string()),
+            ssh_key_passphrase: Some("plaintext-passphrase".to_string()),
+            resolution: None,
+            color_depth: None,
+            clipboard_sync: None,
+            drive_redirect: None,
+            multi_monitor: None,
+            compression: None,
+            quality: None,
+            auto_resize: true,
+            stretch_to_fill: false,
+            use_global_jump_server: None,
+        };
+        let rendered = format!("{conn:?}");
+        assert!(!rendered.contains("plaintext-rdp-pw"));
+        assert!(!rendered.contains("plaintext-ssh-pw"));
+        assert!(!rendered.contains("PRIVATE-KEY-BLOB"));
+        assert!(!rendered.contains("plaintext-passphrase"));
+        assert!(rendered.contains("<redacted>"));
+        assert!(rendered.contains("bastion.example.com"));
+    }
+
+    #[test]
+    fn new_remote_credentials_debug_redacts_secrets() {
+        let creds = NewRemoteCredentials {
+            connection_id: "conn-1".to_string(),
+            rdp_password: Some("plaintext-rdp-pw".to_string()),
+            ssh_password: Some("plaintext-ssh-pw".to_string()),
+            ssh_key: Some("PRIVATE-KEY-BLOB".to_string()),
+            ssh_key_passphrase: Some("plaintext-passphrase".to_string()),
+        };
+        let rendered = format!("{creds:?}");
+        assert!(!rendered.contains("plaintext-rdp-pw"));
+        assert!(!rendered.contains("plaintext-ssh-pw"));
+        assert!(!rendered.contains("PRIVATE-KEY-BLOB"));
+        assert!(!rendered.contains("plaintext-passphrase"));
+        assert!(rendered.contains("<redacted>"));
+        assert!(rendered.contains("conn-1"));
+    }
+
+    #[test]
+    fn remote_credentials_update_debug_redacts_secrets() {
+        let update = RemoteCredentialsUpdate {
+            rdp_password: Some("plaintext-rdp-pw".to_string()),
+            ssh_password: Some("plaintext-ssh-pw".to_string()),
+            ssh_key: Some("PRIVATE-KEY-BLOB".to_string()),
+            ssh_key_passphrase: Some("plaintext-passphrase".to_string()),
+        };
+        let rendered = format!("{update:?}");
+        assert!(!rendered.contains("plaintext-rdp-pw"));
+        assert!(!rendered.contains("plaintext-ssh-pw"));
+        assert!(!rendered.contains("PRIVATE-KEY-BLOB"));
+        assert!(!rendered.contains("plaintext-passphrase"));
+        assert!(rendered.contains("<redacted>"));
+    }
 }

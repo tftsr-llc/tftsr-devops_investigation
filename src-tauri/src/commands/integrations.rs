@@ -24,6 +24,10 @@ pub async fn test_confluence_connection(
     app_handle: tauri::AppHandle,
     app_state: State<'_, AppState>,
 ) -> Result<ConnectionResult, String> {
+    crate::licensing::guard::require(
+        &app_state,
+        crate::licensing::guard::Entitlement::Integrations,
+    )?;
     // Try to get fresh cookies from persistent webview
     let cookies = get_fresh_cookies_from_webview("confluence", &app_handle, &app_state).await?;
 
@@ -125,7 +129,9 @@ pub async fn publish_to_confluence(
     _doc_id: String,
     _space_key: String,
     _parent_page_id: Option<String>,
+    state: tauri::State<'_, AppState>,
 ) -> Result<PublishResult, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Integrations)?;
     Err("Integrations available in v0.2. Please update to the latest version.".to_string())
 }
 
@@ -136,6 +142,10 @@ pub async fn test_servicenow_connection(
     app_handle: tauri::AppHandle,
     app_state: State<'_, AppState>,
 ) -> Result<ConnectionResult, String> {
+    crate::licensing::guard::require(
+        &app_state,
+        crate::licensing::guard::Entitlement::Integrations,
+    )?;
     // Try to get fresh cookies from persistent webview
     let cookies = get_fresh_cookies_from_webview("servicenow", &app_handle, &app_state).await?;
 
@@ -202,7 +212,9 @@ pub async fn test_servicenow_connection(
 pub async fn create_servicenow_incident(
     _issue_id: String,
     _config: serde_json::Value,
+    state: tauri::State<'_, AppState>,
 ) -> Result<TicketResult, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Integrations)?;
     Err("Integrations available in v0.2. Please update to the latest version.".to_string())
 }
 
@@ -213,6 +225,10 @@ pub async fn test_azuredevops_connection(
     app_handle: tauri::AppHandle,
     app_state: State<'_, AppState>,
 ) -> Result<ConnectionResult, String> {
+    crate::licensing::guard::require(
+        &app_state,
+        crate::licensing::guard::Entitlement::Integrations,
+    )?;
     // Try to get fresh cookies from persistent webview
     let cookies = get_fresh_cookies_from_webview("azuredevops", &app_handle, &app_state).await?;
 
@@ -282,6 +298,10 @@ pub async fn create_azuredevops_workitem(
     config: serde_json::Value,
     app_state: State<'_, AppState>,
 ) -> Result<TicketResult, String> {
+    crate::licensing::guard::require(
+        &app_state,
+        crate::licensing::guard::Entitlement::Integrations,
+    )?;
     // Extract optional configuration values from the config payload.
     // The frontend may pass: base_url, work_item_type, severity. All have safe defaults.
     let base_url = config
@@ -404,6 +424,10 @@ pub async fn initiate_oauth(
     service: String,
     app_state: State<'_, AppState>,
 ) -> Result<OAuthInitResponse, String> {
+    crate::licensing::guard::require(
+        &app_state,
+        crate::licensing::guard::Entitlement::Integrations,
+    )?;
     // Start callback server if not already running
     let server_already_running = {
         let shutdown = CALLBACK_SERVER_SHUTDOWN.lock().map_err(|e| e.to_string())?;
@@ -439,6 +463,7 @@ pub async fn initiate_oauth(
         let pty_sessions = app_state.pty_sessions.clone();
         let proxmox_clusters = app_state.proxmox_clusters.clone();
         let rdp_manager = app_state.rdp_manager.clone();
+        let license_state = app_state.license_state.clone();
 
         tokio::spawn(async move {
             let db_pool_manager = Arc::new(tokio::sync::Mutex::new(
@@ -460,6 +485,9 @@ pub async fn initiate_oauth(
                 proxmox_clusters,
                 rdp_manager,
                 db_pool_manager,
+                license_state,
+                team: Arc::new(crate::team::TeamRuntime::new()),
+                offload: Arc::new(crate::audit_offload::OffloadRuntime::new()),
             };
             while let Some(callback) = callback_rx.recv().await {
                 tracing::info!("Received OAuth callback for state: {}", callback.state);
@@ -655,6 +683,10 @@ pub async fn handle_oauth_callback(
     state_key: String,
     app_state: State<'_, AppState>,
 ) -> Result<(), String> {
+    crate::licensing::guard::require(
+        &app_state,
+        crate::licensing::guard::Entitlement::Integrations,
+    )?;
     // Retrieve verifier from temporary state
     let verifier = {
         let mut oauth_state = OAUTH_STATE
@@ -855,6 +887,10 @@ pub async fn authenticate_with_webview(
     app_handle: tauri::AppHandle,
     app_state: State<'_, AppState>,
 ) -> Result<WebviewAuthResponse, String> {
+    crate::licensing::guard::require(
+        &app_state,
+        crate::licensing::guard::Entitlement::Integrations,
+    )?;
     let webview_id = format!("{service}-auth");
 
     // Check if window already exists
@@ -966,6 +1002,10 @@ pub async fn extract_cookies_from_webview(
     app_handle: tauri::AppHandle,
     app_state: State<'_, AppState>,
 ) -> Result<ConnectionResult, String> {
+    crate::licensing::guard::require(
+        &app_state,
+        crate::licensing::guard::Entitlement::Integrations,
+    )?;
     // Get the webview window
     let webview_window = app_handle
         .get_webview_window(&webview_id)
@@ -1022,12 +1062,27 @@ pub async fn extract_cookies_from_webview(
 
 // ─── Manual Token Authentication (Token Mode) ───────────────────────────────
 
-#[derive(Debug, Serialize, Deserialize)]
+/// `Debug` is implemented manually (never derived) to redact `token` --
+/// this struct carries the raw plaintext API key/PAT straight off the IPC
+/// boundary, matching `SshTunnelConfig`'s redaction pattern in
+/// `remote/ssh_tunnel.rs`.
+#[derive(Clone, Serialize, Deserialize)]
 pub struct TokenAuthRequest {
     pub service: String,
     pub token: String,
     pub token_type: String, // "Bearer", "Basic", "api_token"
     pub base_url: String,
+}
+
+impl std::fmt::Debug for TokenAuthRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TokenAuthRequest")
+            .field("service", &self.service)
+            .field("token", &"<redacted>")
+            .field("token_type", &self.token_type)
+            .field("base_url", &self.base_url)
+            .finish()
+    }
 }
 
 /// Store a manually provided token (API key, PAT, etc.)
@@ -1037,6 +1092,10 @@ pub async fn save_manual_token(
     request: TokenAuthRequest,
     app_state: State<'_, AppState>,
 ) -> Result<ConnectionResult, String> {
+    crate::licensing::guard::require(
+        &app_state,
+        crate::licensing::guard::Entitlement::Integrations,
+    )?;
     // Validate token by testing connection
     let test_result = match request.service.as_str() {
         "confluence" => {
@@ -1320,6 +1379,10 @@ pub async fn save_integration_config(
     config: IntegrationConfig,
     app_state: State<'_, AppState>,
 ) -> Result<(), String> {
+    crate::licensing::guard::require(
+        &app_state,
+        crate::licensing::guard::Entitlement::Integrations,
+    )?;
     let db = app_state
         .db
         .lock()
@@ -1349,6 +1412,10 @@ pub async fn get_integration_config(
     service: String,
     app_state: State<'_, AppState>,
 ) -> Result<Option<IntegrationConfig>, String> {
+    crate::licensing::guard::require(
+        &app_state,
+        crate::licensing::guard::Entitlement::Integrations,
+    )?;
     let db = app_state
         .db
         .lock()
@@ -1379,6 +1446,10 @@ pub async fn get_integration_config(
 pub async fn get_all_integration_configs(
     app_state: State<'_, AppState>,
 ) -> Result<Vec<IntegrationConfig>, String> {
+    crate::licensing::guard::require(
+        &app_state,
+        crate::licensing::guard::Entitlement::Integrations,
+    )?;
     let db = app_state
         .db
         .lock()
@@ -1415,6 +1486,10 @@ pub async fn add_ado_comment(
     app_handle: tauri::AppHandle,
     app_state: State<'_, AppState>,
 ) -> Result<String, String> {
+    crate::licensing::guard::require(
+        &app_state,
+        crate::licensing::guard::Entitlement::Integrations,
+    )?;
     // Get ADO configuration
     let (org_url, _project_name) = {
         let db = app_state
@@ -1453,4 +1528,23 @@ pub async fn add_ado_comment(
         &comment_text,
     )
     .await
+}
+
+#[cfg(test)]
+mod secret_redaction_tests {
+    use super::*;
+
+    #[test]
+    fn token_auth_request_debug_redacts_token() {
+        let req = TokenAuthRequest {
+            service: "servicenow".to_string(),
+            token: "plaintext-api-token".to_string(),
+            token_type: "Bearer".to_string(),
+            base_url: "https://acme.service-now.com".to_string(),
+        };
+        let rendered = format!("{req:?}");
+        assert!(!rendered.contains("plaintext-api-token"));
+        assert!(rendered.contains("<redacted>"));
+        assert!(rendered.contains("servicenow"));
+    }
 }

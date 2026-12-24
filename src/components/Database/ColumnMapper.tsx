@@ -58,8 +58,6 @@ export function ColumnMapper({
       </div>
 
       {mappings.map((mapping, index) => {
-        const targetCol = targetColumns.find((col) => col.name === mapping.targetColumn);
-
         return (
           <div key={index} className="grid grid-cols-[1fr,auto,1fr] gap-4 items-center">
             <div className="p-2 bg-muted rounded font-mono text-sm">

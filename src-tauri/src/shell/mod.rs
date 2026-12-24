@@ -5,9 +5,11 @@ pub mod classifier;
 pub mod executor;
 pub mod helm;
 pub mod kubeconfig;
+pub mod kubeconfig_sync;
 pub mod kubectl;
 pub mod pty;
 pub mod session;
+pub mod session_kubeconfig;
 
 #[cfg(test)]
 mod tests;
