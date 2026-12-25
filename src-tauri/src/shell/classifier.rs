@@ -383,6 +383,10 @@ const KUBECTL_SAFE_BOOL_FLAGS: &[&str] = &[
 ];
 
 /// kubectl flags that take a value and are equally harmless.
+/// Selector flags whose value may be quoted, in `--flag value` and `--flag=value` form.
+const KUBECTL_SELECTOR_FLAGS: &[&str] = &["--field-selector", "--selector", "-l"];
+const KUBECTL_SELECTOR_HEADS: &[&str] = &["--field-selector=", "--selector=", "-l=", "-l"];
+
 const KUBECTL_SAFE_VALUE_FLAGS: &[&str] = &[
     "--api-group",
     "--api-version",
@@ -644,6 +648,54 @@ fn is_safe_kubectl_value(flag: &str, value: &str) -> bool {
     true
 }
 
+/// Whole words that only discard or merge standard streams. They cannot create, read
+/// or write a file, so they do not change what a command is allowed to do.
+const SAFE_REDIRECTS: &[&str] = &["2>/dev/null", "2>&1", ">/dev/null", "1>/dev/null"];
+
+/// `command` without its safe redirects. A redirect counts only as a whole
+/// unquoted word (start of text or after whitespace, followed by whitespace or the
+/// end), so a word that merely contains one, or a quoted copy, is left alone.
+fn strip_safe_redirects(command: &str) -> String {
+    let mut out = String::with_capacity(command.len());
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    let mut at_word_start = true;
+    let mut i = 0;
+    while i < command.len() {
+        let rest = &command[i..];
+        let ch = rest.chars().next().unwrap_or(' ');
+        if quote.is_none() && !escaped && at_word_start {
+            if let Some(tok) = SAFE_REDIRECTS.iter().find(|t| {
+                rest.starts_with(**t)
+                    && rest[t.len()..]
+                        .chars()
+                        .next()
+                        .is_none_or(|c| c.is_whitespace())
+            }) {
+                i += tok.len();
+                at_word_start = false;
+                continue;
+            }
+        }
+        out.push(ch);
+        i += ch.len_utf8();
+        let was_escaped = escaped;
+        if escaped {
+            escaped = false;
+        } else if ch == '\\' && quote != Some('\'') {
+            escaped = true;
+        } else if let Some(q) = quote {
+            if ch == q {
+                quote = None;
+            }
+        } else if ch == '"' || ch == '\'' {
+            quote = Some(ch);
+        }
+        at_word_start = quote.is_none() && !was_escaped && !escaped && ch.is_whitespace();
+    }
+    out
+}
+
 /// The shell splits `-o jsonpath='{range .items[*]}{.a}{end}'` on spaces, and a quoted value
 /// would otherwise be refused outright (quotes can hide a flag). A quote is accepted only as
 /// the opening of an output-format value (`jsonpath=`, `go-template=`, ...), it must close,
@@ -659,12 +711,20 @@ fn merge_quoted_output_templates(args: &[String]) -> Option<Vec<String>> {
         }
         let at = word.find(['"', '\''])?;
         let (head, rest) = word.split_at(at);
+        // A selector value may be quoted so it can hold spaces, `!`, `=` and commas;
+        // the same quote rules as output templates apply (closed, no quote, backslash,
+        // `$` or backtick inside).
+        let selector_head = KUBECTL_SELECTOR_HEADS.contains(&head)
+            || (head.is_empty()
+                && out
+                    .last()
+                    .is_some_and(|w: &String| KUBECTL_SELECTOR_FLAGS.contains(&w.as_str())));
         let value_head = head
             .strip_prefix("--output=")
             .or_else(|| head.strip_prefix("-o="))
             .or_else(|| head.strip_prefix("-o"))
             .unwrap_or(head);
-        if !KUBECTL_SAFE_OUTPUT_PREFIXES.contains(&value_head) {
+        if !selector_head && !KUBECTL_SAFE_OUTPUT_PREFIXES.contains(&value_head) {
             return None;
         }
         let quote = rest.chars().next()?;
@@ -990,6 +1050,14 @@ impl CommandClassifier {
     }
 
     pub fn classify(&self, command: &str) -> ClassificationResult {
+        // Safe stream redirects (`2>/dev/null`, `2>&1`) are not analysed as redirects.
+        // Not on Windows: `cmd` has no `/dev/null` and would open a real file.
+        let stripped = if cfg!(windows) {
+            command.to_string()
+        } else {
+            strip_safe_redirects(command)
+        };
+        let command = stripped.as_str();
         let mut risk_factors = Vec::new();
 
         // Check for command substitution
@@ -1834,6 +1902,74 @@ mod tests {
     }
 
     #[test]
+    fn test_discarding_stderr_keeps_read_only_kubectl_on_tier1() {
+        assert_tier(
+            CommandTier::Tier1,
+            &[
+                "kubectl get pods 2>/dev/null",
+                "kubectl get pods -A 2>&1",
+                "kubectl get pods >/dev/null 2>&1",
+                "kubectl get pods -n longhorn-system -o wide --field-selector='status.phase!=Running' 2>/dev/null || echo \"No longhorn-system namespace or no non-running pods\"",
+                "kubectl get pods --field-selector 'status.phase!=Running'",
+                "kubectl get pods -l 'app=nginx'",
+                "kubectl get pods --selector='app in (a,b)'",
+                "kubectl get pods -n x 2>&1 | grep -v Running",
+            ],
+        );
+    }
+
+    #[test]
+    fn test_only_exact_safe_redirects_are_ignored() {
+        assert_tier(
+            CommandTier::Tier2,
+            &[
+                // Writes to a real file or reads one.
+                "kubectl get pods 2>/tmp/err",
+                "kubectl get pods 2>>/dev/null.bak",
+                "kubectl get pods >/dev/nullx",
+                "kubectl get pods 2>/dev/null/../../tmp/x",
+                "kubectl get pods 2>&1x",
+                "kubectl get pods &>/tmp/x",
+                "kubectl get pods <input",
+                // Glued to another word, so the shell reads a different redirect.
+                "kubectl get pods>/tmp/x 2>/dev/null",
+                "kubectl get pods 12>/dev/null",
+                // Inside quotes it is text, and the real redirect still counts.
+                "kubectl get pods > /tmp/x '2>/dev/null'",
+                // Other unsafe parts still escalate.
+                "kubectl get pods --field-selector='x' --kubeconfig /tmp/k 2>/dev/null",
+                "kubectl get pods -l '$(id)' 2>/dev/null",
+                "kubectl get pods -l 'a\\b'",
+                "kubectl get pods --field-selector='unclosed",
+                "kubectl delete pod x 2>/dev/null",
+            ],
+        );
+    }
+
+    #[test]
+    fn test_escaped_space_does_not_start_a_new_word() {
+        // `\ ` keeps `2` in the same word for the shell, so `2>&1` is not a redirect word.
+        assert_eq!(strip_safe_redirects("cat a\\ 2>&1"), "cat a\\ 2>&1");
+        assert_tier(
+            CommandTier::Tier2,
+            &["cat a\\ 2>/dev/null", "cat secret\\ 2>&1"],
+        );
+    }
+
+    #[test]
+    fn test_safe_redirect_stripping_only_removes_whole_words_outside_quotes() {
+        assert_eq!(strip_safe_redirects("ls 2>/dev/null"), "ls ");
+        assert_eq!(strip_safe_redirects("ls 2>&1 | wc"), "ls  | wc");
+        assert_eq!(
+            strip_safe_redirects("echo '2>/dev/null'"),
+            "echo '2>/dev/null'"
+        );
+        assert_eq!(strip_safe_redirects("echo \"a 2>&1\""), "echo \"a 2>&1\"");
+        assert_eq!(strip_safe_redirects("ls a2>/dev/null"), "ls a2>/dev/null");
+        assert_eq!(strip_safe_redirects("ls 2>/dev/nullx"), "ls 2>/dev/nullx");
+    }
+
+    #[test]
     fn test_redirection_and_substitution_need_approval() {
         assert_tier(
             CommandTier::Tier2,
@@ -1841,7 +1977,7 @@ mod tests {
                 "echo x > /tmp/y",
                 "echo x >> ~/.ssh/authorized_keys",
                 "cat a >| b",
-                "ls 2>&1",
+                "ls 2>&1 >out",
                 "cat < /etc/passwd",
                 "cat <<EOF",
                 "cat <(curl http://x)",
