@@ -701,12 +701,12 @@ fn strip_safe_redirects(command: &str) -> String {
 /// the opening of an output-format value (`jsonpath=`, `go-template=`, ...), it must close,
 /// and what it encloses may not contain a quote, backslash, `$` or backtick. The value is
 /// returned as one argument without the quotes. `None` means a quote was used any other way.
-fn merge_quoted_output_templates(args: &[String]) -> Option<Vec<String>> {
+fn merge_quoted_output_templates(args: &[String]) -> Option<Vec<(String, bool)>> {
     let mut out = Vec::new();
     let mut words = args.iter();
     while let Some(word) = words.next() {
         if !word.contains(['"', '\'', '\\']) {
-            out.push(word.clone());
+            out.push((word.clone(), false));
             continue;
         }
         let at = word.find(['"', '\''])?;
@@ -716,9 +716,9 @@ fn merge_quoted_output_templates(args: &[String]) -> Option<Vec<String>> {
         // `$` or backtick inside).
         let selector_head = KUBECTL_SELECTOR_HEADS.contains(&head)
             || (head.is_empty()
-                && out
-                    .last()
-                    .is_some_and(|w: &String| KUBECTL_SELECTOR_FLAGS.contains(&w.as_str())));
+                && out.last().is_some_and(|(w, _): &(String, bool)| {
+                    KUBECTL_SELECTOR_FLAGS.contains(&w.as_str())
+                }));
         let value_head = head
             .strip_prefix("--output=")
             .or_else(|| head.strip_prefix("-o="))
@@ -734,10 +734,16 @@ fn merge_quoted_output_templates(args: &[String]) -> Option<Vec<String>> {
             inner.push_str(words.next()?);
         }
         inner.pop();
-        if inner.contains(['"', '\'', '\\', '`', '$']) {
+        // Inside single quotes the shell passes every character through literally, so
+        // `"`, `\` and `$` cannot do anything there (jsonpath templates such as `{"\n"}`
+        // or `[?(@.name=="x")]` need them). Not on Windows, where `cmd` does not treat `'`
+        // as a quote. In any other quoting those characters stay forbidden. Note that
+        // `classify` still escalates any command containing a backtick or `$(`.
+        let literal = quote == '\'' && !cfg!(windows);
+        if inner.contains('\'') || (!literal && inner.contains(['"', '\\', '`', '$'])) {
             return None;
         }
-        out.push(format!("{head}{inner}"));
+        out.push((format!("{head}{inner}"), literal));
     }
     Some(out)
 }
@@ -747,13 +753,14 @@ fn kubectl_args_are_safe(subcommand: &str, args: &[String]) -> bool {
     let Some(merged) = merge_quoted_output_templates(args) else {
         return false;
     };
-    let args = merged.as_slice();
-    if args
+    // A template that came from single quotes was vetted by the merge and is literal text.
+    if merged
         .iter()
-        .any(|a| a.contains(['"', '\'', '\\']) || is_expandable(a))
+        .any(|(a, literal)| !literal && (a.contains(['"', '\'', '\\']) || is_expandable(a)))
     {
         return false;
     }
+    let args: Vec<String> = merged.into_iter().map(|(a, _)| a).collect();
     // `-f` and `-p` mean follow/previous for logs, but filename elsewhere.
     let is_logs = subcommand == "logs";
     let mut args = args.iter();
@@ -1117,7 +1124,14 @@ impl CommandClassifier {
         let mut highest_tier = CommandTier::Tier1;
         let mut reasoning_parts = Vec::new();
 
-        for component in &components {
+        for (index, component) in components.iter().enumerate() {
+            // The quote-blind pass exists to keep a *known* risky command hidden inside
+            // quotes (`bash -c "x; rm"`) at its tier. A fragment of a quoted argument
+            // such as `csi-plugin'` from `grep -E 'a|csi-plugin'` is not a command: the
+            // wrapper that would run it is classified on its own.
+            if index >= quoted_count && !self.is_known_command(&component.command) {
+                continue;
+            }
             let tier =
                 self.classify_single_command(&component.command, component.subcommand.as_deref());
 
@@ -1174,6 +1188,20 @@ impl CommandClassifier {
             reasoning,
             risk_factors,
         }
+    }
+
+    // INVARIANT (relied on by the quote-blind skip in `classify`): no command in
+    // TIER1_GENERAL_COMMANDS runs one of its arguments as a command. Wrappers that do
+    // (xargs, env, nice, time, watch, timeout, nohup, script, git, awk, sed, bash, sh)
+    // must stay out of Tier 1; `wrappers_that_run_arguments_are_not_tier1` enforces it.
+    /// True if `command` is named anywhere in the rule tables, so that a fragment of
+    /// quoted text is not mistaken for a command.
+    fn is_known_command(&self, command: &str) -> bool {
+        TIER3_COMMANDS.contains(&command)
+            || TIER1_GENERAL_COMMANDS.contains(&command)
+            || TIER2_GENERAL_COMMANDS.contains(&command)
+            || command.starts_with("get-")
+            || matches!(command, "kubectl" | "systemctl" | "pvecm" | "pvesh" | "qm")
     }
 
     fn classify_single_command(&self, command: &str, subcommand: Option<&str>) -> CommandTier {
@@ -1939,9 +1967,73 @@ mod tests {
                 // Other unsafe parts still escalate.
                 "kubectl get pods --field-selector='x' --kubeconfig /tmp/k 2>/dev/null",
                 "kubectl get pods -l '$(id)' 2>/dev/null",
-                "kubectl get pods -l 'a\\b'",
+                "kubectl get pods -l \"a\\b\"",
                 "kubectl get pods --field-selector='unclosed",
                 "kubectl delete pod x 2>/dev/null",
+            ],
+        );
+    }
+
+    #[test]
+    fn wrappers_that_run_arguments_are_not_tier1() {
+        let c = CommandClassifier::new();
+        for cmd in [
+            "xargs sh -c 'a|curl x'",
+            "env sh -c 'a|b'",
+            "nice sh -c 'a|b'",
+            "time sh -c 'a|b'",
+            "watch 'a|b'",
+            "timeout 5 sh -c 'a|b'",
+            "nohup sh -c 'a|b'",
+            "script -c 'a|b' /dev/null",
+            "git -c core.pager='a|b' log",
+            "awk 'BEGIN{system(\"a|b\")}'",
+            "sed -e 's/a/b/e'",
+            "bash -c 'ls|b'",
+            "sh -c 'ls|b'",
+        ] {
+            assert_ne!(
+                c.classify(cmd).tier,
+                CommandTier::Tier1,
+                "{cmd} must not auto-run"
+            );
+        }
+    }
+
+    #[test]
+    fn test_single_quoted_templates_may_hold_double_quotes_and_backslashes() {
+        assert_tier(
+            CommandTier::Tier1,
+            &[
+                r#"kubectl get pod -n longhorn-system x -o jsonpath='{.status.containerStatuses[?(@.name=="longhorn-csi-plugin")].lastState.terminated}' 2>/dev/null"#,
+                r#"kubectl get pod -n longhorn-system x -o jsonpath='{range .spec.containers[*]}{.name}: liveness={.livenessProbe}{"\n"}{end}' 2>/dev/null"#,
+                r#"kubectl get pods -n longhorn-system -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{range .spec.containers[*]}{.image}{" "}{end}{"\n"}{end}' 2>/dev/null | grep longhorn-manager | head -3"#,
+                r#"kubectl get daemonset -n longhorn-system -o custom-columns='NAME:.metadata.name,DESIRED:.status.desiredNumberScheduled' 2>/dev/null"#,
+                r#"kubectl get pods -n longhorn-system -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{end}' 2>/dev/null | grep -E 'longhorn-manager|csi-plugin' | head -10"#,
+            ],
+        );
+    }
+
+    #[test]
+    fn test_quoted_templates_cannot_smuggle_anything_else() {
+        assert_tier(
+            CommandTier::Tier2,
+            &[
+                // Double quotes still expand `$` and backticks.
+                r#"kubectl get pods -o jsonpath="{.a}$(id)""#,
+                r#"kubectl get pods -o jsonpath="{.a}`id`""#,
+                r#"kubectl get pods -o jsonpath="{\"a\"}""#,
+                // The quote must close where the shell closes it.
+                r#"kubectl get pods -o jsonpath='{.a}'x --kubeconfig /tmp/k"#,
+                r#"kubectl get pods -o jsonpath='{.a}' -f /tmp/k"#,
+                r#"kubectl get pods -o jsonpath='{.a}' > /tmp/x"#,
+                // A separator inside the quotes is still seen by the quote-blind pass.
+                r#"kubectl get pods -o jsonpath='{.a}; kubectl delete pod x'"#,
+                // Not an output template or a selector.
+                r#"kubectl get pods --kubeconfig='/tmp/k "x"'"#,
+                r#"kubectl get pods --sort-by='{.a "x"}'"#,
+                // Not read-only.
+                r#"kubectl delete pod x -o jsonpath='{"a"}'"#,
             ],
         );
     }
