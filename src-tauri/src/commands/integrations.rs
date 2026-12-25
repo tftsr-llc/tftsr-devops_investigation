@@ -454,6 +454,7 @@ pub async fn initiate_oauth(
         let app_data_dir = app_state.app_data_dir.clone();
         let integration_webviews = app_state.integration_webviews.clone();
         let mcp_connections = app_state.mcp_connections.clone();
+        let session_allowlist = app_state.session_allowlist.clone();
         let pending_approvals = app_state.pending_approvals.clone();
         let clusters = app_state.clusters.clone();
         let port_forwards = app_state.port_forwards.clone();
@@ -475,6 +476,7 @@ pub async fn initiate_oauth(
                 app_data_dir,
                 integration_webviews,
                 mcp_connections,
+                session_allowlist,
                 pending_approvals,
                 clusters,
                 port_forwards,

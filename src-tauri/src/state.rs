@@ -121,7 +121,9 @@ impl Default for AppSettings {
 #[derive(Debug, Clone)]
 pub struct ApprovalResponse {
     pub approved: bool,
-    pub decision: String, // "deny", "allow_once", "allow_session"
+    pub decision: String, // "deny", "allow_once", "allow_session", "allow_always"
+    /// "exact" or "command": what a remembered approval covers.
+    pub scope: Option<String>,
 }
 
 /// Application-wide shared state injected into every Tauri command via
@@ -171,6 +173,8 @@ pub struct AppState {
     /// Live MCP server connections: server_id -> connection
     pub mcp_connections:
         Arc<TokioMutex<HashMap<String, Arc<TokioMutex<crate::mcp::client::McpConnection>>>>>,
+    /// Approved-command rules that last until the app closes (short-lived std lock).
+    pub session_allowlist: Arc<Mutex<Vec<crate::shell::allowlist::AllowEntry>>>,
     /// Pending shell command approvals: approval_id -> response channel
     pub pending_approvals:
         Arc<TokioMutex<HashMap<String, tokio::sync::oneshot::Sender<ApprovalResponse>>>>,

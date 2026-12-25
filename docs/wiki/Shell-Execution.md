@@ -692,3 +692,16 @@ CREATE INDEX idx_approval_decisions_session ON approval_decisions(session_id);
 ### Live-state questions must use a tool
 
 Earlier tool output in a conversation is a snapshot, not the present state (grounding rule 7). When a message asks about the current health, status, inventory or usage of a system (`grounding::needs_live_lookup`, a deliberately broad keyword check) and the model answers without calling any tool, the answer is withheld once and the model is told to call a tool (`live_lookup_nudge`). If it still calls no tool, the reply is shown with a "Not verified" banner instead of being presented as fact. A false positive costs one extra model round; this only applies when tools are enabled for the provider.
+
+### Approved commands
+
+Tier 2 commands normally ask for approval. In the approval dialog a person can choose **Allow for Session** (until the app closes) or **Always allow** (saved), with scope **This exact command** or **Any use of `<command> <subcommand>`**. Saved rules are listed, added and removed in Settings > Shell Execution; the assistant has no way to change them.
+
+- Tier 3 commands can never be allowed (case and `.exe` are ignored when checking).
+- **Command** rules exist only for a short vetted list (`kubectl rollout/scale/cordon/uncordon`, `systemctl restart/reload`). Any other command, including shells, interpreters, `kubectl delete/set/label/exec/apply` and `qm`, can only be allowed as an **exact** command line (without variables, substitutions, globs or redirection).
+- A command rule does not apply to a command with other risk flags, quoting or escaping, or one that points kubectl at another server, context or identity (or systemctl at another host or root), or one that widens its reach (`--all`, `-A`, selectors, `-f`, `--force`) or restarts a critical unit. Every part of a compound command must be covered.
+- Rules made in the dialog are bound to the kubeconfig (exact rules also to the working directory) they were approved in; the dialog shows both.
+- An exact rule is refused for a command that contains a secret value or URL credentials.
+- Database and Proxmox approvals reuse the dialog but can only be answered Allow once or Deny.
+
+See IPC-Commands for the commands and Database for the `shell_allowlist` table.

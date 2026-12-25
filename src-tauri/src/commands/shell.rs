@@ -173,10 +173,23 @@ pub async fn sync_kubeconfigs(
 #[tauri::command]
 pub async fn respond_to_shell_approval(
     approval_id: String,
-    decision: String, // "deny", "allow_once", "allow_session"
+    decision: String,      // "deny", "allow_once", "allow_session", "allow_always"
+    scope: Option<String>, // "exact" or "command"; only used by the two remembering decisions
     state: State<'_, AppState>,
 ) -> Result<(), String> {
     crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
+    if !matches!(
+        decision.as_str(),
+        "deny" | "allow_once" | "allow_session" | "allow_always"
+    ) {
+        return Err(format!("Unknown approval decision '{decision}'"));
+    }
+    if scope
+        .as_deref()
+        .is_some_and(|s| !matches!(s, "exact" | "command"))
+    {
+        return Err("Unknown approval scope (use exact or command)".to_string());
+    }
     // Retrieve the pending approval channel
     let sender = {
         let mut approvals = state.pending_approvals.lock().await;
@@ -185,7 +198,11 @@ pub async fn respond_to_shell_approval(
 
     if let Some(sender) = sender {
         let approved = decision != "deny";
-        let response = ApprovalResponse { approved, decision };
+        let response = ApprovalResponse {
+            approved,
+            decision,
+            scope,
+        };
 
         // Send response
         sender
@@ -930,4 +947,87 @@ mod tests {
         assert!(shell_session_kubeconfig(&conn, Some("imported")).is_ok());
         assert!(pod_session_kubeconfig(&conn, "imported").is_ok());
     }
+}
+
+/// Approved-command rules: saved ones and those that last for this session.
+#[tauri::command]
+pub fn list_shell_allowlist(
+    state: State<'_, AppState>,
+) -> Result<Vec<crate::shell::allowlist::AllowEntry>, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
+    let mut entries = {
+        let db = state.db.lock().map_err(|e| e.to_string())?;
+        crate::shell::allowlist::load_persistent(&db)
+    };
+    entries.extend(
+        state
+            .session_allowlist
+            .lock()
+            .map_err(|e| e.to_string())?
+            .iter()
+            .cloned(),
+    );
+    Ok(entries)
+}
+
+/// Adds a rule from Settings. Destructive (Tier 3) commands are refused.
+#[tauri::command]
+pub fn add_shell_allowlist_entry(
+    kind: String,
+    pattern: String,
+    persistent: bool,
+    state: State<'_, AppState>,
+) -> Result<crate::shell::allowlist::AllowEntry, String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
+    let kind = crate::shell::allowlist::RuleKind::parse(&kind)?;
+    if kind == crate::shell::allowlist::RuleKind::Command
+        && pattern.trim_start().starts_with("kubectl")
+    {
+        return Err(
+            "kubectl command rules apply to one cluster: choose Always allow in the approval dialog so it is tied to the cluster in use"
+                .to_string(),
+        );
+    }
+    let entry = crate::shell::executor::save_rule(
+        &state,
+        kind,
+        &pattern,
+        crate::shell::allowlist::ANY_CONTEXT,
+        persistent,
+    )?;
+    crate::shell::executor::audit_allowlist(
+        &state,
+        "shell_allowlist_added",
+        &entry.id,
+        serde_json::json!({
+            "kind": entry.kind.as_str(),
+            "pattern": crate::shell::executor::redact_command(&entry.pattern),
+            "context": entry.context, "persistent": entry.persistent, "source": "settings",
+        }),
+    );
+    Ok(entry)
+}
+
+#[tauri::command]
+pub fn remove_shell_allowlist_entry(id: String, state: State<'_, AppState>) -> Result<(), String> {
+    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
+    let removed = if id.starts_with("session-") {
+        let mut session = state.session_allowlist.lock().map_err(|e| e.to_string())?;
+        let before = session.len();
+        session.retain(|e| e.id != id);
+        session.len() != before
+    } else {
+        let db = state.db.lock().map_err(|e| e.to_string())?;
+        crate::shell::allowlist::delete_persistent(&db, &id)?
+    };
+    if !removed {
+        return Err("That rule no longer exists".to_string());
+    }
+    crate::shell::executor::audit_allowlist(
+        &state,
+        "shell_allowlist_removed",
+        &id,
+        serde_json::json!({}),
+    );
+    Ok(())
 }

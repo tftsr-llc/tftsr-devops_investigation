@@ -1593,3 +1593,21 @@ A `license://status` event carrying the same `LicenseState` shape is emitted by 
 background revalidation scheduler (`licensing::scheduler::spawn` →
 `licensing::commands::run_revalidation_tick`) on every tick — the frontend
 (`LicenseBanner.tsx`) listens for it rather than polling.
+
+## Approved shell commands
+
+A person can let a Tier 2 command run without an approval prompt. Tier 3 (destructive) commands can never be allowed, and the AI assistant has no tool to change the list.
+
+### `respond_to_shell_approval(approval_id, decision, scope?)`
+`decision` is `deny`, `allow_once`, `allow_session` or `allow_always`. `scope` (`exact` or `command`) applies to the last two: `exact` remembers this command line, `command` remembers the command or command and subcommand (for example `kubectl rollout`) with any arguments. The `shell:approval-needed` event carries `can_remember` (false for database and Proxmox approvals) and `command_rules` (the rules that `command` scope would create; empty when it is not offered).
+
+### `list_shell_allowlist()`
+Returns saved and session rules: `{ id, kind, pattern, persistent, created_at, last_used_at, use_count }`.
+
+### `add_shell_allowlist_entry(kind, pattern, persistent)`
+Adds a rule from Settings (it applies anywhere). Refused: Tier 3 commands (case and `.exe` are ignored when checking), commands that already run without approval, control, line-break or invisible characters, and an exact line that holds a secret value or URL credentials. A **command** rule is accepted only for the vetted list: `kubectl rollout|scale|label|annotate|cordon|uncordon|taint|drain|delete|set`, `systemctl restart|reload|start|stop|try-restart|reload-or-restart|daemon-reload`, `qm start|stop|shutdown|reboot|reset|suspend|resume`. Everything else (shells, interpreters, `kubectl exec|apply|create|config`, `ansible-playbook`, `helm`, ...) can only be allowed as an **exact** command line.
+
+### `remove_shell_allowlist_entry(id)`
+Removes a saved or session rule.
+
+Matching rules: a command rule is ignored when the command has any other risk flag, any quoting or escaping in the covered part, or changes the kubectl server or identity (`--server`, `--kubeconfig`, `--context`, `--token`, `--as`, ...) or the systemctl target (`-H`, `--root`, ...), or uses a widening flag (`--all`, `-A`, `-l`, `-f`, `--force`, ...), a combined short flag, or a critical systemd unit (`sshd`, `*.target`, ...). A rule made from the approval dialog is bound to the kubeconfig (and, for exact rules, the working directory) it was approved in. A compound command runs without a prompt only if every part that needs approval is covered. Adds, removals and uses are written to the audit log with secret values masked.

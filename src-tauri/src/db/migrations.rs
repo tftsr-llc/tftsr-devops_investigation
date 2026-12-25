@@ -808,6 +808,22 @@ pub fn run_migrations(conn: &Connection) -> anyhow::Result<()> {
                 source_hash TEXT NOT NULL
             );",
         ),
+        (
+            // Commands a person chose to run without an approval prompt. Tier 3
+            // commands are refused before they reach this table (see shell::allowlist).
+            "055_create_shell_allowlist",
+            "CREATE TABLE IF NOT EXISTS shell_allowlist (
+                id TEXT PRIMARY KEY,
+                kind TEXT NOT NULL CHECK (kind IN ('exact', 'command')),
+                pattern TEXT NOT NULL,
+                -- '*' = any place, otherwise the kubeconfig / working directory it was approved in
+                context TEXT NOT NULL DEFAULT '*',
+                created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                last_used_at TEXT,
+                use_count INTEGER NOT NULL DEFAULT 0,
+                UNIQUE (kind, pattern, context)
+            );",
+        ),
     ];
 
     for (name, sql) in migrations {
