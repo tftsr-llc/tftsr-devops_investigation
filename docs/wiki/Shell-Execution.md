@@ -692,3 +692,11 @@ CREATE INDEX idx_approval_decisions_session ON approval_decisions(session_id);
 ### Live-state questions must use a tool
 
 Earlier tool output in a conversation is a snapshot, not the present state (grounding rule 7). When a message asks about the current health, status, inventory or usage of a system (`grounding::needs_live_lookup`, a deliberately broad keyword check) and the model answers without calling any tool, the answer is withheld once and the model is told to call a tool (`live_lookup_nudge`). If it still calls no tool, the reply is shown with a "Not verified" banner instead of being presented as fact. A false positive costs one extra model round; this only applies when tools are enabled for the provider.
+
+### Safe stream redirects and quoted selectors
+
+A command is judged part by part, and only a part that changes something needs approval. These no longer force Tier 2 on a read-only command:
+- The exact words `2>/dev/null`, `2>&1`, `>/dev/null` and `1>/dev/null` (whole, unquoted words; not on Windows). Any redirect that can write or read a real file (`> file`, `2>file`, `&>file`, `<file`, heredocs) still needs approval.
+- A quoted value for `--field-selector`, `--selector` and `-l`, such as `--field-selector='status.phase!=Running'`. The value must close and may not contain a quote, backslash, `$` or backtick.
+- A value in **single quotes** may hold `"`, backslashes and `$`, because the shell passes everything inside single quotes through literally. This covers jsonpath and custom-columns templates such as `jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}'`. Double-quoted values keep the strict rules, and a value cannot contain a `'`.
+- A `|` or `;` inside quotes (`grep -E 'a|b'`) no longer makes the fragment after it look like a separate unknown command. Known risky commands hidden in quotes still count. This relies on no Tier 1 command running one of its arguments as a command (`xargs`, `env`, `watch`, `timeout`, `sh -c` and similar stay out of Tier 1; a test enforces it).
