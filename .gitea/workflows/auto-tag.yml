@@ -326,22 +326,18 @@ jobs:
           WIKI_TOKEN: ${{ secrets.Wiki }}
         run: |
           cd /tmp || exit 1
-          if [ -n "$WIKI_TOKEN" ]; then
-            WIKI_URL="https://${WIKI_TOKEN}@gogs.tftsr.com/sarman/tftsr-devops_investigation.wiki.git"
-          else
-            WIKI_URL="https://gogs.tftsr.com/sarman/tftsr-devops_investigation.wiki.git"
+          export GIT_TERMINAL_PROMPT=0
+          if [ -z "$WIKI_TOKEN" ]; then
+            echo "::error::The WIKI secret is empty. Create a token with repository read/write and store it as the WIKI secret."
+            exit 1
           fi
+          WIKI_URL="https://${WIKI_TOKEN}@gogs.tftsr.com/sarman/tftsr-devops_investigation.wiki.git"
 
-          if ! git clone "$WIKI_URL" wiki 2>/dev/null; then
-            echo "Wiki doesn't exist yet, creating initial structure..."
-            mkdir -p wiki
-            cd wiki || exit 1
-            git init
-            git checkout -b master
-            echo "# Wiki" > Home.md
-            git add Home.md
-            git commit -m "Initial wiki commit"
-            git remote add origin "$WIKI_URL"
+          # Never fall back to creating a fresh wiki: a bad token would then look like
+          # "the wiki does not exist" and a later push could replace the real history.
+          if ! git clone "$WIKI_URL" wiki; then
+            echo "::error::Could not clone the wiki. The WIKI token is probably invalid or expired."
+            exit 1
           fi
 
           cd /tmp/wiki || exit 1
