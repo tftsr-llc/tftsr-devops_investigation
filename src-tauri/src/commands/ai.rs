@@ -1609,6 +1609,7 @@ async fn execute_database_tool_call(
             let shell_classification = crate::shell::ClassificationResult {
                 tier: crate::shell::CommandTier::Tier2,
                 components: Vec::new(),
+                escalating: Vec::new(),
                 reasoning: classification.reasoning.clone(),
                 risk_factors: Vec::new(),
             };

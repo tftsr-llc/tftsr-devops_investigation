@@ -521,6 +521,19 @@ impl Lexer {
 
 /// The one quote- and escape-aware tokenizer, shared by classification and
 /// execution so the two cannot disagree about where a command ends.
+/// Lower-cases a command word and drops a Windows executable extension.
+fn fold_command_word(word: &str) -> String {
+    // `/bin/rm` and `\rm` run the same program as `rm`.
+    let base = word.rsplit(['/', '\\']).next().unwrap_or(word);
+    let lower = base.to_lowercase();
+    for ext in [".exe", ".com", ".bat", ".cmd"] {
+        if let Some(stem) = lower.strip_suffix(ext) {
+            return stem.to_string();
+        }
+    }
+    lower
+}
+
 pub(crate) fn tokenize(command: &str) -> Tokens {
     let mut lexer = Lexer::default();
     let mut quote = None;
@@ -982,6 +995,9 @@ pub struct CommandComponent {
 pub struct ClassificationResult {
     pub tier: CommandTier,
     pub components: Vec<CommandComponent>,
+    /// The components whose own command is a Tier 2 operation (the reason a command
+    /// needs approval when no risk factor applies). Used to match approved-command rules.
+    pub escalating: Vec<CommandComponent>,
     pub reasoning: String,
     pub risk_factors: Vec<String>,
 }
@@ -1123,6 +1139,7 @@ impl CommandClassifier {
 
         let mut highest_tier = CommandTier::Tier1;
         let mut reasoning_parts = Vec::new();
+        let mut escalating: Vec<CommandComponent> = Vec::new();
 
         for (index, component) in components.iter().enumerate() {
             // The quote-blind pass exists to keep a *known* risky command hidden inside
@@ -1144,6 +1161,7 @@ impl CommandClassifier {
                     ));
                 }
                 CommandTier::Tier2 => {
+                    escalating.push(component.clone());
                     if highest_tier != CommandTier::Tier3 {
                         highest_tier = CommandTier::Tier2;
                         reasoning_parts
@@ -1185,6 +1203,7 @@ impl CommandClassifier {
         ClassificationResult {
             tier: highest_tier,
             components,
+            escalating,
             reasoning,
             risk_factors,
         }
@@ -1206,7 +1225,12 @@ impl CommandClassifier {
 
     fn classify_single_command(&self, command: &str, subcommand: Option<&str>) -> CommandTier {
         // ── Tier 3 check (runs first — most restrictive wins) ─────────────────
-        if TIER3_COMMANDS.contains(&command) {
+        // macOS and Windows file systems ignore case and Windows adds `.exe`, so `RM`,
+        // `Del` and `shutdown.exe` are the same destructive commands. Other tiers still
+        // use the exact word, so a differently-cased word is never treated as safe.
+        let folded = fold_command_word(command);
+        if TIER3_COMMANDS.contains(&command) || TIER3_COMMANDS.contains(&folded.as_str()) {
+            let command = folded.as_str();
             // Special case: bootrec — only certain subcommands are truly destructive
             if command == "bootrec" {
                 if let Some(sub) = subcommand {

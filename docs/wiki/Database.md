@@ -547,3 +547,7 @@ Database connections now support SSH tunnel configuration metadata:
 - `establish_db_ssh_tunnel` validates connectivity/authentication before persisting SSH settings.
 - `get_db_ssh_config` only returns non-secret SSH metadata; encrypted secrets are never returned to the frontend.
 - Disabling SSH (`close_db_ssh_tunnel`) clears active SSH metadata for the connection.
+
+### 055 — approved shell commands
+
+- `shell_allowlist` (`id` PK, `kind` `exact`|`command`, `pattern`, `context` (`*` or the kubeconfig/directory a rule was approved in), `created_at`, `last_used_at`, `use_count`, `UNIQUE(kind, pattern, context)`): commands a person chose to run without an approval prompt. Rows are re-validated on load; a row that is now destructive (Tier 3) or no longer a valid rule is ignored.
