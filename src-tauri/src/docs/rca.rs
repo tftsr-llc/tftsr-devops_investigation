@@ -43,7 +43,23 @@ pub fn calculate_duration(start: &str, end: &str) -> String {
     }
 }
 
+/// Prefix every line with `> ` so multi-line text cannot break out of the quote
+/// and forge headings or sections in the document.
+pub(crate) fn quote_block(text: &str) -> String {
+    text.lines()
+        .map(|l| format!("> {l}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 pub fn generate_rca_markdown(detail: &IssueDetail) -> String {
+    generate_rca_markdown_with_evidence(detail, &[])
+}
+
+pub fn generate_rca_markdown_with_evidence(
+    detail: &IssueDetail,
+    evidence: &[super::evidence::CommandEvidence],
+) -> String {
     let issue = &detail.issue;
 
     let mut md = String::new();
@@ -151,7 +167,7 @@ pub fn generate_rca_markdown(detail: &IssueDetail) -> String {
     if detail.resolution_steps.is_empty() {
         md.push_str("_No 5-whys analysis has been performed yet._\n\n");
     } else {
-        for step in &detail.resolution_steps {
+        for step in detail.resolution_steps.iter().filter(|s| s.step_order <= 5) {
             md.push_str(&format!(
                 "### Why #{}: {}\n\n",
                 step.step_order, step.why_question
@@ -170,13 +186,23 @@ pub fn generate_rca_markdown(detail: &IssueDetail) -> String {
         }
     }
 
+    // Evidence
+    md.push_str("## Investigation Evidence\n\n");
+    md.push_str(&super::evidence::evidence_markdown(evidence));
+
     // Root Cause
     md.push_str("## Root Cause\n\n");
-    if let Some(last_step) = detail.resolution_steps.last() {
+    // Step 6 holds the stated conclusion; otherwise fall back to the last Why.
+    let conclusion = detail
+        .resolution_steps
+        .iter()
+        .rfind(|s| s.step_order > 5)
+        .or_else(|| detail.resolution_steps.last());
+    if let Some(last_step) = conclusion {
         if !last_step.answer.is_empty() {
             md.push_str(&format!(
-                "Based on the 5-whys analysis, the root cause is:\n\n> {}\n\n",
-                last_step.answer
+                "Based on the 5-whys analysis, the root cause is:\n\n{}\n\n",
+                quote_block(&last_step.answer)
             ));
         } else {
             md.push_str(
@@ -313,6 +339,49 @@ mod tests {
     fn test_rca_contains_root_cause() {
         let md = generate_rca_markdown(&make_test_detail());
         assert!(md.contains("Queries are not being released after completion."));
+    }
+
+    #[test]
+    fn test_rca_uses_root_cause_step_in_full_and_lists_whys_separately() {
+        let mut detail = make_test_detail();
+        let long = format!("{} END-OF-ROOT-CAUSE", "detail ".repeat(200));
+        detail.resolution_steps.push(ResolutionStep {
+            id: "rs-6".to_string(),
+            issue_id: "test-123".to_string(),
+            step_order: 6,
+            why_question: "Root cause".to_string(),
+            answer: long,
+            evidence: "".to_string(),
+            created_at: "2025-01-15 11:30:00".to_string(),
+        });
+        let md = generate_rca_markdown(&detail);
+        assert!(!md.contains("### Why #6"));
+        let root = md.split("## Root Cause").nth(1).unwrap();
+        assert!(root.contains("END-OF-ROOT-CAUSE"));
+        assert!(root.contains("the root cause is:"));
+    }
+
+    #[test]
+    fn test_rca_includes_command_evidence_with_timestamps() {
+        let ev = [crate::docs::evidence::CommandEvidence {
+            executed_at: "2026-12-25 10:00:00".into(),
+            command: "kubectl logs x".into(),
+            tier: 1,
+            approval_status: "auto".into(),
+            exit_code: Some(1),
+            duration_ms: None,
+            stdout: String::new(),
+            stderr: "socket missing".into(),
+        }];
+        let md = generate_rca_markdown_with_evidence(&make_test_detail(), &ev);
+        assert!(md.contains("## Investigation Evidence"));
+        assert!(md.contains("2026-12-25 10:00:00"));
+        assert!(md.contains("socket missing"));
+    }
+
+    #[test]
+    fn test_quote_block_keeps_every_line_quoted() {
+        assert_eq!(quote_block("a\n## Fake\nb"), "> a\n> ## Fake\n> b");
     }
 
     #[test]

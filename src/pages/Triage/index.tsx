@@ -13,8 +13,10 @@ import {
   uploadLogFileCmd,
   updateIssueCmd,
   addFiveWhyCmd,
+  addTimelineEventCmd,
 } from "@/lib/tauriCommands";
 import { getDomainPrompt, detectDomain } from "@/lib/domainPrompts";
+import { parseWhyResponse } from "@/lib/whyProgress";
 import type { TriageMessage } from "@/lib/tauriCommands";
 
 const CLOSE_PATTERNS = [
@@ -41,8 +43,8 @@ export default function Triage() {
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pendingFiles, setPendingFiles] = useState<PendingFile[]>([]);
-  // Track the last user message so we can save it as a resolution step when why level advances
-  const lastUserMsgRef = useRef<string>("");
+  // Why levels already stored for this issue, so a level is saved once
+  const savedWhyLevels = useRef<Set<number>>(new Set());
   const initialized = useRef(false);
 
   const { currentIssue, messages, currentWhyLevel, activeDomain, startSession, addMessage, updateMessageContent, setWhyLevel, setActiveDomain } =
@@ -56,6 +58,9 @@ export default function Triage() {
     Promise.all([getIssueCmd(id), getIssueMessagesCmd(id)])
       .then(([detail, pastMessages]) => {
         startSession(detail.issue);
+        savedWhyLevels.current = new Set(detail.resolution_steps.map((r) => r.step_order));
+        const reached = Math.max(0, ...detail.resolution_steps.map((r) => r.step_order));
+        if (reached > 1) setWhyLevel(reached);
       setActiveDomain(detail.issue.category);
 
         if (pastMessages.length > 0) {
@@ -83,7 +88,7 @@ export default function Triage() {
         }
       })
       .catch((e) => setError(String(e)));
-  }, [id, addMessage, setActiveDomain, startSession]);
+  }, [id, addMessage, setActiveDomain, startSession, setWhyLevel]);
 
   const handleAttach = async () => {
     if (!id) return;
@@ -148,7 +153,6 @@ export default function Triage() {
       why_level: currentWhyLevel,
       created_at: Date.now(),
     };
-    lastUserMsgRef.current = message;
     addMessage(userMsg);
     const logFileIds = pendingFiles.map((f) => f.logFileId);
     setPendingFiles([]);
@@ -183,25 +187,41 @@ export default function Triage() {
       };
       addMessage(assistantMsg);
 
-      const lower = response.content.toLowerCase();
-      let nextLevel = currentWhyLevel;
-      if (lower.includes("why 2") || (currentWhyLevel === 1 && lower.includes("why is that"))) nextLevel = 2;
-      else if (lower.includes("why 3")) nextLevel = 3;
-      else if (lower.includes("why 4")) nextLevel = 4;
-      else if (lower.includes("why 5")) nextLevel = 5;
-      if (lower.includes("root cause") && (lower.includes("identified") || lower.includes("the root cause is"))) nextLevel = 6;
-
-      // Auto-save the completed why step as a resolution step
-      if (nextLevel > currentWhyLevel && currentWhyLevel >= 1 && currentWhyLevel <= 5) {
-        addFiveWhyCmd(
-          id,
-          currentWhyLevel,
-          `Why ${currentWhyLevel}: ${lastUserMsgRef.current}`,
-          response.content.slice(0, 500),
-          ""
-        ).catch(() => {}); // non-blocking, best-effort
+      const progress = parseWhyResponse(response.content, currentWhyLevel, message);
+      const stepLevel = progress.stepLevel;
+      // Save in order (awaited): a revised level makes the backend replace it and
+      // discard the later steps, so the root-cause save must not race it.
+      const saves: Array<() => Promise<unknown>> = [];
+      if (progress.revised) savedWhyLevels.current = new Set([...savedWhyLevels.current].filter((n) => n < stepLevel));
+      if (progress.question && stepLevel >= 1 && stepLevel <= 5 && !savedWhyLevels.current.has(stepLevel)) {
+        savedWhyLevels.current.add(stepLevel);
+        saves.push(() =>
+          addFiveWhyCmd(id, stepLevel, progress.question as string, response.content, "").catch(() => {
+            savedWhyLevels.current.delete(stepLevel);
+          })
+        );
       }
-      if (nextLevel !== currentWhyLevel) setWhyLevel(nextLevel);
+      // The conclusion is its own step (order 6) so the RCA can quote it in full.
+      if (progress.rootCause && !savedWhyLevels.current.has(6)) {
+        savedWhyLevels.current.add(6);
+        saves.push(() =>
+          addFiveWhyCmd(id, 6, "Root cause", response.content, "").catch(() => {
+            savedWhyLevels.current.delete(6);
+          })
+        );
+        saves.push(() =>
+          addTimelineEventCmd(id, "root_cause_identified", "Root cause stated by the assistant").catch(() => {})
+        );
+      } else if (progress.level !== currentWhyLevel && progress.level <= 5) {
+        const verb = progress.level > currentWhyLevel ? "advanced to" : "returned to";
+        saves.push(() =>
+          addTimelineEventCmd(id, "why_level_advanced", `Investigation ${verb} Why ${progress.level}`).catch(() => {})
+        );
+      }
+      void (async () => {
+        for (const run of saves) await run();
+      })();
+      if (progress.level !== currentWhyLevel) setWhyLevel(progress.level);
     } catch (e) {
       setError(String(e));
     } finally {

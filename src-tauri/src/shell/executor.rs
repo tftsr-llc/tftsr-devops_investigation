@@ -59,6 +59,7 @@ pub async fn execute_with_approval(
     state: &AppState,
     kubeconfig_id: Option<&str>,
     working_dir: Option<&str>,
+    issue_id: Option<&str>,
 ) -> Result<CommandOutput, String> {
     // Step 1: Classify command
     let classifier = CommandClassifier::new();
@@ -146,6 +147,7 @@ pub async fn execute_with_approval(
         kubeconfig_id,
         &output,
         execution_time_ms,
+        issue_id,
         state,
     )?;
 
@@ -600,6 +602,7 @@ fn get_active_kubeconfig_path(state: &AppState) -> Result<Option<TempKubeconfig>
         .transpose()
 }
 
+#[allow(clippy::too_many_arguments)] // one flat audit row; a struct would only restate the columns
 fn record_execution(
     command: &str,
     tier: i32,
@@ -607,14 +610,15 @@ fn record_execution(
     kubeconfig_id: Option<&str>,
     output: &CommandOutput,
     execution_time_ms: i64,
+    issue_id: Option<&str>,
     state: &AppState,
 ) -> Result<(), String> {
     let id = uuid::Uuid::now_v7().to_string();
 
     let db = state.db.lock().map_err(|e| e.to_string())?;
     db.execute(
-        "INSERT INTO command_executions (id, command, tier, approval_status, kubeconfig_id, exit_code, stdout, stderr, execution_time_ms)
-         VALUES (?1, ?2, ?3, ?4, (SELECT id FROM kubeconfig_files WHERE id = ?5), ?6, ?7, ?8, ?9)",
+        "INSERT INTO command_executions (id, issue_id, command, tier, approval_status, kubeconfig_id, exit_code, stdout, stderr, execution_time_ms)
+         VALUES (?1, (SELECT id FROM issues WHERE id = ?10), ?2, ?3, ?4, (SELECT id FROM kubeconfig_files WHERE id = ?5), ?6, ?7, ?8, ?9)",
         params![
             &id,
             redact_command(command),
@@ -625,6 +629,7 @@ fn record_execution(
             &output.stdout,
             &output.stderr,
             execution_time_ms,
+            issue_id,
         ],
     )
     .map_err(|e| format!("Failed to record execution: {e}"))?;

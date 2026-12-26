@@ -2,7 +2,10 @@ use tauri::State;
 use tracing::warn;
 
 use crate::db::models::AuditEntry;
-use crate::docs::{exporter, generate_postmortem_markdown, generate_rca_markdown};
+use crate::docs::evidence::{load_command_evidence, CommandEvidence};
+use crate::docs::{
+    exporter, generate_postmortem_markdown_with_evidence, generate_rca_markdown_with_evidence,
+};
 use crate::state::AppState;
 
 use serde::{Deserialize, Serialize};
@@ -19,6 +22,20 @@ pub struct Document {
     pub updated_at: String,
 }
 
+fn load_evidence(
+    state: &State<'_, AppState>,
+    issue_id: &str,
+) -> Result<Vec<CommandEvidence>, String> {
+    let patterns = state
+        .settings
+        .lock()
+        .map_err(|e| e.to_string())?
+        .pii_enabled_patterns
+        .clone();
+    let db = state.db.lock().map_err(|e| e.to_string())?;
+    load_command_evidence(&db, issue_id, &patterns)
+}
+
 #[tauri::command]
 pub async fn generate_rca(
     issue_id: String,
@@ -26,7 +43,8 @@ pub async fn generate_rca(
 ) -> Result<Document, String> {
     let issue_detail = super::db::get_issue(issue_id.clone(), state.clone()).await?;
 
-    let content_md = generate_rca_markdown(&issue_detail);
+    let evidence = load_evidence(&state, &issue_id)?;
+    let content_md = generate_rca_markdown_with_evidence(&issue_detail, &evidence);
 
     let doc_id = uuid::Uuid::now_v7().to_string();
     let now = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
@@ -81,7 +99,8 @@ pub async fn generate_postmortem(
 ) -> Result<Document, String> {
     let issue_detail = super::db::get_issue(issue_id.clone(), state.clone()).await?;
 
-    let content_md = generate_postmortem_markdown(&issue_detail);
+    let evidence = load_evidence(&state, &issue_id)?;
+    let content_md = generate_postmortem_markdown_with_evidence(&issue_detail, &evidence);
 
     let doc_id = uuid::Uuid::now_v7().to_string();
     let now = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
