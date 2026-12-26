@@ -479,6 +479,42 @@ pub async fn get_issue_messages(
     Ok(messages)
 }
 
+/// Saves a Why step. Revising a level (the user said the answer was wrong and the
+/// investigation went back) replaces that level and discards the later ones, which
+/// are no longer valid, so the RCA never mixes a superseded chain with the new one.
+pub(crate) fn upsert_resolution_step(
+    db: &rusqlite::Connection,
+    step: &ResolutionStep,
+) -> rusqlite::Result<()> {
+    let tx = db.unchecked_transaction()?;
+    let db = &tx;
+    let existing: i64 = db.query_row(
+        "SELECT COUNT(*) FROM resolution_steps WHERE issue_id = ?1 AND step_order = ?2",
+        rusqlite::params![step.issue_id, step.step_order],
+        |r| r.get(0),
+    )?;
+    if existing > 0 {
+        db.execute(
+            "DELETE FROM resolution_steps WHERE issue_id = ?1 AND step_order >= ?2",
+            rusqlite::params![step.issue_id, step.step_order],
+        )?;
+    }
+    db.execute(
+        "INSERT INTO resolution_steps (id, issue_id, step_order, why_question, answer, evidence, created_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        rusqlite::params![
+            step.id,
+            step.issue_id,
+            step.step_order,
+            step.why_question,
+            step.answer,
+            step.evidence,
+            step.created_at,
+        ],
+    )?;
+    tx.commit()
+}
+
 #[tauri::command]
 pub async fn add_five_why(
     issue_id: String,
@@ -512,20 +548,7 @@ pub async fn add_five_why(
     );
 
     let db = state.db.lock().map_err(|e| e.to_string())?;
-    db.execute(
-        "INSERT INTO resolution_steps (id, issue_id, step_order, why_question, answer, evidence, created_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        rusqlite::params![
-            step.id,
-            step.issue_id,
-            step.step_order,
-            step.why_question,
-            step.answer,
-            step.evidence,
-            step.created_at,
-        ],
-    )
-    .map_err(|e| e.to_string())?;
+    upsert_resolution_step(&db, &step).map_err(|e| e.to_string())?;
 
     // Update issue timestamp
     let now = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
@@ -675,6 +698,63 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         crate::db::migrations::run_migrations(&conn).unwrap();
         conn
+    }
+
+    fn step(order: i64, answer: &str) -> crate::db::models::ResolutionStep {
+        crate::db::models::ResolutionStep::new(
+            "i1".into(),
+            order,
+            format!("Why {order}"),
+            answer.into(),
+            String::new(),
+        )
+    }
+
+    #[test]
+    fn revising_a_why_replaces_it_and_drops_later_steps() {
+        let conn = setup_test_db();
+        insert_issue(&conn, "i1", "t", "d");
+        for n in 1..=4 {
+            super::upsert_resolution_step(&conn, &step(n, "old")).unwrap();
+        }
+        super::upsert_resolution_step(&conn, &step(2, "revised")).unwrap();
+        let rows: Vec<(i64, String)> = conn
+            .prepare("SELECT step_order, answer FROM resolution_steps WHERE issue_id='i1' ORDER BY step_order")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        assert_eq!(
+            rows,
+            vec![(1, "old".to_string()), (2, "revised".to_string())]
+        );
+    }
+
+    #[test]
+    fn command_executions_are_loaded_per_issue_oldest_first() {
+        let conn = setup_test_db();
+        insert_issue(&conn, "i1", "t", "d");
+        insert_issue(&conn, "i2", "t", "d");
+        for (id, issue, ts) in [
+            ("a", "i1", "2026-01-01 10:00:00"),
+            ("b", "i1", "2026-01-01 10:05:00"),
+            ("c", "i2", "2026-01-01 10:01:00"),
+        ] {
+            conn.execute(
+                "INSERT INTO command_executions (id, issue_id, command, tier, approval_status, exit_code, stdout, executed_at) VALUES (?1, ?2, ?3, 1, 'auto', 0, 'ok', ?4)",
+                rusqlite::params![id, issue, format!("cmd-{id}"), ts],
+            )
+            .unwrap();
+        }
+        let ev = crate::docs::evidence::load_command_evidence(
+            &conn,
+            "i1",
+            &std::collections::HashMap::new(),
+        )
+        .unwrap();
+        let cmds: Vec<_> = ev.iter().map(|e| e.command.as_str()).collect();
+        assert_eq!(cmds, vec!["cmd-a", "cmd-b"]);
     }
 
     fn insert_issue(conn: &Connection, id: &str, title: &str, description: &str) {

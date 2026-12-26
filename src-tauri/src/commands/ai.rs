@@ -630,7 +630,8 @@ pub async fn chat_message(
             for tool_call in tool_calls {
                 tracing::info!("Executing tool: {}", tool_call.name);
 
-                let tool_result = execute_tool_call(tool_call, &app_handle, &state).await;
+                let tool_result =
+                    execute_tool_call(tool_call, &app_handle, &state, &issue_id).await;
 
                 // Tool output can carry text written by others (VM notes, context names,
                 // log lines): mark it as data so it is not read as instructions.
@@ -1332,6 +1333,7 @@ async fn execute_tool_call(
     tool_call: &crate::ai::ToolCall,
     app_handle: &tauri::AppHandle,
     app_state: &State<'_, AppState>,
+    issue_id: &str,
 ) -> Result<String, String> {
     match tool_call.name.as_str() {
         "add_ado_comment" => {
@@ -1361,7 +1363,9 @@ async fn execute_tool_call(
             )
             .await
         }
-        "execute_shell_command" => execute_shell_tool_call(tool_call, app_handle, app_state).await,
+        "execute_shell_command" => {
+            execute_shell_tool_call(tool_call, app_handle, app_state, issue_id).await
+        }
         "execute_database_query" => {
             execute_database_tool_call(tool_call, app_handle, app_state).await
         }
@@ -1393,6 +1397,7 @@ async fn execute_shell_tool_call(
     tool_call: &crate::ai::ToolCall,
     app_handle: &tauri::AppHandle,
     app_state: &State<'_, AppState>,
+    issue_id: &str,
 ) -> Result<String, String> {
     // Parse arguments
     let args: serde_json::Value = serde_json::from_str(&tool_call.arguments)
@@ -1448,6 +1453,7 @@ async fn execute_shell_tool_call(
         app_state.inner(),
         kubeconfig_id.as_deref(),
         working_directory,
+        Some(issue_id),
     )
     .await?;
 

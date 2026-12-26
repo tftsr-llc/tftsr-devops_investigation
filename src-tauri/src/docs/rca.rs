@@ -53,6 +53,13 @@ pub(crate) fn quote_block(text: &str) -> String {
 }
 
 pub fn generate_rca_markdown(detail: &IssueDetail) -> String {
+    generate_rca_markdown_with_evidence(detail, &[])
+}
+
+pub fn generate_rca_markdown_with_evidence(
+    detail: &IssueDetail,
+    evidence: &[super::evidence::CommandEvidence],
+) -> String {
     let issue = &detail.issue;
 
     let mut md = String::new();
@@ -178,6 +185,10 @@ pub fn generate_rca_markdown(detail: &IssueDetail) -> String {
             }
         }
     }
+
+    // Evidence
+    md.push_str("## Investigation Evidence\n\n");
+    md.push_str(&super::evidence::evidence_markdown(evidence));
 
     // Root Cause
     md.push_str("## Root Cause\n\n");
@@ -348,6 +359,24 @@ mod tests {
         let root = md.split("## Root Cause").nth(1).unwrap();
         assert!(root.contains("END-OF-ROOT-CAUSE"));
         assert!(root.contains("the root cause is:"));
+    }
+
+    #[test]
+    fn test_rca_includes_command_evidence_with_timestamps() {
+        let ev = [crate::docs::evidence::CommandEvidence {
+            executed_at: "2026-12-25 10:00:00".into(),
+            command: "kubectl logs x".into(),
+            tier: 1,
+            approval_status: "auto".into(),
+            exit_code: Some(1),
+            duration_ms: None,
+            stdout: String::new(),
+            stderr: "socket missing".into(),
+        }];
+        let md = generate_rca_markdown_with_evidence(&make_test_detail(), &ev);
+        assert!(md.contains("## Investigation Evidence"));
+        assert!(md.contains("2026-12-25 10:00:00"));
+        assert!(md.contains("socket missing"));
     }
 
     #[test]

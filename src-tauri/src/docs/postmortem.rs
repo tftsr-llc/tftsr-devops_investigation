@@ -2,6 +2,13 @@ use crate::db::models::IssueDetail;
 use crate::docs::rca::{calculate_duration, format_event_type};
 
 pub fn generate_postmortem_markdown(detail: &IssueDetail) -> String {
+    generate_postmortem_markdown_with_evidence(detail, &[])
+}
+
+pub fn generate_postmortem_markdown_with_evidence(
+    detail: &IssueDetail,
+    evidence: &[super::evidence::CommandEvidence],
+) -> String {
     let issue = &detail.issue;
 
     let mut md = String::new();
@@ -77,17 +84,27 @@ pub fn generate_postmortem_markdown(detail: &IssueDetail) -> String {
     if let Some(ref resolved) = issue.resolved_at {
         md.push_str(&format!("| {resolved} | Issue resolved |\n"));
     }
-    if detail.timeline_events.is_empty() {
+    let mut rows: Vec<(String, String)> = detail
+        .timeline_events
+        .iter()
+        .map(|e| {
+            (
+                e.created_at.clone(),
+                format!(
+                    "{} - {}",
+                    format_event_type(&e.event_type),
+                    e.description.replace(['\n', '|'], " ")
+                ),
+            )
+        })
+        .collect();
+    rows.extend(super::evidence::timeline_rows(evidence));
+    rows.sort_by(|a, b| a.0.cmp(&b.0));
+    if rows.is_empty() {
         md.push_str("| _HH:MM_ | _[Add additional timeline events]_ |\n");
-    } else {
-        for event in &detail.timeline_events {
-            md.push_str(&format!(
-                "| {} | {} - {} |\n",
-                event.created_at,
-                format_event_type(&event.event_type),
-                event.description
-            ));
-        }
+    }
+    for (time, text) in rows {
+        md.push_str(&format!("| {time} | {text} |\n"));
     }
     md.push('\n');
 
@@ -171,6 +188,12 @@ pub fn generate_postmortem_markdown(detail: &IssueDetail) -> String {
     md.push_str("| P0 | _[Critical fix]_ | _[Owner]_ | _[Date]_ | Open |\n");
     md.push_str("| P1 | _[Prevention measure]_ | _[Owner]_ | _[Date]_ | Open |\n");
     md.push_str("| P2 | _[Monitoring improvement]_ | _[Owner]_ | _[Date]_ | Open |\n\n");
+
+    // Evidence
+    if !evidence.is_empty() {
+        md.push_str("## Appendix: Investigation Evidence\n\n");
+        md.push_str(&super::evidence::evidence_markdown(evidence));
+    }
 
     // Log Files
     if !detail.log_files.is_empty() {

@@ -15,11 +15,27 @@ describe("parseWhyResponse", () => {
     expect(r.question).toBeNull();
   });
 
-  it("never moves backwards on a recap", () => {
-    const r = parseWhyResponse("Root cause identified: x\n- Why 1: disk full", 5);
-    expect(r.level).toBe(6);
+  it("can go back when the model restates an earlier Why explicitly", () => {
+    const r = parseWhyResponse("**Why 3 of 5:** Why did the pool leak?\nYou are right, revisiting.", 5);
+    expect(r.level).toBe(3);
+    expect(r.question).toBe("Why 3: Why did the pool leak?");
+    expect(parseWhyResponse("**Why 3 of 5:** x", 5).revised).toBe(true);
+  });
+
+  it("after a root cause, rewinds only when the user said it was wrong", () => {
+    const reply = "**Why 2 of 5:** Why?\nrevisit";
+    expect(parseWhyResponse(reply, 6, "thanks").level).toBe(6);
+    expect(parseWhyResponse(reply, 6, "That is wrong, the pod is fine").level).toBe(2);
+  });
+
+  it("does not treat 'of 5' inside the question as the explicit form", () => {
+    expect(parseWhyResponse("Why 2: rollout of 5 replicas failed", 5).level).toBe(5);
+  });
+
+  it("does not rewind on a recap list or after a root-cause line", () => {
     expect(parseWhyResponse("- Why 1: recap", 3).level).toBe(3);
-    expect(parseWhyResponse("Why 5: more", 6).level).toBe(6);
+    const r = parseWhyResponse("Root cause identified: x\n- Why 1 of 5: disk full", 5);
+    expect(r.level).toBe(6);
   });
 
   it("takes the Why 5 header and root cause from the same reply", () => {
