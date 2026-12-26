@@ -102,7 +102,7 @@ pub fn generate_postmortem_markdown(detail: &IssueDetail) -> String {
         md.push_str("5. **Why?** _[Fifth question]_ -> _[Answer]_\n\n");
     } else {
         md.push_str("### 5 Whys\n\n");
-        for step in &detail.resolution_steps {
+        for step in detail.resolution_steps.iter().filter(|s| s.step_order <= 5) {
             let answer = if step.answer.is_empty() {
                 "_Awaiting answer_"
             } else {
@@ -115,11 +115,16 @@ pub fn generate_postmortem_markdown(detail: &IssueDetail) -> String {
         }
         md.push('\n');
 
-        if let Some(last) = detail.resolution_steps.last() {
+        let conclusion = detail
+            .resolution_steps
+            .iter()
+            .rfind(|s| s.step_order > 5)
+            .or_else(|| detail.resolution_steps.last());
+        if let Some(last) = conclusion {
             if !last.answer.is_empty() {
                 md.push_str(&format!(
-                    "**Root Cause:** {answer}\n\n",
-                    answer = last.answer
+                    "**Root Cause:**\n\n{}\n\n",
+                    super::rca::quote_block(&last.answer)
                 ));
             }
         }

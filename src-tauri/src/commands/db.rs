@@ -488,7 +488,28 @@ pub async fn add_five_why(
     evidence: String,
     state: State<'_, AppState>,
 ) -> Result<ResolutionStep, String> {
-    let step = ResolutionStep::new(issue_id.clone(), step_order, why_question, answer, evidence);
+    // The reply may still carry PII the model reconstructed; steps are synced and exported.
+    let enabled = state
+        .settings
+        .lock()
+        .map_err(|e| e.to_string())?
+        .pii_enabled_patterns
+        .clone();
+    let redact = |t: String| {
+        let spans = crate::pii::PiiDetector::from_enabled(&enabled).detect(&t);
+        if spans.is_empty() {
+            t
+        } else {
+            crate::pii::apply_redactions(&t, &spans)
+        }
+    };
+    let step = ResolutionStep::new(
+        issue_id.clone(),
+        step_order,
+        redact(why_question),
+        redact(answer),
+        redact(evidence),
+    );
 
     let db = state.db.lock().map_err(|e| e.to_string())?;
     db.execute(

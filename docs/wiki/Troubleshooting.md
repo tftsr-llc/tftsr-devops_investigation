@@ -505,3 +505,9 @@ input. Mouse moves are sent before button state changes, coordinates are scaled
 from CSS pixels to the RDP resolution on the frontend and clamped on the backend,
 and JS `KeyboardEvent.code` values map to RDP scancode set 1 (extended keys carry
 `0xE000`).
+
+## Triage jumps to the root cause without the five Whys / RCA is thin
+
+**Cause**: the Triage page advanced the Why level on any mention of "why N" or "root cause" in the AI reply, saved only one step per issue, and cut each answer to 500 characters. The RCA's root cause is the last saved answer, so it came out truncated.
+
+**Now**: the domain prompt requires a `**Why N of 5:**` header per reply and a `Root cause identified:` line after Why 5. `src/lib/whyProgress.ts` accepts only the current or next level (never backwards or skipping) and the conclusion is stored as step 6. Full replies are saved (PII-redacted by `add_five_why`) and the RCA and post-mortem render step 6 as the root cause, quoted line by line.
