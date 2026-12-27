@@ -780,8 +780,43 @@ export const activateKubeconfigCmd = (id: string) =>
 export const deleteKubeconfigCmd = (id: string) =>
   invoke<void>("delete_kubeconfig", { id });
 
-export const respondToShellApprovalCmd = (approvalId: string, decision: string) =>
-  invoke<void>("respond_to_shell_approval", { approvalId, decision });
+export type ShellApprovalDecision = "deny" | "allow_once" | "allow_session" | "allow_always";
+export type ShellAllowlistKind = "exact" | "command";
+
+export interface ShellAllowlistEntry {
+  id: string;
+  kind: ShellAllowlistKind;
+  pattern: string;
+  persistent: boolean;
+  /** '*' for anywhere, otherwise the kubeconfig / directory it was approved in. */
+  context: string;
+  created_at: string;
+  last_used_at: string | null;
+  use_count: number;
+}
+
+export const respondToShellApprovalCmd = (
+  approvalId: string,
+  decision: ShellApprovalDecision | string,
+  scope?: ShellAllowlistKind | null
+) =>
+  invoke<void>("respond_to_shell_approval", {
+    approvalId,
+    decision,
+    scope: scope ?? null,
+  });
+
+export const listShellAllowlistCmd = () =>
+  invoke<ShellAllowlistEntry[]>("list_shell_allowlist");
+
+export const addShellAllowlistEntryCmd = (
+  kind: ShellAllowlistKind,
+  pattern: string,
+  persistent: boolean
+) => invoke<ShellAllowlistEntry>("add_shell_allowlist_entry", { kind, pattern, persistent });
+
+export const removeShellAllowlistEntryCmd = (id: string) =>
+  invoke<void>("remove_shell_allowlist_entry", { id });
 
 export const listCommandExecutionsCmd = (issueId?: string) =>
   invoke<CommandExecution[]>("list_command_executions", {

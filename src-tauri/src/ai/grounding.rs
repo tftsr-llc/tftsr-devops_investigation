@@ -22,7 +22,138 @@ Quote numbers exactly as returned.\n\
 5. If a tool call fails, returns nothing, or returns partial data, report exactly that. Do not \
 fill gaps with plausible-looking data, and do not claim a check passed unless output proves it.\n\
 6. Do not claim to have used a tool, run a command, or accessed a system unless the tool result \
-is in this conversation.";
+is in this conversation.\n\
+7. Tool output from EARLIER messages is a snapshot of the past, not the present. For any question \
+about the current health, status, inventory, usage or configuration of a system, call the \
+relevant tool again in this turn before you answer. Never answer such a question from earlier \
+messages or from memory, and never reuse another system's results for a different cluster, host or \
+connection.";
+
+/// Nudge sent when a model answered a live-state question without a successful
+/// tool run. Names only tools that exist in this conversation.
+pub fn live_lookup_nudge(tool_names: &[String]) -> String {
+    let live: Vec<&str> = tool_names
+        .iter()
+        .map(String::as_str)
+        .filter(|n| counts_as_live_lookup(n))
+        .collect();
+    let available = if live.is_empty() {
+        "none of the available tools can read live system state, so say that you have no tool for it".to_string()
+    } else {
+        format!(
+            "available tools that can read live state: {}",
+            live.join(", ")
+        )
+    };
+    format!(
+        "Your previous answer was withheld: the user's message looks like a question about the \
+         live state of a system, and you ran no successful tool in this turn, so the answer rested \
+         on memory or earlier messages. If it is a question about current state, call the \
+         appropriate tool now ({available}) and answer only from what it returns, naming each \
+         source. If it is not about current state, answer normally."
+    )
+}
+
+/// Tools whose successful result is live data about a system. Tools that act
+/// (modify_proxmox, add_ado_comment) or only look up configuration
+/// (find_kubeconfig) do not verify a state claim.
+pub fn counts_as_live_lookup(tool_name: &str) -> bool {
+    !matches!(
+        tool_name,
+        "modify_proxmox" | "add_ado_comment" | "find_kubeconfig"
+    )
+}
+
+/// Placeholder kept in the conversation in place of a withheld answer.
+pub const WITHHELD_ANSWER: &str = "[previous answer withheld: it was not based on a tool result]";
+
+const STATE_WORDS: &[&str] = &[
+    "health",
+    "healthy",
+    "status",
+    "state",
+    "running",
+    "down",
+    "usage",
+    "utilization",
+    "utilisation",
+    "uptime",
+    "logs",
+    "log",
+    "check",
+    "list",
+    "show",
+    "failing",
+    "failed",
+    "errors",
+    "error",
+    "capacity",
+    "free",
+    "full",
+    "load",
+    "online",
+    "offline",
+    "alerts",
+    "alert",
+    "many",
+    "current",
+    "currently",
+];
+
+const SYSTEM_WORDS: &[&str] = &[
+    "cluster",
+    "clusters",
+    "k3s",
+    "k8s",
+    "kubernetes",
+    "kubectl",
+    "pod",
+    "pods",
+    "node",
+    "nodes",
+    "namespace",
+    "namespaces",
+    "deployment",
+    "deployments",
+    "proxmox",
+    "pve",
+    "vm",
+    "vms",
+    "guest",
+    "guests",
+    "hypervisor",
+    "lxc",
+    "storage",
+    "datastore",
+    "database",
+    "databases",
+    "db",
+    "server",
+    "servers",
+    "host",
+    "hosts",
+    "service",
+    "services",
+    "container",
+    "containers",
+    "ceph",
+    "backup",
+    "backups",
+    "disk",
+    "disks",
+];
+
+/// True when the user asks about the current state of a system, so an answer
+/// is only trustworthy if a tool ran in this turn. Whole-word matching, so
+/// "download", "localhost" or "checklist" do not trigger it.
+pub fn needs_live_lookup(message: &str) -> bool {
+    let lower = message.to_lowercase();
+    let words: std::collections::HashSet<&str> = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    STATE_WORDS.iter().any(|w| words.contains(w)) && SYSTEM_WORDS.iter().any(|w| words.contains(w))
+}
 
 /// States exactly which tools exist in this conversation. `None` means tools
 /// are disabled for this provider; `Some(names)` lists what can be called.
@@ -83,6 +214,83 @@ mod tests {
             p.contains("ip address") && p.contains("metric"),
             "names the kinds of values that must never be guessed"
         );
+    }
+
+    #[test]
+    fn policy_says_earlier_tool_output_is_stale() {
+        let p = GROUNDING_POLICY.to_lowercase();
+        assert!(p.contains("earlier") && p.contains("snapshot"));
+        assert!(p.contains("call the relevant tool again"));
+    }
+
+    #[test]
+    fn live_state_questions_need_a_lookup() {
+        for q in [
+            "What is hte health of my proxmox cluster",
+            "what is the health of my k3s cluster",
+            "how many VMs are running on vmhost3?",
+            "show me failing pods in the monitoring namespace",
+            "check the status of the postgres database",
+            "any errors in the pve syslog on vmhost1",
+        ] {
+            assert!(needs_live_lookup(q), "{q}");
+        }
+    }
+
+    #[test]
+    fn conceptual_questions_do_not_force_a_lookup() {
+        for q in [
+            "Explain what a StatefulSet is",
+            "Write a haiku about Kubernetes",
+            "thanks, that makes sense",
+            "How do I install helm?",
+        ] {
+            assert!(!needs_live_lookup(q), "{q}");
+        }
+    }
+
+    #[test]
+    fn substring_lookalikes_do_not_trigger() {
+        for q in [
+            "How do I download kubectl?",
+            "localhost server setup guide",
+            "show me a sample systemd unit file checklist",
+            "nodejs podcast",
+        ] {
+            assert!(!needs_live_lookup(q), "{q}");
+        }
+    }
+
+    #[test]
+    fn punctuation_does_not_hide_words() {
+        assert!(needs_live_lookup("status of the vm?"));
+        assert!(needs_live_lookup("Proxmox: health!"));
+    }
+
+    #[test]
+    fn nudge_names_only_tools_that_exist() {
+        let n = live_lookup_nudge(&names(&[
+            "query_proxmox",
+            "find_kubeconfig",
+            "modify_proxmox",
+        ]));
+        assert!(n.contains("query_proxmox"));
+        assert!(!n.contains("execute_shell_command"));
+        assert!(!n.contains("find_kubeconfig, ") && !n.contains(": find_kubeconfig"));
+        assert!(!n.contains("modify_proxmox"));
+        assert!(n.contains("answer normally"));
+        let none = live_lookup_nudge(&names(&["modify_proxmox"]));
+        assert!(none.contains("no tool for it"));
+    }
+
+    #[test]
+    fn acting_and_config_tools_do_not_verify_state() {
+        assert!(counts_as_live_lookup("query_proxmox"));
+        assert!(counts_as_live_lookup("execute_shell_command"));
+        assert!(counts_as_live_lookup("execute_database_query"));
+        assert!(!counts_as_live_lookup("modify_proxmox"));
+        assert!(!counts_as_live_lookup("find_kubeconfig"));
+        assert!(!counts_as_live_lookup("add_ado_comment"));
     }
 
     #[test]

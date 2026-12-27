@@ -688,3 +688,28 @@ CREATE INDEX idx_approval_decisions_session ON approval_decisions(session_id);
 - **Read-only kubectl without prompts**: `kubectl get|describe|logs|top|...` stays Tier 1 with quoted `-o jsonpath=/go-template=/custom-columns=` values (no `$`, backtick, backslash or nested quotes) and `--context`, also in the leading position. `--server`, `--kubeconfig`, `--token`, `--as`, `-f`, `--raw`, redirects and any other flag still need approval.
 - **`modify_proxmox {connection_name, method, path, params}`**: the API-level equivalent of the shell tiers. Tier 2 (user approval, dialog shows the resolved connection and every parameter): guest power actions, snapshot create/rollback/delete, clone, migrate, config (sizing, name, network only), disk grow, vzdump, service start/restart/reload, task stop. Each action accepts only its own parameter keys (no `args`, `hookscript`, `cicustom`, `delete`, `force`, device or disk keys). Tier 3 (always refused): creating/destroying guests, disks, storage, cluster/HA, node reboot/shutdown, stopping services, anything unlisted. Credentials are never accepted as parameters. Every call is audited as `proxmox_modify` with its parameters.
 - **PII settings apply to tool output**: before any tool result (shell, kubectl, Proxmox, database, ...) goes to the AI provider it is redacted per Settings > Security: enabled pattern types are replaced, disabled ones pass through. A redaction writes a `tool_output_redacted` audit row with the SHA-256 of what was sent. If settings cannot be read, everything is redacted.
+
+### Live-state questions must use a tool
+
+Earlier tool output in a conversation is a snapshot, not the present state (grounding rule 7). When a message asks about the current health, status, inventory or usage of a system (`grounding::needs_live_lookup`, a deliberately broad keyword check) and the model answers without calling any tool, the answer is withheld once and the model is told to call a tool (`live_lookup_nudge`). If it still calls no tool, the reply is shown with a "Not verified" banner instead of being presented as fact. A false positive costs one extra model round; this only applies when tools are enabled for the provider.
+
+### Safe stream redirects and quoted selectors
+
+A command is judged part by part, and only a part that changes something needs approval. These no longer force Tier 2 on a read-only command:
+- The exact words `2>/dev/null`, `2>&1`, `>/dev/null` and `1>/dev/null` (whole, unquoted words; not on Windows). Any redirect that can write or read a real file (`> file`, `2>file`, `&>file`, `<file`, heredocs) still needs approval.
+- A quoted value for `--field-selector`, `--selector` and `-l`, such as `--field-selector='status.phase!=Running'`. The value must close and may not contain a quote, backslash, `$` or backtick.
+- A value in **single quotes** may hold `"`, backslashes and `$`, because the shell passes everything inside single quotes through literally. This covers jsonpath and custom-columns templates such as `jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}'`. Double-quoted values keep the strict rules, and a value cannot contain a `'`.
+- A `|` or `;` inside quotes (`grep -E 'a|b'`) no longer makes the fragment after it look like a separate unknown command. Known risky commands hidden in quotes still count. This relies on no Tier 1 command running one of its arguments as a command (`xargs`, `env`, `watch`, `timeout`, `sh -c` and similar stay out of Tier 1; a test enforces it).
+
+### Approved commands
+
+Tier 2 commands normally ask for approval. In the approval dialog a person can choose **Allow for Session** (until the app closes) or **Always allow** (saved), with scope **This exact command** or **Any use of `<command> <subcommand>`**. Saved rules are listed, added and removed in Settings > Shell Execution; the assistant has no way to change them.
+
+- Tier 3 commands can never be allowed (case and `.exe` are ignored when checking).
+- **Command** rules exist only for a short vetted list (`kubectl rollout/scale/cordon/uncordon`, `systemctl restart/reload`). Any other command, including shells, interpreters, `kubectl delete/set/label/exec/apply` and `qm`, can only be allowed as an **exact** command line (without variables, substitutions, globs or redirection).
+- A command rule does not apply to a command with other risk flags, quoting or escaping, or one that points kubectl at another server, context or identity (or systemctl at another host or root), or one that widens its reach (`--all`, `-A`, selectors, `-f`, `--force`) or restarts a critical unit. Every part of a compound command must be covered.
+- Rules made in the dialog are bound to the kubeconfig (exact rules also to the working directory) they were approved in; the dialog shows both.
+- An exact rule is refused for a command that contains a secret value or URL credentials.
+- Database and Proxmox approvals reuse the dialog but can only be answered Allow once or Deny.
+
+See IPC-Commands for the commands and Database for the `shell_allowlist` table.

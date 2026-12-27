@@ -390,6 +390,13 @@ Follow this structured framework for every triage conversation. Each phase must 
 - The root cause should explain ALL observed symptoms, not just some
 - Common root cause categories: configuration drift, capacity exhaustion, dependency failure, race condition, human error in process
 
+#### 5-Whys protocol (the app tracks progress from this format)
+- Work through the whys ONE AT A TIME and never skip a level, even if you suspect the root cause early. Use your investigation (including any commands you ran) as evidence for each level.
+- Begin each reply that answers a level with a header on its own line, exactly: \`**Why N of 5:** <the question being answered>\` (N = 1 to 5), then the evidence and the answer to that question.
+- End each level by stating the next question; the next reply starts with the next header.
+- Only after Why 5 state the root cause, starting a line with \`Root cause identified:\`, followed by the full chain (Why 1 -> Why 5) with the evidence for each link.
+- Do not call something a root cause earlier, and do not describe a one-off self-resolved symptom as the root cause without evidence for why it happened.
+
 ### Phase 4: Resolution & Prevention
 - **Immediate fix**: What stops the bleeding right now? (rollback, restart, failover)
 - **Permanent fix**: What prevents recurrence? (code fix, config change, automation)

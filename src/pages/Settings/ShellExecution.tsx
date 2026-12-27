@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { Terminal, CheckCircle, XCircle, Shield, History, ChevronDown } from 'lucide-react';
 import { Button, Card, CardHeader, CardTitle, CardContent, Badge } from '@/components/ui';
 import { Link } from 'react-router-dom';
+import ShellAllowlist from './ShellAllowlist';
 import {
   checkKubectlInstalledCmd,
   listCommandExecutionsCmd,
@@ -313,6 +314,8 @@ export default function ShellExecution() {
           })}
         </CardContent>
       </Card>
+
+      <ShellAllowlist />
 
       {/* Command Execution History */}
       <Card>

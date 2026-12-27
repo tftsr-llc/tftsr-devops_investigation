@@ -533,8 +533,22 @@ pub async fn chat_message(
     });
 
     // Tool-calling loop: keep calling until AI gives final answer
-    let final_response;
+    let mut final_response;
     let mut iteration = 0;
+    // A live-state question must be answered from a tool run in this turn.
+    // Providers that never send tool definitions (Anthropic, Gemini, Mistral) are excluded:
+    // they cannot comply, so the nudge would only cost a round and a false banner.
+    let live_lookup_expected = tools.is_some()
+        && (is_openai_compatible
+            || provider_config.provider_type == "ollama"
+            || provider_config.name == "ollama")
+        && crate::ai::grounding::needs_live_lookup(&message);
+    let tool_names: Vec<String> = tools
+        .as_ref()
+        .map(|t| t.iter().map(|x| x.name.clone()).collect())
+        .unwrap_or_default();
+    let mut tool_called_this_turn = false;
+    let mut nudged_for_lookup = false;
 
     loop {
         iteration += 1;
@@ -616,10 +630,17 @@ pub async fn chat_message(
             for tool_call in tool_calls {
                 tracing::info!("Executing tool: {}", tool_call.name);
 
-                let tool_result = execute_tool_call(tool_call, &app_handle, &state).await;
+                let tool_result =
+                    execute_tool_call(tool_call, &app_handle, &state, &issue_id).await;
 
                 // Tool output can carry text written by others (VM notes, context names,
                 // log lines): mark it as data so it is not read as instructions.
+                // Only a successful run of a state-reading tool verifies an answer.
+                if tool_result.is_ok()
+                    && crate::ai::grounding::counts_as_live_lookup(&tool_call.name)
+                {
+                    tool_called_this_turn = true;
+                }
                 let tool_result =
                     tool_result.map(|text| redact_tool_output(&state, &tool_call.name, text));
                 let result_content = match tool_result {
@@ -642,8 +663,34 @@ pub async fn chat_message(
             continue;
         }
 
+        // A live-state question answered without any tool call is memory or invention:
+        // discard it once and demand a lookup.
+        if live_lookup_expected && !tool_called_this_turn && !nudged_for_lookup {
+            nudged_for_lookup = true;
+            warn!("live-state question answered without a tool call; requesting a lookup");
+            messages.push(Message {
+                role: "assistant".into(),
+                content: crate::ai::grounding::WITHHELD_ANSWER.to_string(),
+                tool_call_id: None,
+                tool_calls: None,
+            });
+            messages.push(Message {
+                role: "user".into(),
+                content: crate::ai::grounding::live_lookup_nudge(&tool_names),
+                tool_call_id: None,
+                tool_calls: None,
+            });
+            continue;
+        }
+
         // No tool calls - this is the final answer
         final_response = response;
+        if live_lookup_expected && !tool_called_this_turn {
+            final_response.content = format!(
+                "{}\n\n> **Not verified:** no tool was run for this answer, so it is not based on live data. Treat it as unconfirmed.",
+                final_response.content
+            );
+        }
         break;
     }
 
@@ -695,6 +742,9 @@ pub async fn chat_message(
             "model": provider_config.model,
             "api_url": provider_config.api_url,
             "user_message": user_msg.content,
+            "live_lookup_expected": live_lookup_expected,
+            "live_lookup_nudged": nudged_for_lookup,
+            "live_tool_succeeded": tool_called_this_turn,
             "was_pii_redacted": was_pii_redacted,
             "pii_types_redacted": pii_types_for_audit,
             "response_preview": if final_response.content.len() > 200 {
@@ -1283,6 +1333,7 @@ async fn execute_tool_call(
     tool_call: &crate::ai::ToolCall,
     app_handle: &tauri::AppHandle,
     app_state: &State<'_, AppState>,
+    issue_id: &str,
 ) -> Result<String, String> {
     match tool_call.name.as_str() {
         "add_ado_comment" => {
@@ -1312,7 +1363,9 @@ async fn execute_tool_call(
             )
             .await
         }
-        "execute_shell_command" => execute_shell_tool_call(tool_call, app_handle, app_state).await,
+        "execute_shell_command" => {
+            execute_shell_tool_call(tool_call, app_handle, app_state, issue_id).await
+        }
         "execute_database_query" => {
             execute_database_tool_call(tool_call, app_handle, app_state).await
         }
@@ -1344,6 +1397,7 @@ async fn execute_shell_tool_call(
     tool_call: &crate::ai::ToolCall,
     app_handle: &tauri::AppHandle,
     app_state: &State<'_, AppState>,
+    issue_id: &str,
 ) -> Result<String, String> {
     // Parse arguments
     let args: serde_json::Value = serde_json::from_str(&tool_call.arguments)
@@ -1399,6 +1453,7 @@ async fn execute_shell_tool_call(
         app_state.inner(),
         kubeconfig_id.as_deref(),
         working_directory,
+        Some(issue_id),
     )
     .await?;
 
@@ -1560,6 +1615,7 @@ async fn execute_database_tool_call(
             let shell_classification = crate::shell::ClassificationResult {
                 tier: crate::shell::CommandTier::Tier2,
                 components: Vec::new(),
+                escalating: Vec::new(),
                 reasoning: classification.reasoning.clone(),
                 risk_factors: Vec::new(),
             };

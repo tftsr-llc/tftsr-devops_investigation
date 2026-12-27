@@ -595,6 +595,7 @@ pub async fn execute_modify(
     let classification = crate::shell::classifier::ClassificationResult {
         tier: crate::shell::classifier::CommandTier::Tier2,
         components: Vec::new(),
+        escalating: Vec::new(),
         reasoning: reason.clone(),
         risk_factors: if reason.starts_with("IRREVERSIBLE") {
             vec!["proxmox_change".to_string(), "irreversible".to_string()]

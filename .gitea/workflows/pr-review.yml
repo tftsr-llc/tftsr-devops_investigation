@@ -208,6 +208,9 @@ jobs:
         env:
           LITELLM_URL: https://llm.tftsr.com/v1
           LITELLM_API_KEY: ${{ secrets.OLLAMA_API_KEY }}
+          # Active review model. Set once as the Gitea variable LITELLM_MODEL
+          # (owner level) so a model swap needs no workflow change.
+          LITELLM_MODEL: ${{ vars.LITELLM_MODEL }}
           # Explicit output-token budget. MUST be sent: when max_tokens is
           # omitted the LiteLLM gateway silently applies its own 4096 default,
           # and bedrock-opus-5 is reasoning-enabled — on the ~170KB review
@@ -236,6 +239,10 @@ jobs:
           BATCH_COUNT: ${{ steps.context.outputs.batch_count }}
         run: |
           set -euo pipefail
+          if [ -z "${LITELLM_MODEL:-}" ]; then
+            echo "ERROR: Gitea variable LITELLM_MODEL is empty or not visible to this repository (set it at owner or repo level under Settings > Actions > Variables)."
+            exit 1
+          fi
           CHANGED_FILES=$(tr '\n' ' ' < /tmp/pr_files.txt)
           : > /tmp/pr_all_findings.txt
           OVERALL_VERDICT="APPROVE"
@@ -402,7 +409,7 @@ jobs:
             } > /tmp/prompt_batch.txt
 
             jq -cn \
-              --arg model "bedrock-opus-5" \
+              --arg model "$LITELLM_MODEL" \
               --argjson max_tokens "${LLM_MAX_TOKENS}" \
               --rawfile content /tmp/prompt_batch.txt \
               '{model: $model, messages: [{role: "user", content: $content}], stream: false, max_tokens: $max_tokens}' \
@@ -745,13 +752,21 @@ jobs:
         if: always() && steps.context.outputs.diff_size != '0'
         shell: bash
         env:
-          TF_TOKEN: ${{ secrets.TFT_GITEA_TOKEN }}
+          # Reviews are posted as the TFTSR_REVIEW_BOT user when its token is
+          # configured; until then they fall back to the maintainer token.
+          BOT_TOKEN: ${{ secrets.TFTSR_REVIEW_BOT_TOKEN }}
+          FALLBACK_TOKEN: ${{ secrets.TFT_GITEA_TOKEN }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           REPOSITORY: ${{ github.repository }}
         run: |
           set -euo pipefail
-          if [ -z "${TF_TOKEN:-}" ]; then
-            echo "ERROR: TFT_GITEA_TOKEN secret is not set"
+          if [ -n "${BOT_TOKEN:-}" ]; then
+            TF_TOKEN="$BOT_TOKEN"
+          elif [ -n "${FALLBACK_TOKEN:-}" ]; then
+            echo "WARNING: TFTSR_REVIEW_BOT_TOKEN is not set; posting as the maintainer token"
+            TF_TOKEN="$FALLBACK_TOKEN"
+          else
+            echo "ERROR: neither TFTSR_REVIEW_BOT_TOKEN nor TFT_GITEA_TOKEN secret is set"
             exit 1
           fi
           if [ -f "/tmp/pr_review.txt" ] && [ -s "/tmp/pr_review.txt" ]; then
