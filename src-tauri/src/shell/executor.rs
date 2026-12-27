@@ -243,19 +243,22 @@ pub(crate) async fn request_decision(
     }
 }
 
-/// Session rules plus saved rules. A lock that cannot be taken is logged rather
-/// than silently dropped: a missing "always allow" rule shows up to the user as
-/// an unexpected approval prompt. A poisoned session list is still read (it is a
-/// plain Vec that stays valid); a poisoned or held DB lock only loses the saved rules.
+/// Session rules plus saved rules. This is an approval gate, so it fails CLOSED: a lock that is
+/// poisoned is logged and its rules are not applied, which only ever costs the user an extra
+/// approval prompt. A poisoned session list is deliberately NOT read: the other session-allowlist
+/// paths (list, remove, save) fail on poison, so honouring it would keep approving commands
+/// through rules the user can neither see nor revoke. A poisoned DB lock only loses the saved rules.
 fn gather_allow_entries(
     session: &std::sync::Mutex<Vec<crate::shell::allowlist::AllowEntry>>,
     db: &std::sync::Mutex<rusqlite::Connection>,
 ) -> Vec<crate::shell::allowlist::AllowEntry> {
     let mut entries = match session.lock() {
         Ok(g) => g.clone(),
-        Err(poisoned) => {
-            tracing::warn!("Session allowlist lock was poisoned; reading it anyway");
-            poisoned.into_inner().clone()
+        Err(_) => {
+            tracing::warn!(
+                "Session allowlist lock was poisoned; session approvals were not applied"
+            );
+            Vec::new()
         }
     };
     match db.lock() {
@@ -720,7 +723,7 @@ mod tests {
     }
 
     #[test]
-    fn poisoned_session_allowlist_still_yields_session_and_saved_rules() {
+    fn poisoned_session_allowlist_is_not_honoured_but_saved_rules_still_apply() {
         let entry = |id: &str| AllowEntry {
             id: id.into(),
             kind: RuleKind::Exact,
@@ -753,8 +756,13 @@ mod tests {
             .into_iter()
             .map(|e| e.id)
             .collect();
-        assert_eq!(ids.len(), 2, "{ids:?}");
-        assert!(ids.contains(&"s1".to_string()));
+        // Fail closed: a poisoned session list is treated as empty (the user is asked again) instead of
+        // silently honouring rules that the settings screen can no longer show or revoke.
+        assert_eq!(ids.len(), 1, "{ids:?}");
+        assert!(
+            !ids.contains(&"s1".to_string()),
+            "poisoned session rule must not be honoured: {ids:?}"
+        );
     }
 
     #[test]
