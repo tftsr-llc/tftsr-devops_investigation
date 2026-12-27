@@ -1200,11 +1200,22 @@ jobs:
           echo "Found $ASSET_COUNT asset(s) to publish"
 
           mkdir -p /tmp/release-assets
-          printf '%s\n' "$RELEASE_JSON" | jq -r '.assets[] | "\(.id) \(.name)"' | while read -r id name; do
+          # The FILE is served from each asset's browser_download_url. GET /releases/{id}/assets/{asset_id}
+          # returns only the asset's metadata as JSON, so downloading from it published ~270-byte JSON
+          # under every installer name (4.0.1). The list goes through a file, not a pipe, so the size
+          # check's `exit 1` runs in this shell and actually fails the job.
+          printf '%s\n' "$RELEASE_JSON" \
+            | jq -r '.assets[] | [.size, .browser_download_url, .name] | @tsv' > /tmp/assets.tsv
+          TAB=$(printf '\t')
+          while IFS="$TAB" read -r size url name; do
             echo "Downloading $name from the Gitea release..."
-            curl -sfL -H "Authorization: token $RELEASE_TOKEN" \
-              "$API/releases/$RELEASE_ID/assets/$id" -o "/tmp/release-assets/$name"
-          done
+            curl -sfL -H "Authorization: token $RELEASE_TOKEN" "$url" -o "/tmp/release-assets/$name"
+            got=$(wc -c < "/tmp/release-assets/$name" | tr -d ' ')
+            if [ "$got" != "$size" ]; then
+              echo "ERROR: size mismatch for $name: got $got bytes, release metadata says $size."
+              exit 1
+            fi
+          done < /tmp/assets.tsv
 
           # Verify every asset was downloaded, not just "at least one" — a partial
           # mirror must not get published as if it were complete.
