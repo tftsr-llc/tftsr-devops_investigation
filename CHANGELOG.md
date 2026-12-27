@@ -4,6 +4,26 @@ All notable changes to TRCAA are documented here.
 Commit types shown: feat, fix, perf, docs, refactor.
 CI, chore, and build changes are excluded.
 
+## [4.0.2] — 2026-12-27
+
+### Bug Fixes
+- **chat**: Require a successful tool run before answering live-state questions
+- **ci**: Take the PR review model from the LITELLM_MODEL variable
+- **shell**: Keep read-only kubectl on Tier 1 with safe stderr redirects and quoted selectors
+- **shell**: Allow literal text in single-quoted kubectl templates and quoted pipes in arguments
+- **ci**: Fail the wiki sync when the token or clone is bad instead of rebuilding the wiki
+- **triage**: Record every Why with its full answer and use the stated root cause in the RCA
+- **triage**: Allow revising a Why and put commands, outputs and timestamps in the RCA
+- **ci**: Publish the real installers to the downloads bucket, not asset metadata
+
+### Documentation
+- **wiki**: Align the approved-command list in IPC-Commands with the code
+- **wiki**: Describe revising a Why and the RCA evidence section
+
+### Features
+- **ci**: Post PR reviews as TFTSR_REVIEW_BOT when its token is configured
+- **shell**: Let users manage approved commands
+
 ## [4.0.1] — 2026-12-24
 
 ### Bug Fixes
