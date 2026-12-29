@@ -8,6 +8,15 @@ use crate::ai::{AnalysisResult, ChatResponse, Message, ProviderInfo};
 use crate::db::models::{AiConversation, AiMessage, AuditEntry};
 use crate::state::{AppState, ProviderConfig};
 
+/// The first 200 characters, for the audit log. Slicing by bytes would panic
+/// inside a multi-byte character.
+fn preview(text: &str) -> String {
+    match text.char_indices().nth(200) {
+        Some((end, _)) => format!("{}...", &text[..end]),
+        None => text.to_string(),
+    }
+}
+
 /// Reasoning models such as gpt-oss spend a few hundred tokens thinking before
 /// they emit a tool call.
 fn detection_max_tokens(config: &ProviderConfig) -> u32 {
@@ -758,11 +767,7 @@ pub async fn chat_message(
             "live_tool_succeeded": tool_called_this_turn,
             "was_pii_redacted": was_pii_redacted,
             "pii_types_redacted": pii_types_for_audit,
-            "response_preview": if final_response.content.len() > 200 {
-                format!("{preview}...", preview = &final_response.content[..200])
-            } else {
-                final_response.content.clone()
-            },
+            "response_preview": preview(&final_response.content),
             "token_count": user_msg.token_count,
         });
         let entry = AuditEntry::new(
@@ -1810,11 +1815,7 @@ async fn execute_mcp_tool_call(
         let db = app_state.db.lock().map_err(|e| e.to_string())?;
         let details = serde_json::json!({
             "tool": tool_call.name,
-            "args_preview": if tool_call.arguments.len() > 200 {
-                format!("{}...", &tool_call.arguments[..200])
-            } else {
-                tool_call.arguments.clone()
-            },
+            "args_preview": preview(&tool_call.arguments),
         });
         crate::audit::log::write_audit_event(
             &db,
@@ -1861,6 +1862,13 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn preview_never_splits_a_character() {
+        let text = format!("{}é{}", "a".repeat(199), "b".repeat(10));
+        assert_eq!(preview(&text), format!("{}é...", "a".repeat(199)));
+        assert_eq!(preview("short"), "short");
+    }
 
     #[test]
     fn local_providers_are_not_gated_as_cloud() {
