@@ -135,11 +135,6 @@ src-tauri/src/
 │   ├── discovery.rs
 │   ├── servers.rs
 │   └── tools.rs
-├── ollama/
-│   ├── installer.rs
-│   ├── manager.rs
-│   ├── recommender.rs
-│   └── hardware.rs
 ├── proxmox/
 ├── remote/
 ├── shell/

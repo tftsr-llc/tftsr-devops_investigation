@@ -370,6 +370,7 @@ export default function AIProviders() {
                 <Button
                   variant="ghost"
                   size="sm"
+                  aria-label="Remove provider"
                   onClick={() => handleRemove(idx)}
                 >
                   <Trash2 className="w-3 h-3 text-destructive" />
