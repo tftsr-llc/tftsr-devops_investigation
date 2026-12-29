@@ -16,7 +16,7 @@ Built with **Tauri 2** (Rust + WebView), **React 18**, **TypeScript**, and **SQL
 
 - **5-Whys AI Triage** — Guided root cause analysis via AI chat, with auto-detection of why levels 1–5
 - **PII Sanitization** — Automatic detection and redaction before any data leaves the machine
-- **Multi-Provider AI** — OpenAI-compatible, Anthropic, Gemini, Mistral, custom REST gateways, LiteLLM/Bedrock, and local [Ollama](https://ollama.com)
+- **Multi-Provider AI** — OpenAI-compatible, Anthropic, Gemini, Mistral, custom REST gateways, LiteLLM/Bedrock, local [Ollama](https://ollama.com), and the free local [Tiiny](docs/wiki/Tiiny.md) AI device
 - **Workflow Surfaces** — History/search, image attachments, integrations, shell execution, Kubernetes, Proxmox, database management, and MCP servers
 - **Encrypted Storage** — SQLCipher AES-256 for incident data plus AES-256-GCM for secrets
 - **RCA + Post-Mortem Generation** — Auto-populated Markdown templates, exportable to `.md` and `.pdf`
@@ -150,6 +150,7 @@ Launch the app and go to **Settings → AI Providers** to add a provider:
 | Google Gemini | `https://generativelanguage.googleapis.com` | Requires API key |
 | Mistral | `https://api.mistral.ai/v1` | Requires API key |
 | Ollama (local) | `http://localhost:11434` | No key needed — fully offline |
+| Tiiny (local device) | `http://<device IPv4>` (set by Settings > Tiiny) | Free on your network. Key from `tiiny auth key`. See [Tiiny](docs/wiki/Tiiny.md) |
 | Azure OpenAI | `https://<resource>.openai.azure.com/openai/deployments/<deployment>` | Requires API key |
 | **AWS Bedrock (via LiteLLM)** | `http://localhost:8000/v1` | See [LiteLLM + AWS Bedrock](#litellm--aws-bedrock-setup) below |
 
@@ -160,6 +161,24 @@ ollama pull llama3.1:8b   # Better quality (≥16 GB RAM)
 ```
 
 Or use **Settings → Ollama** to pull models directly from within the app.
+
+### Tiiny Local AI Device
+
+A [Tiiny](https://dev.tiiny.ai/) is a separate local AI device. It is the second free
+option beside Ollama: chat, log analysis, and RCA run on it at no charge, and your data
+stays on hardware you own. Agentic tool calling requires the `AGENTIC` entitlement,
+the same as with Ollama.
+
+1. Connect the device by USB-C or put it on the same network (or VPN).
+2. Open **Settings → Tiiny** and click **Find Tiiny**, or enter the device's IPv4 address
+   and click **Check**.
+3. Get the API key with `tiiny auth key` and paste it under **Connect**.
+4. Load a downloaded model, then click **Use for chat**.
+
+Discovery uses protocols that are not in Tiiny's documentation and may stop working after
+a TiinyOS update; manual IP entry is the fallback. The device serves plain HTTP, so use it
+only on networks you trust. The full setup, address rules, firewall notes, and limits are
+in [docs/wiki/Tiiny.md](docs/wiki/Tiiny.md).
 
 ### LiteLLM + AWS Bedrock Setup
 
@@ -315,7 +334,7 @@ The project uses **Gitea Actions** (act_runner v0.3.1) connected to the Gitea in
 | Database at rest | SQLCipher AES-256; key derived via PBKDF2 |
 | PII before AI send | Rust-side detection + mandatory user approval in UI |
 | Audit trail | Hash-chained audit entries (`prev_hash` + `entry_hash`) for tamper evidence |
-| Network | `reqwest` with TLS; HTTP blocked by Tauri capability config |
+| Network | `reqwest` with TLS; HTTP blocked by Tauri capability config. The one plain-HTTP exception is the Tiiny device, reached from Rust only and only at verified local addresses. See [Tiiny Device Trust Boundary](docs/wiki/Security-Model.md#tiiny-device-trust-boundary) |
 | Capabilities | Least-privilege: scoped fs access, no arbitrary shell by default |
 | CSP | Strict CSP in `tauri.conf.json`; no inline scripts |
 | Telemetry | None — zero analytics, crash reporting, or usage tracking |

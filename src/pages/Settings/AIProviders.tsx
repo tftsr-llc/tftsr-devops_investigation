@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from "react";
 import { Plus, Pencil, Trash2, CheckCircle, XCircle, Zap } from "lucide-react";
+import { Link } from "react-router-dom";
 import { InlineUpsell } from "@/components/InlineUpsell";
 import { ENTITLEMENTS } from "@/lib/entitlements";
 import { useEntitlement } from "@/hooks/useEntitlement";
@@ -358,7 +359,12 @@ export default function AIProviders() {
                     Set Active
                   </Button>
                 )}
-                <Button variant="ghost" size="sm" onClick={() => startEdit(idx)}>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  aria-label="Edit provider"
+                  onClick={() => startEdit(idx)}
+                >
                   <Pencil className="w-3 h-3" />
                 </Button>
                 <Button
@@ -383,7 +389,7 @@ export default function AIProviders() {
             </CardTitle>
           </CardHeader>
           <CardContent className="space-y-4">
-            {form.provider_type !== "ollama" && (
+            {form.provider_type !== "ollama" && form.provider_type !== "tiiny" && (
               <InlineUpsell code={ENTITLEMENTS.CLOUD_AI} />
             )}
             <div className="grid grid-cols-2 gap-4">
@@ -432,12 +438,28 @@ export default function AIProviders() {
                     <SelectItem value="gemini">Google Gemini</SelectItem>
                     <SelectItem value="mistral">Mistral AI</SelectItem>
                     <SelectItem value="ollama">Ollama</SelectItem>
+                    <SelectItem value="tiiny">Tiiny</SelectItem>
                     <SelectItem value="azure">Azure OpenAI</SelectItem>
                     <SelectItem value="custom">Custom</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
             </div>
+            {form.provider_type === "tiiny" ? (
+              <div className="space-y-3">
+                <p className="text-sm text-muted-foreground">
+                  A Tiiny is set up and verified on its own page:{" "}
+                  <Link to="/settings/tiiny" className="underline">
+                    Settings &gt; Tiiny
+                  </Link>
+                  .
+                </p>
+                <Button variant="ghost" onClick={handleCancel}>
+                  Cancel
+                </Button>
+              </div>
+            ) : (
+              <>
             <div className="space-y-2">
               <Label>API URL</Label>
               <Input
@@ -783,6 +805,8 @@ export default function AIProviders() {
                 Cancel
               </Button>
             </div>
+              </>
+            )}
           </CardContent>
         </Card>
       )}

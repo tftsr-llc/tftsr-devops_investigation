@@ -8,7 +8,18 @@ use crate::ai::{AnalysisResult, ChatResponse, Message, ProviderInfo};
 use crate::db::models::{AiConversation, AiMessage, AuditEntry};
 use crate::state::{AppState, ProviderConfig};
 
-/// Cloud AI providers are gated on `CLOUD_AI`; local Ollama chat stays free.
+/// Reasoning models such as gpt-oss spend a few hundred tokens thinking before
+/// they emit a tool call.
+fn detection_max_tokens(config: &ProviderConfig) -> u32 {
+    if config.provider_type == "tiiny" {
+        2048
+    } else {
+        100
+    }
+}
+
+/// Cloud AI providers are gated on `CLOUD_AI`; local Ollama and Tiiny chat stay
+/// free. The Tiiny provider itself refuses anything that is not a Tiiny.
 /// Mirrors the provider-kind logic used for OpenAI-compat detection.
 fn provider_is_cloud(config: &ProviderConfig) -> bool {
     let kind = if config.provider_type.is_empty() {
@@ -16,7 +27,7 @@ fn provider_is_cloud(config: &ProviderConfig) -> bool {
     } else {
         config.provider_type.as_str()
     };
-    kind != "ollama"
+    !matches!(kind, "ollama" | "tiiny")
 }
 
 #[tauri::command]
@@ -844,7 +855,7 @@ pub async fn detect_tool_calling_support(
 
     // Override config with detection-optimized settings
     let mut detection_config = provider_config.clone();
-    detection_config.max_tokens = Some(100); // Small budget for capability check
+    detection_config.max_tokens = Some(detection_max_tokens(&provider_config));
     detection_config.temperature = Some(0.0); // Deterministic for reliability
 
     let provider = create_provider(&detection_config);
@@ -930,6 +941,11 @@ pub async fn list_providers() -> Result<Vec<ProviderInfo>, String> {
             name: "ollama".to_string(),
             supports_streaming: false,
             models: vec!["llama3.2:3b".to_string(), "llama3.1:8b".to_string()],
+        },
+        ProviderInfo {
+            name: "tiiny".to_string(),
+            supports_streaming: false,
+            models: vec!["default".to_string()],
         },
     ])
 }
@@ -1845,6 +1861,28 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn local_providers_are_not_gated_as_cloud() {
+        let config = |kind: &str| ProviderConfig {
+            provider_type: kind.to_string(),
+            ..Default::default()
+        };
+        assert!(!provider_is_cloud(&config("ollama")));
+        assert!(!provider_is_cloud(&config("tiiny")));
+        assert!(provider_is_cloud(&config("openai")));
+        assert!(provider_is_cloud(&config("custom")));
+    }
+
+    #[test]
+    fn tool_detection_leaves_room_for_reasoning_on_tiiny() {
+        let tiiny = ProviderConfig {
+            provider_type: "tiiny".to_string(),
+            ..Default::default()
+        };
+        assert!(detection_max_tokens(&tiiny) >= 1024);
+        assert_eq!(detection_max_tokens(&ProviderConfig::default()), 100);
+    }
 
     #[test]
     fn test_extract_section_basic() {

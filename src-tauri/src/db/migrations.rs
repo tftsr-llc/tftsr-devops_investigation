@@ -824,6 +824,11 @@ pub fn run_migrations(conn: &Connection) -> anyhow::Result<()> {
                 UNIQUE (kind, pattern, context)
             );",
         ),
+        (
+            // The Tiiny device a `tiiny` provider was confirmed against.
+            "056_add_ai_providers_device_id",
+            "ALTER TABLE ai_providers ADD COLUMN device_id TEXT;",
+        ),
     ];
 
     for (name, sql) in migrations {

@@ -21,6 +21,7 @@ export function ModelSelector({ onSelect, selectedProvider }: ModelSelectorProps
     openai: "OpenAI",
     anthropic: "Anthropic",
     ollama: "Ollama (Local)",
+    Tiiny: "Tiiny (Local device)",
     azure: "Azure OpenAI",
     custom: "Custom",
   };

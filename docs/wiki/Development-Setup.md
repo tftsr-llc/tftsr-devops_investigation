@@ -46,6 +46,30 @@ Application data is stored at:
 
 ---
 
+### Live Tiiny device test
+
+`src-tauri/tests/tiiny_live.rs` runs the Tiiny path against a real device. It is
+`#[ignore]`d, so `cargo test` skips it. It needs a Tiiny on the network that has at
+least one chat model downloaded in TiinyOS.
+
+| Variable | Default | Purpose |
+|----------|---------|---------|
+| `TIINY_API_KEY` | _(required)_ | Key from `tiiny auth key`. Never commit it. |
+| `TIINY_MODEL` | `openai/gpt-oss-20b` | Model to load, chat with, and unload |
+
+```bash
+TIINY_API_KEY="<key from tiiny auth key>" \
+  cargo test --manifest-path src-tauri/Cargo.toml --test tiiny_live -- --ignored --nocapture
+```
+
+The test runs discovery, verifies the device, loads the model if it is not already
+running, lists chat models, sends a plain chat and a chat with a `test_tool` tool,
+then unloads the model only if the test loaded it. It fails with `no Tiiny found`
+when discovery finds nothing. Use a device that is on the same network or USB link as
+the test machine.
+
+---
+
 ## Development Commands
 
 ### Start Full Dev Environment

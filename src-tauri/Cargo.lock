@@ -10170,6 +10170,7 @@ dependencies = [
  "hkdf 0.12.4",
  "hmac 0.12.1",
  "http 1.4.2",
+ "if-addrs",
  "image",
  "infer 0.15.0",
  "ironrdp",

@@ -513,3 +513,31 @@ and JS `KeyboardEvent.code` values map to RDP scancode set 1 (extended keys carr
 **Now**: the domain prompt requires a `**Why N of 5:**` header per reply and a `Root cause identified:` line after Why 5. `src/lib/whyProgress.ts` accepts only the current or next level (never backwards or skipping) and the conclusion is stored as step 6. Full replies are saved (PII-redacted by `add_five_why`) and the RCA and post-mortem render step 6 as the root cause, quoted line by line.
 
 **Moving back / evidence**: the assistant may return to an earlier Why by writing `**Why N of 5:**` (after a root cause is recorded, only when your message says it was wrong); the revised level replaces the old one and later steps are discarded. Shell commands run in a triage chat are linked to the issue, and the RCA and post-mortem include them under *Investigation Evidence* (timestamp, exit code, output excerpt). Output is scrubbed of secrets, and omitted entirely for commands that read secrets (`get secret`, `env`, `config view --raw`, ...).
+
+## Tiiny device
+
+Full setup and the exact messages are in [Tiiny > Troubleshooting](Tiiny#troubleshooting).
+The most common cases:
+
+**Find Tiiny shows nothing.** Discovery depends on undocumented protocols and on the
+macOS Local Network permission. Check that the device is on, then enter its IPv4 address
+under **Or enter its IP address** and click **Check**. If Check fails with
+`No Tiiny answered at <ip>`, port `39218` is unreachable from this computer.
+
+**`... is not on a local or VPN network of this computer`.** The address is public, and
+TRCAA only talks to private, link-local, overlay VPN (`100.64.0.0/10`), or directly
+attached addresses. Connect by USB-C, LAN, or VPN.
+
+**`The Tiiny rejected the API key (run `tiiny auth key`)`.** Get a fresh key with
+`tiiny auth key` and paste it under **2. Connect**.
+
+**`<model> is not loaded. Load it under Settings > Tiiny.`** The model is not in
+`running` state. A model that is still `loading` gives the same message. Wait, or load it.
+
+**`Not enough NPU memory for this model`.** Unload another model first.
+
+**`A different Tiiny answered at this address.`** The device at that address changed.
+Confirm the device again under Settings > Tiiny.
+
+**Tool calls are not made.** Tool calling needs the `AGENTIC` entitlement and a model that
+reports `Tool Use`. Without them, chat works and no tools are offered.

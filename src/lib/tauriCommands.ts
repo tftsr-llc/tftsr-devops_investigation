@@ -18,6 +18,8 @@ export interface ProviderConfig {
   user_id?: string;
   use_datastore_upload?: boolean;
   supports_tool_calling?: boolean;
+  /** The confirmed Tiiny device; the API key is only ever sent to it. */
+  device_id?: string;
 }
 
 export interface Message {
@@ -524,6 +526,46 @@ export const loadAiProvidersCmd = () =>
 
 export const deleteAiProviderCmd = (name: string) =>
   invoke<void>("delete_ai_provider", { name });
+
+// ─── Tiiny device ────────────────────────────────────────────────────────────
+
+export interface TiinyDevice {
+  address: string;
+  device_id: string;
+  device_name: string;
+  serial_number: string;
+  link: string;
+}
+
+export interface TiinyModel {
+  id: string;
+  name: string;
+  npu_usage: number;
+  /** `running`, `loading` or `downloaded`. */
+  state: string;
+  supports_tools: boolean;
+}
+
+export interface TiinyStatus {
+  device: Omit<TiinyDevice, "address" | "link">;
+  npu_total: number;
+  npu_used: number;
+  models: TiinyModel[];
+}
+
+export const discoverTiinyCmd = () => invoke<TiinyDevice[]>("discover_tiiny");
+
+export const identifyTiinyCmd = (address: string) =>
+  invoke<TiinyDevice>("identify_tiiny", { address });
+
+export const getTiinyStatusCmd = (providerConfig: ProviderConfig) =>
+  invoke<TiinyStatus>("get_tiiny_status", { providerConfig });
+
+export const loadTiinyModelCmd = (providerConfig: ProviderConfig, modelId: string) =>
+  invoke<void>("load_tiiny_model", { providerConfig, modelId });
+
+export const unloadTiinyModelCmd = (providerConfig: ProviderConfig, modelId: string) =>
+  invoke<void>("unload_tiiny_model", { providerConfig, modelId });
 
 // ─── MCP Server types ────────────────────────────────────────────────────────
 

@@ -169,6 +169,7 @@ mod tests {
             user_id: None,
             use_datastore_upload: None,
             supports_tool_calling: None,
+            device_id: None,
         }
     }
 

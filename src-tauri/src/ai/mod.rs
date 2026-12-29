@@ -12,6 +12,7 @@ pub mod openai;
 pub mod provider;
 pub mod proxmox_modify;
 pub mod proxmox_tool;
+pub mod tiiny;
 pub mod tools;
 
 pub use provider::*;
