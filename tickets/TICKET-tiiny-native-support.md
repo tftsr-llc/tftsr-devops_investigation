@@ -67,14 +67,14 @@ Requirements from the user:
 
 Automated (run in the worktree):
 
-- [ ] `cargo test --manifest-path src-tauri/Cargo.toml tiiny` (address rules, device
+- [x] `cargo test --manifest-path src-tauri/Cargo.toml tiiny` (address rules, device
       verification refusals, key not sent on failed checks, load/unload ID checks,
       discovery merge, provider chat and model listing against mocks).
-- [ ] `cargo test --manifest-path src-tauri/Cargo.toml commands::ai` (provider
+- [x] `cargo test --manifest-path src-tauri/Cargo.toml commands::ai` (provider
       classification and entitlement behavior).
-- [ ] `npm run test:run` (`tests/unit/tiinySettings.test.tsx`,
+- [x] `npm run test:run` (`tests/unit/tiinySettings.test.tsx`,
       `tests/unit/aiProvidersTiiny.test.tsx`).
-- [ ] `npx tsc --noEmit`, `cargo fmt --check`, `cargo clippy -- -D warnings`.
+- [x] `npx tsc --noEmit`, `cargo fmt --check`, `cargo clippy -- -D warnings`.
 - [ ] Migration applies on an existing database that has `ai_providers` rows.
 
 Live (needs a Tiiny on the test network):
@@ -82,6 +82,8 @@ Live (needs a Tiiny on the test network):
 - [x] Device description and UDP discovery over USB and Wi-Fi, unicast and broadcast.
 - [x] Model load and unload on port 80; chat and tool calling with `openai/gpt-oss-20b`.
 - [ ] mDNS discovery.
+- [ ] The app itself (`cargo tauri dev`): find, confirm, load, triage chat, log analysis,
+      one tool call, unload. So far only the backend has run against a device.
 - [ ] VPN access (for example, an overlay VPN address in `100.64.0.0/10`).
 - [ ] Windows and Linux hosts: discovery, firewall behavior, and connection.
 - [ ] macOS release build: the Local Network permission prompt appears and discovery
@@ -90,7 +92,6 @@ Live (needs a Tiiny on the test network):
       run and the backend refuses a tool-calling message when it is absent.
 - [ ] A TiinyOS update: rerun discovery and the device checks.
 
-Security review (required before merge):
+Security review:
 
-- [ ] Security-engineer review of the address rules, the verification order, and
-      the redirect and proxy settings.
+- [x] Security-engineer review done; its findings are fixed with regression tests.
