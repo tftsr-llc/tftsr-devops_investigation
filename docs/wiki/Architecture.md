@@ -90,7 +90,8 @@ src-tauri/src/
 │   ├── anthropic.rs
 │   ├── gemini.rs
 │   ├── mistral.rs
-│   └── ollama.rs
+│   ├── ollama.rs
+│   └── tiiny.rs
 ├── commands/
 │   ├── db.rs
 │   ├── ai.rs
@@ -104,7 +105,13 @@ src-tauri/src/
 │   ├── metrics.rs
 │   ├── remote.rs
 │   ├── shell.rs
-│   └── table_browser.rs
+│   ├── table_browser.rs
+│   └── tiiny.rs
+├── tiiny/
+│   ├── net.rs             # Address rules
+│   ├── discovery.rs       # USB, UDP and mDNS discovery
+│   ├── verify.rs          # Proves the host is a Tiiny
+│   └── client.rs          # Status, load and unload
 ├── pii/
 │   ├── patterns.rs
 │   ├── detector.rs

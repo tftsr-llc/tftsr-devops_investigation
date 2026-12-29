@@ -61,13 +61,16 @@ pub fn parse_address(input: &str) -> Result<Ipv4Addr, String> {
         && url.query().is_none()
         && url.fragment().is_none()
         && matches!(url.path().trim_end_matches('/'), "" | "/v1");
+    // Only a bare IPv4 host passes: names, credentials, ports and other paths
+    // are refused.
     match url.host() {
         Some(url::Host::Ipv4(ip)) if plain => Ok(ip),
         _ => Err(HELP.to_string()),
     }
 }
 
-/// `100.64.0.0/10`, used by Tailscale and other overlay VPNs.
+/// `100.64.0.0/10`, used by Tailscale and some other overlay VPNs. A VPN that
+/// numbers from another public range is accepted only as an attached subnet.
 pub fn is_shared_vpn_range(ip: Ipv4Addr) -> bool {
     let [a, b, ..] = ip.octets();
     a == 100 && (64..128).contains(&b)

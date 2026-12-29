@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, waitFor, fireEvent } from "@testing-library/react";
+import { act, render, screen, waitFor, fireEvent } from "@testing-library/react";
 import Tiiny from "@/pages/Settings/Tiiny";
 import * as commands from "@/lib/tauriCommands";
 import { useSettingsStore } from "@/stores/settingsStore";
@@ -169,6 +169,26 @@ describe("Settings > Tiiny", () => {
       )
     );
     expect(useSettingsStore.getState().ai_providers).toHaveLength(2);
+  });
+
+  it("ignores a slow poll that answers after a newer refresh", async () => {
+    const loading = { ...status, models: [{ ...status.models[0], state: "loading" }] };
+    let answerSlowPoll: (value: typeof loading) => void = () => {};
+    vi.mocked(commands.getTiinyStatusCmd)
+      .mockResolvedValueOnce(loading)
+      .mockImplementationOnce(() => new Promise((resolve) => (answerSlowPoll = resolve)));
+    render(<Tiiny />);
+    await connect();
+    await waitFor(() => expect(commands.getTiinyStatusCmd).toHaveBeenCalledTimes(2), {
+      timeout: 6000,
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /^refresh$/i }));
+    await screen.findByText("running");
+    await act(async () => answerSlowPoll(loading));
+
+    expect(screen.getByText("running")).toBeInTheDocument();
+    expect(screen.queryByText("loading")).not.toBeInTheDocument();
   });
 
   it("saves a loaded model as the active provider, without tools when unlicensed", async () => {

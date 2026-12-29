@@ -44,8 +44,9 @@ export default function Tiiny() {
   let name = saved?.name ?? "Tiiny";
   for (let n = 2; !saved && takenNames.has(name); n++) name = `Tiiny ${n}`;
 
-  // Replies for a device that is no longer selected are dropped.
-  const currentAddress = useRef<string | null>(null);
+  // Only the newest status request may update the page. A slow earlier poll,
+  // or one for a device that is no longer selected, is dropped.
+  const latestRequest = useRef(0);
 
   const [devices, setDevices] = useState<TiinyDevice[]>([]);
   const [address, setAddress] = useState("");
@@ -84,9 +85,9 @@ export default function Tiiny() {
 
   const refresh = useCallback(
     async (device: Selected, key: string) => {
-      currentAddress.current = device.address;
+      const request = ++latestRequest.current;
       const next = await getTiinyStatusCmd(configFor(device, key));
-      if (currentAddress.current === device.address) setStatus(next);
+      if (latestRequest.current === request) setStatus(next);
     },
     [configFor]
   );
@@ -134,7 +135,7 @@ export default function Tiiny() {
     if (device.device_id !== selected?.device_id || device.address !== selected?.address) {
       setApiKey("");
     }
-    currentAddress.current = device.address;
+    latestRequest.current++;
     setSelected({ address: device.address, device_id: device.device_id });
     setStatus(null);
     setError(null);

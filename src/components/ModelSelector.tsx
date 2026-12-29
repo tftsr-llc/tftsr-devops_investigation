@@ -21,7 +21,6 @@ export function ModelSelector({ onSelect, selectedProvider }: ModelSelectorProps
     openai: "OpenAI",
     anthropic: "Anthropic",
     ollama: "Ollama (Local)",
-    Tiiny: "Tiiny (Local device)",
     azure: "Azure OpenAI",
     custom: "Custom",
   };
@@ -40,7 +39,14 @@ export function ModelSelector({ onSelect, selectedProvider }: ModelSelectorProps
           Select a model...
         </option>
         {Object.entries(grouped).map(([type, configs]) => (
-          <optgroup key={type} label={providerTypeLabels[type] ?? type}>
+          <optgroup
+            key={type}
+            label={
+              configs[0].provider_type === "tiiny"
+                ? "Tiiny (Local device)"
+                : providerTypeLabels[type] ?? type
+            }
+          >
             {configs.map((config) => (
               <option key={config.name} value={config.name}>
                 {config.name} ({config.model})

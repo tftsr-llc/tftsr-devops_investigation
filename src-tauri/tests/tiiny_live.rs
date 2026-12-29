@@ -43,6 +43,7 @@ async fn discovers_verifies_loads_chats_and_unloads() {
     if !was_loaded {
         open().await.unwrap().load(&model).await.unwrap();
     }
+    let mut ready = false;
     for _ in 0..60 {
         let status = open().await.unwrap().status().await.unwrap();
         if status
@@ -51,10 +52,16 @@ async fn discovers_verifies_loads_chats_and_unloads() {
             .any(|m| m.id == model && m.state == "running")
         {
             println!("loaded: {:?}", status.models.iter().find(|m| m.id == model));
+            ready = true;
             break;
         }
         tokio::time::sleep(Duration::from_secs(5)).await;
     }
+
+    assert!(
+        ready,
+        "{model} did not reach the running state within 5 minutes"
+    );
 
     let provider = create_provider(&config);
     let ask = |text: &str| {
