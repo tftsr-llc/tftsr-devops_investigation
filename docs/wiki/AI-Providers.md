@@ -33,6 +33,7 @@ entry.
 | Custom (OpenAI-compatible format) | `GET /models` on the configured URL | Live dropdown + "Custom model..." |
 | Custom REST / GenAI formats | None — no standard discovery contract | **Unchanged**: curated hardcoded dropdown + free-text fallback |
 | Ollama | Local `/api/tags` | **Unchanged**: existing dedicated Ollama dropdown |
+| Tiiny (Local device) | `GET /v1/models` on the verified device (loaded models only) | Models loaded on the device; load and unload them in Settings > Tiiny |
 
 **Behavior:**
 - The frontend calls `list_provider_models` (Tauri command) once an
@@ -168,6 +169,42 @@ Uses OpenAI-compatible request/response format.
 - Use quantized models (Q4_K_M or Q4_0) for faster responses
 - Keep model loaded with `ollama run <model>` in background
 - Monitor VRAM usage - models stay loaded for 5 minutes by default
+
+---
+
+## Tiiny (Local Device)
+
+| Field | Value |
+|-------|-------|
+| `config.provider_type` | `"tiiny"` |
+| Display name | `Tiiny (Local device)` |
+| URL | `http://<device IPv4>`, set by Settings > Tiiny. Never a host name. |
+| Endpoint | `POST /v1/chat/completions` |
+| Auth | `Authorization: Bearer <api_key>`, key from `tiiny auth key` |
+| Streaming | Not supported |
+| Timeout | 180s (chat), 15s (model listing) |
+| **Chat** | Free. No license entitlement needed. |
+| **Tool Calling** | Requires the `AGENTIC` entitlement and a model that reports `Tool Use` |
+| Models | Chat models loaded on the device (`openai/gpt-oss-20b` was verified) |
+
+Tiiny is a separate device on the user's network, and the second free local-model
+option beside Ollama. Setup, discovery, the address rules, and the limits are in
+[Tiiny](Tiiny).
+
+**Trust checks:** the provider never sends a request until the address passes the
+address rules and the device checks. Those checks are: `device.json` on port `39218`
+matches the confirmed device; an anonymous `/v1/models` returns `401` with
+`reason: missing_token`; then the key is sent. A loopback or host-name address is
+refused. Custom endpoint paths and auth headers are ignored for this provider.
+
+**Behavior:**
+- The model must be listed as loaded on the device. Otherwise no content is sent
+  and the error is `<model> is not loaded. Load it under Settings > Tiiny.`
+- `app_id: "trcaa"` is added to each request so usage shows in the device statistics.
+- A `200` reply with an error `code` in its body is reported as a failure.
+
+**Troubleshooting:** see [Tiiny > Troubleshooting](Tiiny#troubleshooting) and
+[Troubleshooting > Tiiny device](Troubleshooting#tiiny-device).
 
 ---
 

@@ -30,6 +30,7 @@ pub mod secure_storage;
 pub mod shell;
 pub mod state;
 pub mod team;
+pub mod tiiny;
 
 use sha2::{Digest, Sha256};
 use state::AppState;
@@ -314,6 +315,12 @@ pub fn run() {
             commands::system::save_ai_provider,
             commands::system::load_ai_providers,
             commands::system::delete_ai_provider,
+            // Tiiny device
+            commands::tiiny::discover_tiiny,
+            commands::tiiny::identify_tiiny,
+            commands::tiiny::get_tiiny_status,
+            commands::tiiny::load_tiiny_model,
+            commands::tiiny::unload_tiiny_model,
             // Docs
             commands::docs::generate_rca,
             commands::docs::generate_postmortem,

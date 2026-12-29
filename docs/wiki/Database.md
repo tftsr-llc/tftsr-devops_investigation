@@ -551,3 +551,7 @@ Database connections now support SSH tunnel configuration metadata:
 ### 055 — approved shell commands
 
 - `shell_allowlist` (`id` PK, `kind` `exact`|`command`, `pattern`, `context` (`*` or the kubeconfig/directory a rule was approved in), `created_at`, `last_used_at`, `use_count`, `UNIQUE(kind, pattern, context)`): commands a person chose to run without an approval prompt. Rows are re-validated on load; a row that is now destructive (Tier 3) or no longer a valid rule is ignored.
+
+### 056 — ai_providers device_id
+
+- `ALTER TABLE ai_providers ADD COLUMN device_id TEXT;` (nullable). The Tiiny device a `tiiny` provider was confirmed against. Existing rows keep `NULL`, and a `tiiny` provider with `NULL` must be confirmed again under Settings > Tiiny before it can send anything. The API key is stored in `encrypted_api_key` as for every provider.

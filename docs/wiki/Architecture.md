@@ -60,6 +60,12 @@ All command handlers receive `State<'_, AppState>` as a Tauri-injected parameter
 | `commands/table_browser.rs` | Table browser and data exploration |
 | `commands/integrations.rs` | Confluence / ServiceNow / ADO integration handlers |
 | `ai/provider.rs` | `Provider` trait + `create_provider()` factory |
+| `ai/tiiny.rs` | Tiiny provider: chat and loaded-model listing, each after device verification |
+| `commands/tiiny.rs` | Tiiny Settings commands: discover, identify, status, load, unload (audited) |
+| `tiiny/net.rs` | Tiiny address parsing, address rules, USB peer and broadcast computation |
+| `tiiny/discovery.rs` | Tiiny discovery: USB peer, UDP token, mDNS |
+| `tiiny/verify.rs` | Tiiny device checks: `device.json`, anonymous refusal, confirmed ID, key check |
+| `tiiny/client.rs` | Tiiny session: model status, load (`/start`), unload (`/stop`) |
 | `pii/detector.rs` | Multi-pattern PII scanner with overlap resolution |
 | `db/migrations.rs` | Versioned schema (23 migrations in `_migrations` table) |
 | `db/models.rs` | All DB types — see `IssueDetail` note below |
@@ -84,7 +90,8 @@ src-tauri/src/
 │   ├── anthropic.rs
 │   ├── gemini.rs
 │   ├── mistral.rs
-│   └── ollama.rs
+│   ├── ollama.rs
+│   └── tiiny.rs
 ├── commands/
 │   ├── db.rs
 │   ├── ai.rs
@@ -98,7 +105,13 @@ src-tauri/src/
 │   ├── metrics.rs
 │   ├── remote.rs
 │   ├── shell.rs
-│   └── table_browser.rs
+│   ├── table_browser.rs
+│   └── tiiny.rs
+├── tiiny/
+│   ├── net.rs             # Address rules
+│   ├── discovery.rs       # USB, UDP and mDNS discovery
+│   ├── verify.rs          # Proves the host is a Tiiny
+│   └── client.rs          # Status, load and unload
 ├── pii/
 │   ├── patterns.rs
 │   ├── detector.rs
@@ -122,11 +135,6 @@ src-tauri/src/
 │   ├── discovery.rs
 │   ├── servers.rs
 │   └── tools.rs
-├── ollama/
-│   ├── installer.rs
-│   ├── manager.rs
-│   ├── recommender.rs
-│   └── hardware.rs
 ├── proxmox/
 ├── remote/
 ├── shell/

@@ -11,6 +11,86 @@ fn is_generic_genai_format(api_format: Option<&str>) -> bool {
     matches!(api_format, Some("generic-genai") | Some("custom_rest")) // custom_rest for backward compatibility
 }
 
+/// The chat completions request body, shared with providers that speak the same
+/// protocol.
+pub(crate) fn build_chat_body(
+    messages: &[Message],
+    config: &ProviderConfig,
+    tools: Option<Vec<crate::ai::Tool>>,
+) -> serde_json::Value {
+    let model = config.model.trim_end_matches('.');
+    let mut body = serde_json::json!({
+        "model": model,
+        "messages": messages,
+    });
+
+    // Add max_tokens if provided, otherwise use default 4096
+    body["max_tokens"] = serde_json::Value::from(config.max_tokens.unwrap_or(4096));
+
+    // Add temperature if provided
+    if let Some(temp) = config.temperature {
+        body["temperature"] = serde_json::Value::from(temp);
+    }
+
+    // Add tools if provided (OpenAI function calling format)
+    if let Some(tools_list) = tools {
+        let formatted_tools: Vec<serde_json::Value> = tools_list
+            .iter()
+            .map(|tool| {
+                serde_json::json!({
+                    "type": "function",
+                    "function": {
+                        "name": tool.name,
+                        "description": tool.description,
+                        "parameters": tool.parameters
+                    }
+                })
+            })
+            .collect();
+        body["tools"] = serde_json::Value::from(formatted_tools);
+        body["tool_choice"] = serde_json::Value::from("auto");
+    }
+    body
+}
+
+/// Read the first choice of a chat completions response.
+pub(crate) fn parse_chat_response(json: &serde_json::Value, model: &str) -> ChatResponse {
+    let message = &json["choices"][0]["message"];
+    let content = message["content"].as_str().unwrap_or("").to_string();
+
+    let tool_calls = message
+        .get("tool_calls")
+        .and_then(|tc| tc.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|call| {
+                    Some(crate::ai::ToolCall {
+                        id: call["id"].as_str()?.to_string(),
+                        name: call["function"]["name"].as_str()?.to_string(),
+                        arguments: call["function"]["arguments"].as_str()?.to_string(),
+                    })
+                })
+                .collect::<Vec<_>>()
+        })
+        .filter(|calls| !calls.is_empty());
+
+    let usage = json.get("usage").and_then(|u| {
+        Some(TokenUsage {
+            prompt_tokens: u["prompt_tokens"].as_u64()? as u32,
+            completion_tokens: u["completion_tokens"].as_u64()? as u32,
+            total_tokens: u["total_tokens"].as_u64()? as u32,
+        })
+    });
+
+    ChatResponse {
+        content,
+        model: model.to_string(),
+        usage,
+        user_message: None,
+        tool_calls,
+    }
+}
+
 #[async_trait]
 impl Provider for OpenAiProvider {
     fn name(&self) -> &str {
@@ -147,38 +227,7 @@ impl OpenAiProvider {
             "OpenAI API request"
         );
 
-        let model = config.model.trim_end_matches('.');
-        let mut body = serde_json::json!({
-            "model": model,
-            "messages": messages,
-        });
-
-        // Add max_tokens if provided, otherwise use default 4096
-        body["max_tokens"] = serde_json::Value::from(config.max_tokens.unwrap_or(4096));
-
-        // Add temperature if provided
-        if let Some(temp) = config.temperature {
-            body["temperature"] = serde_json::Value::from(temp);
-        }
-
-        // Add tools if provided (OpenAI function calling format)
-        if let Some(tools_list) = tools {
-            let formatted_tools: Vec<serde_json::Value> = tools_list
-                .iter()
-                .map(|tool| {
-                    serde_json::json!({
-                        "type": "function",
-                        "function": {
-                            "name": tool.name,
-                            "description": tool.description,
-                            "parameters": tool.parameters
-                        }
-                    })
-                })
-                .collect();
-            body["tools"] = serde_json::Value::from(formatted_tools);
-            body["tool_choice"] = serde_json::Value::from("auto");
-        }
+        let body = build_chat_body(&messages, config, tools);
 
         // Use custom auth header and prefix if provided
         let auth_header = config
@@ -215,48 +264,7 @@ impl OpenAiProvider {
         }
 
         let json: serde_json::Value = resp.json().await?;
-        let message = &json["choices"][0]["message"];
-
-        let content = message["content"].as_str().unwrap_or("").to_string();
-
-        // Parse tool_calls if present
-        let tool_calls = message.get("tool_calls").and_then(|tc| {
-            if let Some(arr) = tc.as_array() {
-                let calls: Vec<crate::ai::ToolCall> = arr
-                    .iter()
-                    .filter_map(|call| {
-                        Some(crate::ai::ToolCall {
-                            id: call["id"].as_str()?.to_string(),
-                            name: call["function"]["name"].as_str()?.to_string(),
-                            arguments: call["function"]["arguments"].as_str()?.to_string(),
-                        })
-                    })
-                    .collect();
-                if calls.is_empty() {
-                    None
-                } else {
-                    Some(calls)
-                }
-            } else {
-                None
-            }
-        });
-
-        let usage = json.get("usage").and_then(|u| {
-            Some(TokenUsage {
-                prompt_tokens: u["prompt_tokens"].as_u64()? as u32,
-                completion_tokens: u["completion_tokens"].as_u64()? as u32,
-                total_tokens: u["total_tokens"].as_u64()? as u32,
-            })
-        });
-
-        Ok(ChatResponse {
-            content,
-            model: config.model.clone(),
-            usage,
-            user_message: None,
-            tool_calls,
-        })
+        Ok(parse_chat_response(&json, &config.model))
     }
 
     /// GenAI format (non-OpenAI payload contract)
@@ -635,6 +643,7 @@ mod tests {
             user_id: None,
             use_datastore_upload: None,
             supports_tool_calling: None,
+            device_id: None,
         }
     }
 

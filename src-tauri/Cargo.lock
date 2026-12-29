@@ -10149,7 +10149,7 @@ dependencies = [
 
 [[package]]
 name = "trcaa"
-version = "4.0.2"
+version = "4.1.0"
 dependencies = [
  "aes-gcm 0.10.3",
  "aho-corasick",
@@ -10170,6 +10170,7 @@ dependencies = [
  "hkdf 0.12.4",
  "hmac 0.12.1",
  "http 1.4.2",
+ "if-addrs",
  "image",
  "infer 0.15.0",
  "ironrdp",

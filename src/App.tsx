@@ -28,6 +28,7 @@ import {
   Wrench,
   KeyRound,
   Network,
+  HardDrive,
 } from "lucide-react";
 import { Toaster } from "sonner";
 import { SidebarNav, type NavItem } from "@/components/SidebarNav";
@@ -54,6 +55,7 @@ import { RemoteDesktopPage as RemoteDesktopPageAlt } from "@/pages/RemoteDesktop
 import TerminalPage from "@/pages/Terminal/TerminalPage";
 import AIProviders from "@/pages/Settings/AIProviders";
 import Ollama from "@/pages/Settings/Ollama";
+import Tiiny from "@/pages/Settings/Tiiny";
 import Integrations from "@/pages/Settings/Integrations";
 import MCPServers from "@/pages/Settings/MCPServers";
 import Security from "@/pages/Settings/Security";
@@ -174,6 +176,7 @@ const settingsNavItem: NavItem = {
   children: [
     { id: "settings-providers", to: "/settings/providers", icon: Cpu, label: "AI Providers" },
     { id: "settings-ollama", to: "/settings/ollama", icon: Bot, label: "Ollama" },
+    { id: "settings-tiiny", to: "/settings/tiiny", icon: HardDrive, label: "Tiiny" },
     { id: "settings-shell", to: "/settings/shell", icon: Terminal, label: "Shell Execution", entitlement: ENTITLEMENTS.KUBERNETES },
     { id: "settings-kubeconfig", to: "/settings/kubeconfig", icon: FileCode, label: "Kubeconfig", entitlement: ENTITLEMENTS.KUBERNETES },
     { id: "settings-integrations", to: "/settings/integrations", icon: Link, label: "Integrations", entitlement: ENTITLEMENTS.INTEGRATIONS },
@@ -361,6 +364,7 @@ export default function App() {
             <Route path="/settings/jump-server" element={<JumpServerSettings />} />
             <Route path="/settings/providers" element={<AIProviders />} />
             <Route path="/settings/ollama" element={<Ollama />} />
+            <Route path="/settings/tiiny" element={<Tiiny />} />
             <Route path="/settings/shell" element={<RequireEntitlement code={ENTITLEMENTS.KUBERNETES}><ShellExecution /></RequireEntitlement>} />
             <Route path="/settings/kubeconfig" element={<RequireEntitlement code={ENTITLEMENTS.KUBERNETES}><KubeconfigManager /></RequireEntitlement>} />
             <Route path="/kubernetes" element={<RequireEntitlement code={ENTITLEMENTS.KUBERNETES}><KubernetesPage /></RequireEntitlement>} />

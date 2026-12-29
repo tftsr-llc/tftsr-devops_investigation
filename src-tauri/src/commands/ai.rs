@@ -8,7 +8,27 @@ use crate::ai::{AnalysisResult, ChatResponse, Message, ProviderInfo};
 use crate::db::models::{AiConversation, AiMessage, AuditEntry};
 use crate::state::{AppState, ProviderConfig};
 
-/// Cloud AI providers are gated on `CLOUD_AI`; local Ollama chat stays free.
+/// The first 200 characters, for the audit log. Slicing by bytes would panic
+/// inside a multi-byte character.
+fn preview(text: &str) -> String {
+    match text.char_indices().nth(200) {
+        Some((end, _)) => format!("{}...", &text[..end]),
+        None => text.to_string(),
+    }
+}
+
+/// Reasoning models such as gpt-oss spend a few hundred tokens thinking before
+/// they emit a tool call.
+fn detection_max_tokens(config: &ProviderConfig) -> u32 {
+    if config.provider_type == "tiiny" {
+        2048
+    } else {
+        100
+    }
+}
+
+/// Cloud AI providers are gated on `CLOUD_AI`; local Ollama and Tiiny chat stay
+/// free. The Tiiny provider itself refuses anything that is not a Tiiny.
 /// Mirrors the provider-kind logic used for OpenAI-compat detection.
 fn provider_is_cloud(config: &ProviderConfig) -> bool {
     let kind = if config.provider_type.is_empty() {
@@ -16,7 +36,7 @@ fn provider_is_cloud(config: &ProviderConfig) -> bool {
     } else {
         config.provider_type.as_str()
     };
-    kind != "ollama"
+    !matches!(kind, "ollama" | "tiiny")
 }
 
 #[tauri::command]
@@ -747,11 +767,7 @@ pub async fn chat_message(
             "live_tool_succeeded": tool_called_this_turn,
             "was_pii_redacted": was_pii_redacted,
             "pii_types_redacted": pii_types_for_audit,
-            "response_preview": if final_response.content.len() > 200 {
-                format!("{preview}...", preview = &final_response.content[..200])
-            } else {
-                final_response.content.clone()
-            },
+            "response_preview": preview(&final_response.content),
             "token_count": user_msg.token_count,
         });
         let entry = AuditEntry::new(
@@ -844,7 +860,7 @@ pub async fn detect_tool_calling_support(
 
     // Override config with detection-optimized settings
     let mut detection_config = provider_config.clone();
-    detection_config.max_tokens = Some(100); // Small budget for capability check
+    detection_config.max_tokens = Some(detection_max_tokens(&provider_config));
     detection_config.temperature = Some(0.0); // Deterministic for reliability
 
     let provider = create_provider(&detection_config);
@@ -930,6 +946,11 @@ pub async fn list_providers() -> Result<Vec<ProviderInfo>, String> {
             name: "ollama".to_string(),
             supports_streaming: false,
             models: vec!["llama3.2:3b".to_string(), "llama3.1:8b".to_string()],
+        },
+        ProviderInfo {
+            name: "tiiny".to_string(),
+            supports_streaming: false,
+            models: vec!["default".to_string()],
         },
     ])
 }
@@ -1794,11 +1815,7 @@ async fn execute_mcp_tool_call(
         let db = app_state.db.lock().map_err(|e| e.to_string())?;
         let details = serde_json::json!({
             "tool": tool_call.name,
-            "args_preview": if tool_call.arguments.len() > 200 {
-                format!("{}...", &tool_call.arguments[..200])
-            } else {
-                tool_call.arguments.clone()
-            },
+            "args_preview": preview(&tool_call.arguments),
         });
         crate::audit::log::write_audit_event(
             &db,
@@ -1845,6 +1862,35 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn preview_never_splits_a_character() {
+        let text = format!("{}é{}", "a".repeat(199), "b".repeat(10));
+        assert_eq!(preview(&text), format!("{}é...", "a".repeat(199)));
+        assert_eq!(preview("short"), "short");
+    }
+
+    #[test]
+    fn local_providers_are_not_gated_as_cloud() {
+        let config = |kind: &str| ProviderConfig {
+            provider_type: kind.to_string(),
+            ..Default::default()
+        };
+        assert!(!provider_is_cloud(&config("ollama")));
+        assert!(!provider_is_cloud(&config("tiiny")));
+        assert!(provider_is_cloud(&config("openai")));
+        assert!(provider_is_cloud(&config("custom")));
+    }
+
+    #[test]
+    fn tool_detection_leaves_room_for_reasoning_on_tiiny() {
+        let tiiny = ProviderConfig {
+            provider_type: "tiiny".to_string(),
+            ..Default::default()
+        };
+        assert!(detection_max_tokens(&tiiny) >= 1024);
+        assert_eq!(detection_max_tokens(&ProviderConfig::default()), 100);
+    }
 
     #[test]
     fn test_extract_section_basic() {

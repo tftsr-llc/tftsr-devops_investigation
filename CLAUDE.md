@@ -110,6 +110,7 @@ All command handlers receive `State<'_, AppState>` as a Tauri-injected parameter
 | `commands/system.rs` | Ollama management, hardware probe, app settings, audit log |
 | `commands/integrations.rs` | Confluence / ServiceNow / ADO — **all v0.2 stubs** |
 | `ai/provider.rs` | `Provider` trait + `create_provider()` factory |
+| `ai/tiiny.rs`, `commands/tiiny.rs`, `tiiny/` | Tiiny local AI device: address rules, device verification, discovery, model load/unload. See ADR-011 |
 | `pii/detector.rs` | Multi-pattern PII scanner with overlap resolution |
 | `db/migrations.rs` | Versioned schema (10 migrations tracked in `_migrations` table) |
 | `db/models.rs` | All DB types — see IssueDetail note below |
@@ -200,6 +201,14 @@ Before any text is sent to an AI provider, `apply_redactions` must be called and
 - `approval_decisions`: Session-based approval preferences
 
 **Documentation**: `docs/wiki/Shell-Execution.md`
+
+### Tiiny Local AI Device
+
+- Provider type `tiiny`, free for chat. Tool calling needs `AGENTIC`. `provider_is_cloud()` in `commands/ai.rs` must keep `tiiny` out of the `CLOUD_AI` check.
+- Every Tiiny request is preceded by the address rules (`tiiny/net.rs`) and the device checks (`tiiny/verify.rs`). The API key is sent only after those pass. Do not add a code path that sends the key or prompts to an unverified address, and do not honor custom endpoint paths or auth headers for this provider.
+- Plain HTTP to the device is deliberate and documented. Discovery protocols are not in vendor docs.
+- Migration `056_add_ai_providers_device_id` stores the confirmed device.
+- Docs: `docs/wiki/Tiiny.md`, `docs/architecture/adrs/ADR-011-native-tiiny-provider.md`. Live test: `src-tauri/tests/tiiny_live.rs` (ignored; needs `TIINY_API_KEY`).
 
 ### Gitea Actions CI
 

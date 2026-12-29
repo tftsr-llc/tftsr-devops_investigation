@@ -12,6 +12,7 @@
 | [Development Setup](wiki/Development-Setup) | Prerequisites, commands, environment |
 | [Database](wiki/Database) | Schema, migrations, encryption |
 | [AI Providers](wiki/AI-Providers) | Supported providers and configuration |
+| [Tiiny](wiki/Tiiny) | Free local AI on a Tiiny device: setup, discovery, models, limits |
 | [LiteLLM + Bedrock Setup](wiki/LiteLLM-Bedrock-Setup) | AWS Bedrock integration via LiteLLM proxy |
 | [PII Detection](wiki/PII-Detection) | Patterns, redaction flow, security |
 | [IPC Commands](wiki/IPC-Commands) | Full list of Tauri backend commands |
@@ -29,7 +30,7 @@
 
 - **5-Whys AI Triage** — Interactive guided root cause analysis via multi-turn AI chat
 - **PII Auto-Redaction** — Detects and redacts sensitive data before any AI send
-- **Multi-Provider AI** — OpenAI, Anthropic Claude, Google Gemini, Mistral, AWS Bedrock (via LiteLLM), Custom REST gateways, local Ollama (fully offline)
+- **Multi-Provider AI** — OpenAI, Anthropic Claude, Google Gemini, Mistral, AWS Bedrock (via LiteLLM), Custom REST gateways, local Ollama (fully offline), Tiiny local AI device (free, on your network)
 - **Custom Provider Support** — Flexible authentication (Bearer, custom headers) and API formats (OpenAI-compatible, Custom REST)
 - **Workflow Surfaces** — Confluence, ServiceNow, Azure DevOps, shell execution, Kubernetes, Proxmox, database management, and MCP
 - **SQLCipher AES-256** — All issue history and credentials encrypted at rest
