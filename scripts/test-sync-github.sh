@@ -10,6 +10,8 @@ FAILED=0
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid
 export GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+# Most cases publish everything; the exclusion cases below set their own list.
+export EXCLUDE_PATHS=
 
 check() {
     if [ "$2" = "$3" ]; then
@@ -150,5 +152,15 @@ add src/open.txt later
 push_private
 check "later filtered sync fast-forwards" 0 "$(run_exclude)"
 check "excluded path still absent" 0 "$(count src/private)"
+
+# A list that is missing or matches nothing must stop the sync, not publish.
+git init -q --bare "$TMP/guard.git"
+guard() {
+    SOURCE_URL="$TMP/private.git" TARGET_URL="$TMP/guard.git" \
+        TARGET_TOKEN=dst-secret sh "$SCRIPT" >"$TMP/out" 2>&1 && echo 0 || echo 1
+}
+check "unset exclude list fails" 1 "$(unset EXCLUDE_PATHS; guard)"
+check "misspelled or moved path fails" 1 "$(export EXCLUDE_PATHS=src/privat/; guard)"
+check "nothing published by either" missing "$(ref "$TMP/guard.git" refs/heads/master)"
 
 exit "$FAILED"

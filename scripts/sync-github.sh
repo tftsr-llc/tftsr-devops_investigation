@@ -14,14 +14,16 @@
 # is docs/wiki/, and the placeholder page needed to create a GitHub wiki shares
 # no history with Gitea's.
 #
-# Required env: SOURCE_URL, TARGET_URL, TARGET_TOKEN
-# Optional env: SOURCE_TOKEN, EXCLUDE_PATHS (needs git-filter-repo),
-#               SOURCE_WIKI_URL with TARGET_WIKI_URL
+# Required env: SOURCE_URL, TARGET_URL, TARGET_TOKEN,
+#               EXCLUDE_PATHS (set it to "" to exclude nothing)
+# Optional env: SOURCE_TOKEN, SOURCE_WIKI_URL with TARGET_WIKI_URL
+# Excluding paths needs git-filter-repo.
 set -eu
 
 : "${SOURCE_URL:?SOURCE_URL is required}"
 : "${TARGET_URL:?TARGET_URL is required}"
 : "${TARGET_TOKEN:?TARGET_TOKEN is required}"
+: "${EXCLUDE_PATHS?EXCLUDE_PATHS must be set, even if empty}"
 
 export GIT_TERMINAL_PROMPT=0
 export GIT_CONFIG_COUNT=0
@@ -49,10 +51,18 @@ WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
 git clone -q --bare "$SOURCE_URL" "$WORK/repo.git"
-if [ -n "${EXCLUDE_PATHS:-}" ]; then
+if [ -n "$EXCLUDE_PATHS" ]; then
     set -f
     args=
     for path in $EXCLUDE_PATHS; do
+        # A typo or a moved folder would otherwise publish it unfiltered.
+        for branch in beta master; do
+            if ! git -C "$WORK/repo.git" cat-file -e \
+                "refs/heads/$branch:${path%/}" 2>/dev/null; then
+                echo "error: excluded path $path is not on $branch" >&2
+                exit 1
+            fi
+        done
         args="$args --path $path"
     done
     # Commit messages are left alone so the rewrite depends only on history.
@@ -61,7 +71,7 @@ if [ -n "${EXCLUDE_PATHS:-}" ]; then
         --preserve-commit-hashes --invert-paths $args
     # Refuse to publish if anything survived.
     # shellcheck disable=SC2086
-    left=$(git -C "$WORK/repo.git" log --all --format=%H -- $EXCLUDE_PATHS)
+    left=$(git -C "$WORK/repo.git" log --all --full-history --format=%H -- $EXCLUDE_PATHS)
     if [ -n "$left" ]; then
         echo "error: excluded paths are still in history" >&2
         exit 1
