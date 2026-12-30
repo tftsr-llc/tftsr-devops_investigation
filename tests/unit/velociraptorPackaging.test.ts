@@ -48,6 +48,7 @@ describe("Velociraptor packaging", () => {
     const stale = path.join(tmp, "velociraptor-v0.0.1-linux-arm64.gz");
     fs.writeFileSync(stale, "old");
     fs.writeFileSync(path.join(tmp, "NOTICE.md"), "keep");
+    // Cleanup runs before any download, so it must work even when downloads fail.
     spawnSync("bash", [SCRIPT, tmp], {
       env: { ...process.env, VELOCIRAPTOR_BASE_URL: `file://${tmp}/missing` },
     });
@@ -69,6 +70,12 @@ describe("Velociraptor packaging", () => {
     expect(read("src-tauri/resources/velociraptor/LICENSE.velociraptor.txt")).toContain(
       "GNU AFFERO GENERAL PUBLIC LICENSE",
     );
+    // The whole license, not a cut-down copy: AGPL requires it to travel intact.
+    const license = read("src-tauri/resources/velociraptor/LICENSE.velociraptor.txt");
+    for (let section = 0; section <= 17; section++) {
+      expect(license).toMatch(new RegExp(`^  ${section}\\. `, "m"));
+    }
+    expect(license).toContain("END OF TERMS AND CONDITIONS");
     expect(read("src-tauri/resources/velociraptor/NOTICE.md")).toContain(
       "https://github.com/Velocidex/velociraptor/tree/v0.77.6",
     );
@@ -79,6 +86,7 @@ describe("Velociraptor packaging", () => {
     (workflow) => {
       const lines = read(workflow).split("\n");
       const builds = lines.flatMap((line, i) => (line.includes("npx tauri build") ? [i] : []));
+      // Four installer targets. Update this when a target is added or removed.
       expect(builds.length).toBe(4);
       let previous = 0;
       for (const build of builds) {
