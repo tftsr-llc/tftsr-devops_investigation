@@ -50,7 +50,8 @@ struct Held {
 pub struct Ctx {
     held: Mutex<VecDeque<Held>>,
     pub(crate) window: tauri::WebviewWindow<crate::AppRuntime>,
-    auth: Auth,
+    /// `None` when no password is set: anyone who can reach the server may use it.
+    auth: Option<Auth>,
     files: FileStore,
     dist: PathBuf,
     /// A model gateway was provided by the host, so the UI should preselect it.
@@ -60,7 +61,7 @@ pub struct Ctx {
 impl Ctx {
     pub fn new(
         window: tauri::WebviewWindow<crate::AppRuntime>,
-        auth: Auth,
+        auth: Option<Auth>,
         files: FileStore,
         dist: PathBuf,
         gateway: bool,
@@ -110,11 +111,36 @@ enum Denied {
 }
 impl warp::reject::Reject for Denied {}
 
+/// Whether a request's Host is a name only this network can give the server. A
+/// public name can be re-pointed here, making another site look same-origin.
+fn local_host(host: &str) -> bool {
+    let name = match host.strip_prefix('[') {
+        Some(rest) => rest.split(']').next().unwrap_or_default(),
+        None => host.split(':').next().unwrap_or_default(),
+    }
+    .to_ascii_lowercase();
+    name.parse::<std::net::IpAddr>().is_ok()
+        || (!name.is_empty() && !name.contains('.'))
+        || name.ends_with(".local")
+        // TiinyOS serves agents as <name>.agent.tiiny.
+        || name.ends_with(".tiiny")
+        || name.ends_with(".localhost")
+        || std::env::var("TRCAA_WEB_ALLOWED_HOSTS").is_ok_and(|extra| {
+            extra
+                .split(',')
+                .any(|allowed| allowed.trim().eq_ignore_ascii_case(&name))
+        })
+}
+
+/// Refuses other websites: a foreign Origin, or a Host that is not local.
 fn same_origin_only() -> impl Filter<Extract = (), Error = warp::Rejection> + Clone {
     warp::header::optional::<String>("origin")
         .and(warp::header::optional::<String>("host"))
         .and_then(|origin: Option<String>, host: Option<String>| async move {
-            if same_origin(origin.as_deref(), host.as_deref()) {
+            // Browsers always send Host; its absence means a non-browser client.
+            if same_origin(origin.as_deref(), host.as_deref())
+                && host.as_deref().is_none_or(local_host)
+            {
                 Ok(())
             } else {
                 Err(warp::reject::custom(Denied::CrossOrigin))
@@ -129,11 +155,14 @@ fn session(ctx: Arc<Ctx>) -> impl Filter<Extract = (String,), Error = warp::Reje
     same_origin_only()
         .and(warp::header::optional::<String>("authorization"))
         .and_then(move |header: Option<String>| {
-            let token = header
-                .as_deref()
-                .and_then(|h| h.strip_prefix("Bearer "))
-                .filter(|t| ctx.auth.is_valid(t))
-                .map(str::to_string);
+            let token = match &ctx.auth {
+                None => Some(String::new()),
+                Some(auth) => header
+                    .as_deref()
+                    .and_then(|h| h.strip_prefix("Bearer "))
+                    .filter(|t| auth.is_valid(t))
+                    .map(str::to_string),
+            };
             async move { token.ok_or_else(|| warp::reject::custom(Denied::SignedOut)) }
         })
 }
@@ -344,7 +373,10 @@ pub fn routes(
         .and(with_ctx.clone())
         .map(|body: Value, remote: Option<SocketAddr>, ctx: Arc<Ctx>| {
             let password = body["password"].as_str().unwrap_or_default();
-            match ctx.auth.login(remote.map(|a| a.ip()), password) {
+            let Some(auth) = &ctx.auth else {
+                return fail(StatusCode::NOT_FOUND, "No password is set");
+            };
+            match auth.login(remote.map(|a| a.ip()), password) {
                 Ok(token) => reply(StatusCode::OK, &json!({ "token": token })),
                 Err(message) => fail(StatusCode::UNAUTHORIZED, &message),
             }
@@ -363,7 +395,9 @@ pub fn routes(
         .and(session(ctx.clone()))
         .and(with_ctx.clone())
         .map(|token: String, ctx: Arc<Ctx>| {
-            ctx.auth.logout(&token);
+            if let Some(auth) = &ctx.auth {
+                auth.logout(&token);
+            }
             reply(StatusCode::OK, &json!(true))
         });
 
@@ -461,7 +495,11 @@ pub fn routes(
         .and_then(
             |protocols: String, ws: warp::ws::Ws, ctx: Arc<Ctx>| async move {
                 let token = protocols.split(',').map(str::trim).nth(1);
-                if !token.is_some_and(|t| ctx.auth.is_valid(t)) {
+                let allowed = ctx
+                    .auth
+                    .as_ref()
+                    .is_none_or(|auth| token.is_some_and(|t| auth.is_valid(t)));
+                if !allowed {
                     return Err(warp::reject::custom(Denied::SignedOut));
                 }
                 let upgrade = ws

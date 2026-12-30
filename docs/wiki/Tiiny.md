@@ -352,7 +352,8 @@ It is the desktop UI and commands served over HTTP (ADR-012).
 |---|---|
 | `TIINY_BASE_URL` | The device's OpenAI-compatible gateway. Compose default: `http://host.docker.internal:8800/v1` |
 | `TIINY_API_KEY` | Injected by the Tiiny. Stays on the server |
-| `TRCAA_WEB_PASSWORD` | Sign-in password, at least 8 characters. Defaults to `TIINY_API_KEY`; the server will not start without one of them |
+| `TRCAA_WEB_PASSWORD` | Optional sign-in password, at least 8 characters. Without it there is no sign-in |
+| `TRCAA_WEB_ALLOWED_HOSTS` | Extra host names to answer to, comma-separated. IP addresses, `localhost`, `*.local` and single-word names are always accepted |
 | `TRCAA_WEB_HOST`, `TRCAA_WEB_PORT` | Listen address. Image default `0.0.0.0:8080` |
 
 Build and try it on any arm64 computer with Docker, from the repository root:
@@ -372,18 +373,22 @@ other developers' apps, not from Tiiny documentation.
 - Files are uploaded to and downloaded from the server instead of picked from your computer.
 - Integration sign-in through a browser window and in-app updates are not available.
 - Commands run inside the container, not on your computer.
-- The connection is plain HTTP. Use it on a network you trust. Anyone who signs in
-  can use everything the app can, including command execution.
-- Models are loaded and unloaded in TiinyOS.
+- The connection is plain HTTP. Use it on a network you trust. Anyone who can open
+  the app can use everything it can, including command execution.
+- Settings > Tiiny manages the models of the Tiiny the app runs on.
 
 ### Security
 
-- **Set `TRCAA_WEB_PASSWORD` on a device that runs other apps.** If the Tiiny gives every
-  app the same API key, any of them could sign in with the default password.
+- **There is no password by default.** The Tiiny is treated as a trusted local device,
+  so anyone on its network, and any other app on it, can use TRCAA. Set
+  `TRCAA_WEB_PASSWORD` if that is not what you want.
+- Other websites cannot drive the app through your browser: requests must come from
+  the page itself and name a local host.
 - Sign-in returns a token the browser keeps for that tab only. It is not a cookie, because
   cookies are shared by every app on the same address. Sessions end after 12 hours or a restart.
 - Ten wrong passwords lock out that address for five minutes.
 - The password and device key are removed from the environment at startup, so shells and
-  tools run by the app do not inherit them.
+  tools run by the app do not inherit them, and the server process does not let them
+  read them from `/proc`.
 - The database and its keys are in the same volume. Protect backups of it, or set
   `TRCAA_DB_KEY` and `TRCAA_ENCRYPTION_KEY`.

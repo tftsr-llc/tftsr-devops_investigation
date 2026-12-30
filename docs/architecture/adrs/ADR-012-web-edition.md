@@ -22,4 +22,5 @@ Tauri JavaScript APIs. The desktop build does not enable the feature.
 - The design depends on Tauri's `test` module, which Tauri treats as a testing
   aid. A Tauri upgrade can change it; `src-tauri/src/web/tests.rs` covers the path.
 - The image still links WebKitGTK, although no window is created.
-- One shared password protects everything, including command execution.
+- Sign-in is opt-in (`TRCAA_WEB_PASSWORD`): the Tiiny is treated as a trusted local
+  device. Without it the network is the only boundary around command execution.

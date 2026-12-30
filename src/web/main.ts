@@ -14,7 +14,7 @@ function signIn(): Promise<WebConfig> {
   form.style.cssText = "display:flex;flex-direction:column;gap:8px;max-width:320px;margin:20vh auto;font-family:sans-serif";
   form.innerHTML =
     '<h1 style="font-size:18px">TRCAA</h1>' +
-    '<input type="password" autocomplete="current-password" placeholder="Password or Tiiny API key" required style="padding:8px">' +
+    '<input type="password" autocomplete="current-password" placeholder="Password" required style="padding:8px">' +
     '<button type="submit" style="padding:8px">Sign in</button><p role="alert"></p>';
   document.body.appendChild(form);
   return new Promise((resolve) => {

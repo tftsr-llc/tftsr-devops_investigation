@@ -19,7 +19,7 @@ default = ["license-enforcement"]
 license-enforcement = []
 # Headless build served over HTTP, used for the Tiiny container. It replaces the
 # desktop app in the same binary: a second [[bin]] would break Tauri's bundler.
-web = ["tauri/test"]
+web = ["tauri/test", "dep:libc"]
 
 [build-dependencies]
 tauri-build = { version = "2.6", features = [] }
@@ -178,6 +178,7 @@ keyring = { version = "3.0", features = ["apple-native"] }
 keyring = { version = "3.0", features = ["windows-native"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+libc = { version = "0.2", optional = true }
 keyring = { version = "3.0", features = ["sync-secret-service"] }
 
 [profile.release]
@@ -214,6 +215,7 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+
 
 
 

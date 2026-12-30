@@ -18,6 +18,10 @@ fn refuse() -> Result<(), String> {
 }
 
 fn ctx(dir: &std::path::Path) -> Arc<Ctx> {
+    ctx_with(dir, Some(Auth::new(PASSWORD).unwrap()))
+}
+
+fn ctx_with(dir: &std::path::Path, auth: Option<Auth>) -> Arc<Ctx> {
     let app = tauri::test::mock_builder()
         .invoke_handler(tauri::generate_handler![echo, refuse])
         .build(tauri::test::mock_context(tauri::test::noop_assets()))
@@ -28,7 +32,7 @@ fn ctx(dir: &std::path::Path) -> Arc<Ctx> {
     std::fs::write(dir.join("index.html"), "<html>trcaa</html>").unwrap();
     Arc::new(Ctx::new(
         window,
-        Auth::new(PASSWORD).unwrap(),
+        auth,
         FileStore::new(dir.join("web-files")).unwrap(),
         dir.to_path_buf(),
         false,
@@ -255,4 +259,60 @@ fn file_store_keeps_names_and_paths_inside_its_folder() {
     let escape = format!("{}/../../web-files-escape", path.display());
     assert!(store.resolve(&escape).is_err());
     assert!(store.new_path("..").is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_a_password_no_sign_in_is_needed() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx_with(dir.path(), None);
+    let res = warp::test::request()
+        .path("/api/config")
+        .reply(&routes(ctx.clone()))
+        .await;
+    assert_eq!(res.status(), 200);
+    let res = invoke("echo", None, json!({ "text": "hi" }))
+        .reply(&routes(ctx.clone()))
+        .await;
+    assert_eq!(res.status(), 200);
+    let socket = warp::test::ws()
+        .path("/api/events")
+        .header("sec-websocket-protocol", "trcaa")
+        .handshake(routes(ctx.clone()))
+        .await;
+    assert!(socket.is_ok());
+
+    // Other websites still cannot drive it.
+    let res = invoke("echo", None, json!({ "text": "x" }))
+        .header("host", "172.0.1.63:8090")
+        .header("origin", "http://evil.example")
+        .reply(&routes(ctx.clone()))
+        .await;
+    assert_eq!(res.status(), 403);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn answers_only_to_local_names() {
+    // A public name can be re-pointed at this server, which would make another
+    // website's requests look same-origin.
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx_with(dir.path(), None);
+    for (host, status) in [
+        ("172.0.1.63:8090", 200),
+        ("[fe80::1]:8090", 200),
+        ("localhost:8080", 200),
+        ("tiiny.local", 200),
+        ("trcaa.agent.tiiny", 200),
+        ("trcaa.agent.tiiny.local", 200),
+        ("tiinyhost:8090", 200),
+        ("evil.example:8090", 403),
+        ("172.0.1.63.evil.example", 403),
+    ] {
+        let res = warp::test::request()
+            .path("/api/config")
+            .header("host", host)
+            .header("origin", format!("http://{host}"))
+            .reply(&routes(ctx.clone()))
+            .await;
+        assert_eq!(res.status(), status, "{host}");
+    }
 }

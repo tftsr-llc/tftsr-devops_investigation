@@ -10,7 +10,8 @@ without changing them.
 
 - [ ] A linux/arm64 image serves the TRCAA UI and commands to a browser.
 - [ ] It uses the device's model gateway and injected API key; the key never reaches the browser.
-- [ ] Sign-in is required, and the server does not start without a password.
+- [ ] No sign-in by default (trusted local device); `TRCAA_WEB_PASSWORD` turns it on.
+- [ ] Other websites cannot drive the app through the browser.
 - [ ] Desktop installers build and behave as before.
 - [ ] A release pushes the image to Harbor without being able to block the installers.
 

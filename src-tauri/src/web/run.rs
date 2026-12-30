@@ -12,13 +12,25 @@ fn env(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.trim().is_empty())
 }
 
+/// The shells this server opens run as the same user, and could otherwise read
+/// the API key from the server's original environment in `/proc`.
+fn keep_environment_private() {
+    #[cfg(target_os = "linux")]
+    // SAFETY: PR_SET_DUMPABLE takes no pointers and only changes this process.
+    unsafe {
+        libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0);
+    }
+}
+
 pub fn run() -> Result<(), String> {
-    // The Tiiny's own API key is the fallback: the device owner already has it
-    // (`tiiny auth key`) and the Agent Store injects it.
-    let password = env("TRCAA_WEB_PASSWORD")
-        .or_else(|| env("TIINY_API_KEY"))
-        .ok_or("Set TRCAA_WEB_PASSWORD (or TIINY_API_KEY) before starting")?;
-    let auth = Auth::new(&password)?;
+    keep_environment_private();
+    // A Tiiny is a trusted device on its own network, so sign-in is opt-in.
+    let auth = env("TRCAA_WEB_PASSWORD")
+        .map(|password| Auth::new(&password))
+        .transpose()?;
+    if auth.is_none() {
+        tracing::warn!("No TRCAA_WEB_PASSWORD: anyone who can reach this server can use it");
+    }
     let gateway = crate::ai::tiiny::Gateway::configure(env("TIINY_BASE_URL"), env("TIINY_API_KEY"));
     // Shells, kubectl, AI tools and MCP servers inherit the environment, and
     // none of them needs these. No other thread exists yet.

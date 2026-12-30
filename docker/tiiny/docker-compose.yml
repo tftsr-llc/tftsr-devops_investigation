@@ -1,6 +1,5 @@
 # Tiiny Agent Store layout. The Tiiny assigns the host port from the label and
-# injects TIINY_API_KEY, which is also the sign-in password unless
-# TRCAA_WEB_PASSWORD is set.
+# injects TIINY_API_KEY. There is no sign-in unless TRCAA_WEB_PASSWORD is set.
 services:
   app:
     image: ${TRCAA_IMAGE:-harbor.tftsr.com/tftsr/trcaa-web:latest}
