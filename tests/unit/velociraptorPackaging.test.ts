@@ -1,0 +1,102 @@
+// @vitest-environment node
+import { describe, expect, it } from "vitest";
+import { execFileSync, spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+const read = (file: string) => fs.readFileSync(path.resolve(process.cwd(), file), "utf8");
+const SCRIPT = path.resolve(process.cwd(), "scripts/download-velociraptor.sh");
+
+const ASSETS = [
+  "darwin-amd64.gz",
+  "darwin-arm64.gz",
+  "linux-amd64-musl.gz",
+  "linux-arm64.gz",
+  "windows-amd64.exe.gz",
+];
+
+describe("Velociraptor packaging", () => {
+  it("pins a version and a SHA-256 for every target", () => {
+    const script = read("scripts/download-velociraptor.sh");
+    expect(script).toContain('VERSION="0.77.6"');
+    for (const asset of ASSETS) {
+      expect(script).toMatch(new RegExp(`[0-9a-f]{64}\\s+${asset.replace(/\./g, "\\.")}`));
+    }
+  });
+
+  it("refuses a download whose hash does not match and leaves nothing behind", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "velo-"));
+    const source = path.join(tmp, "source");
+    const dest = path.join(tmp, "dest");
+    fs.mkdirSync(source);
+    for (const asset of ASSETS) {
+      fs.writeFileSync(path.join(source, `velociraptor-v0.77.6-${asset}`), "tampered");
+    }
+    const result = spawnSync("bash", [SCRIPT, dest], {
+      env: { ...process.env, VELOCIRAPTOR_BASE_URL: `file://${source}` },
+      encoding: "utf8",
+    });
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("checksum mismatch");
+    expect(fs.readdirSync(dest)).toEqual([]);
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  it("removes collectors left over from another version", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "velo-"));
+    const stale = path.join(tmp, "velociraptor-v0.0.1-linux-arm64.gz");
+    fs.writeFileSync(stale, "old");
+    fs.writeFileSync(path.join(tmp, "NOTICE.md"), "keep");
+    spawnSync("bash", [SCRIPT, tmp], {
+      env: { ...process.env, VELOCIRAPTOR_BASE_URL: `file://${tmp}/missing` },
+    });
+    expect(fs.readdirSync(tmp)).toEqual(["NOTICE.md"]);
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  it("has the tools these tests need in the CI test image", () => {
+    expect(read(".gitea/workflows/test.yml")).toContain("apk add --no-cache git bash curl");
+  });
+
+  it("is valid bash", () => {
+    execFileSync("bash", ["-n", SCRIPT]);
+  });
+
+  it("bundles the resource folder, which carries the license and source link", () => {
+    const config = JSON.parse(read("src-tauri/tauri.conf.json"));
+    expect(config.bundle.resources).toContain("resources/velociraptor/*");
+    expect(read("src-tauri/resources/velociraptor/LICENSE.velociraptor.txt")).toContain(
+      "GNU AFFERO GENERAL PUBLIC LICENSE",
+    );
+    expect(read("src-tauri/resources/velociraptor/NOTICE.md")).toContain(
+      "https://github.com/Velocidex/velociraptor/tree/v0.77.6",
+    );
+  });
+
+  it.each([".gitea/workflows/auto-tag.yml", ".gitea/workflows/release-beta.yml"])(
+    "%s fetches the binaries before every installer build",
+    (workflow) => {
+      const lines = read(workflow).split("\n");
+      const builds = lines.flatMap((line, i) => (line.includes("npx tauri build") ? [i] : []));
+      expect(builds.length).toBe(4);
+      let previous = 0;
+      for (const build of builds) {
+        const step = lines.slice(previous, build).join("\n");
+        expect(step).toContain("bash scripts/download-velociraptor.sh");
+        previous = build + 1;
+      }
+    },
+  );
+
+  it("lets the image build see the download script", () => {
+    expect(read(".dockerignore").split("\n")).toContain("!scripts/download-velociraptor.sh");
+  });
+
+  it("puts the binaries and license in the web image", () => {
+    const dockerfile = read("docker/tiiny/Dockerfile");
+    expect(dockerfile).toContain("download-velociraptor.sh");
+    expect(dockerfile).toContain("/usr/share/trcaa/velociraptor");
+    expect(dockerfile).toContain("TRCAA_VELOCIRAPTOR_DIR=/usr/share/trcaa/velociraptor");
+  });
+});
