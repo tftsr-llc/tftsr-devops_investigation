@@ -55,7 +55,7 @@ pub(crate) fn redact_command(command: &str) -> String {
 
 pub async fn execute_with_approval(
     command: &str,
-    app_handle: &tauri::AppHandle,
+    app_handle: &tauri::AppHandle<crate::AppRuntime>,
     state: &AppState,
     kubeconfig_id: Option<&str>,
     working_dir: Option<&str>,
@@ -165,7 +165,7 @@ pub async fn execute_with_approval(
 pub(crate) async fn request_approval(
     command: &str,
     classification: &crate::shell::classifier::ClassificationResult,
-    app_handle: &tauri::AppHandle,
+    app_handle: &tauri::AppHandle<crate::AppRuntime>,
     state: &AppState,
 ) -> Result<bool, String> {
     // Database and Proxmox approvals reuse this dialog but cannot be remembered.
@@ -179,7 +179,7 @@ pub(crate) async fn request_approval(
 pub(crate) async fn request_decision(
     command: &str,
     classification: &crate::shell::classifier::ClassificationResult,
-    app_handle: &tauri::AppHandle,
+    app_handle: &tauri::AppHandle<crate::AppRuntime>,
     state: &AppState,
     ctx: Option<&crate::shell::allowlist::RunContext>,
 ) -> Result<ApprovalResponse, String> {
@@ -243,6 +243,34 @@ pub(crate) async fn request_decision(
     }
 }
 
+/// Session rules plus saved rules. This is an approval gate, so it fails CLOSED: a lock that is
+/// poisoned is logged and its rules are not applied, which only ever costs the user an extra
+/// approval prompt. A poisoned session list is deliberately NOT read: the other session-allowlist
+/// paths (list, remove, save) fail on poison, so honouring it would keep approving commands
+/// through rules the user can neither see nor revoke. A poisoned DB lock only loses the saved rules.
+fn gather_allow_entries(
+    session: &std::sync::Mutex<Vec<crate::shell::allowlist::AllowEntry>>,
+    db: &std::sync::Mutex<rusqlite::Connection>,
+) -> Vec<crate::shell::allowlist::AllowEntry> {
+    let mut entries = match session.lock() {
+        Ok(g) => g.clone(),
+        Err(_) => {
+            tracing::warn!(
+                "Session allowlist lock was poisoned; session approvals were not applied"
+            );
+            Vec::new()
+        }
+    };
+    match db.lock() {
+        Ok(db) => entries.extend(crate::shell::allowlist::load_persistent(&db)),
+        Err(e) => tracing::warn!(
+            error = %e,
+            "Could not lock the database; saved approved-command rules were not applied"
+        ),
+    }
+    entries
+}
+
 /// Ids of the saved or session rules that let `command` run without asking.
 fn covering_rule_ids(
     state: &AppState,
@@ -250,14 +278,7 @@ fn covering_rule_ids(
     classification: &crate::shell::classifier::ClassificationResult,
     ctx: &crate::shell::allowlist::RunContext,
 ) -> Option<Vec<String>> {
-    let mut entries = state
-        .session_allowlist
-        .lock()
-        .map(|g| g.clone())
-        .unwrap_or_default();
-    if let Ok(db) = state.db.lock() {
-        entries.extend(crate::shell::allowlist::load_persistent(&db));
-    }
+    let entries = gather_allow_entries(&state.session_allowlist, &state.db);
     crate::shell::allowlist::covering_rules(&entries, command, classification, ctx)
 }
 
@@ -602,6 +623,15 @@ fn get_active_kubeconfig_path(state: &AppState) -> Result<Option<TempKubeconfig>
         .transpose()
 }
 
+fn issue_exists(db: &rusqlite::Connection, issue_id: &str) -> bool {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM issues WHERE id = ?1)",
+        params![issue_id],
+        |r| r.get::<_, bool>(0),
+    )
+    .unwrap_or(false)
+}
+
 #[allow(clippy::too_many_arguments)] // one flat audit row; a struct would only restate the columns
 fn record_execution(
     command: &str,
@@ -616,6 +646,17 @@ fn record_execution(
     let id = uuid::Uuid::now_v7().to_string();
 
     let db = state.db.lock().map_err(|e| e.to_string())?;
+    // The subselect below deliberately stores NULL for an issue that no longer
+    // exists (the column is nullable) so recording never fails; surface the lost
+    // link instead of dropping it silently.
+    if let Some(iid) = issue_id {
+        if !issue_exists(&db, iid) {
+            tracing::warn!(
+                issue_id = iid,
+                "Recording command execution without an issue link: issue not found"
+            );
+        }
+    }
     db.execute(
         "INSERT INTO command_executions (id, issue_id, command, tier, approval_status, kubeconfig_id, exit_code, stdout, stderr, execution_time_ms)
          VALUES (?1, (SELECT id FROM issues WHERE id = ?10), ?2, ?3, ?4, (SELECT id FROM kubeconfig_files WHERE id = ?5), ?6, ?7, ?8, ?9)",
@@ -660,7 +701,69 @@ fn write_audit_log(command: &str, output: &CommandOutput, state: &AppState) -> R
 
 #[cfg(test)]
 mod tests {
-    use super::{plan_execution, redact_command, run_shell, Plan};
+    use super::{
+        gather_allow_entries, issue_exists, plan_execution, redact_command, run_shell, Plan,
+    };
+    use crate::shell::allowlist::{AllowEntry, RuleKind};
+    use std::sync::{Arc, Mutex};
+
+    fn mem_db() -> rusqlite::Connection {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::db::migrations::run_migrations(&conn).unwrap();
+        conn
+    }
+
+    #[test]
+    fn issue_exists_reports_present_and_missing_issues() {
+        let conn = mem_db();
+        conn.execute("INSERT INTO issues (id, title) VALUES ('i1', 't')", [])
+            .unwrap();
+        assert!(issue_exists(&conn, "i1"));
+        assert!(!issue_exists(&conn, "missing"));
+    }
+
+    #[test]
+    fn poisoned_session_allowlist_is_not_honoured_but_saved_rules_still_apply() {
+        let entry = |id: &str| AllowEntry {
+            id: id.into(),
+            kind: RuleKind::Exact,
+            pattern: "kubectl get pods".into(),
+            persistent: false,
+            context: "*".into(),
+            created_at: "now".into(),
+            last_used_at: None,
+            use_count: 0,
+        };
+        let session = Arc::new(Mutex::new(vec![entry("s1")]));
+        let s2 = session.clone();
+        let _ = std::thread::spawn(move || {
+            let _g = s2.lock().unwrap();
+            panic!("poison");
+        })
+        .join();
+        assert!(session.lock().is_err());
+
+        let conn = mem_db();
+        crate::shell::allowlist::insert_persistent(
+            &conn,
+            RuleKind::Exact,
+            "systemctl restart nginx",
+            "*",
+        )
+        .unwrap();
+        let db = Mutex::new(conn);
+        let ids: Vec<String> = gather_allow_entries(&session, &db)
+            .into_iter()
+            .map(|e| e.id)
+            .collect();
+        // Fail closed: a poisoned session list is treated as empty (the user is asked again) instead of
+        // silently honouring rules that the settings screen can no longer show or revoke.
+        assert_eq!(ids.len(), 1, "{ids:?}");
+        assert!(
+            !ids.contains(&"s1".to_string()),
+            "poisoned session rule must not be honoured: {ids:?}"
+        );
+    }
 
     #[test]
     fn test_redact_secret_flag_values() {

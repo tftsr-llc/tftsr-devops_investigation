@@ -226,12 +226,52 @@ MCP server support introduces external tool execution capabilities. The followin
 - HTTP transport uses `reqwest` with TLS certificate verification for HTTPS endpoints.
 - stdio transport communicates only with locally spawned processes (no network exposure).
 - MCP server URLs should be added to the Content Security Policy `connect-src` if fetched from the WebView layer.
+- Tiiny devices are the one plain-HTTP exception. Requests are made from Rust (`reqwest`, not the WebView), and only to verified local-network addresses. See [Tiiny Device Trust Boundary](#tiiny-device-trust-boundary).
 
 ### Cascade Deletes
 
 - Removing an MCP server cascades to delete all associated `mcp_tools` and `mcp_resources` records.
 - The live connection is also removed from the in-memory connection pool.
 - No orphaned tool definitions can persist after server removal.
+
+---
+
+## Tiiny Device Trust Boundary
+
+The Tiiny provider sends the device API key and the user's prompts over **plain HTTP**.
+The device serves no TLS. The controls below limit where those bytes can go. They do
+not encrypt them, and they do not prove the device's identity.
+
+| Control | Where | What it prevents |
+|---------|-------|------------------|
+| Address rules: IPv4 only, no host names, no ports, no `https`, no extra paths | `tiiny/net.rs` | DNS rebinding after the check; sending to an unexpected service |
+| Loopback and own-address refusal | `tiiny/net.rs` | A local OpenAI-compatible proxy (for example LiteLLM on `localhost`) posing as a Tiiny |
+| Private, link-local, directly attached subnets, or `100.64.0.0/10` when this computer has an address there | `tiiny/net.rs` | Routing the key and prompts to an arbitrary public host |
+| Keyless device description check (`device.json`, discovery token, `TNYM` serial, claimed address) | `tiiny/verify.rs` | A generic server at a chosen address |
+| Confirmed `device_id` must match | `tiiny/verify.rs`, `ai/tiiny.rs` | A different device answering at a previously confirmed address |
+| Anonymous `/v1/models` must return `401` with `reason: missing_token` | `tiiny/verify.rs` | A server that does not behave like the device |
+| Key sent only after the above pass | `tiiny/verify.rs`, `ai/tiiny.rs` | Leaking the key to an unverified address |
+| No redirects, no system proxy | `tiiny/verify.rs` (`http_client`) | A redirect to another host; a proxy seeing the request |
+| Reply sizes are capped and verification requests time out after 10 s | `tiiny/verify.rs` | A faulty or hostile host exhausting memory or stalling |
+| Every address claiming a device is shown, with a warning on duplicates | `tiiny/discovery.rs`, `Settings/Tiiny.tsx` | A copied device ID silently replacing the real device in the list |
+| Model IDs must match a chat model the device listed | `tiiny/client.rs` | Path injection into the load or unload URL |
+| Load and unload audited | `commands/tiiny.rs` | Untracked changes to device memory |
+
+**Residual risks (accepted, documented):**
+
+- Traffic is unencrypted on the local network. Users are told to use trusted networks
+  or a VPN. A passive observer on the same network can read prompts and the key.
+- The checks are not proof of identity. The device signs nothing, so a purpose-built
+  imitation that serves the same endpoints from another machine, virtual machine or
+  container would pass. Treat the device as a trusted
+  peer on a trusted network.
+- Discovery traffic (UDP token on port `39217`, mDNS) is unauthenticated by design.
+  Replies only nominate addresses; each still passes the rules and checks above, and
+  no secret is sent during discovery.
+- The description document is read with a 64 KB cap, and a reply that is not JSON is
+  refused.
+
+See [Tiiny](Tiiny#limits) and [ADR-011](../architecture/adrs/ADR-011-native-tiiny-provider.md).
 
 ---
 

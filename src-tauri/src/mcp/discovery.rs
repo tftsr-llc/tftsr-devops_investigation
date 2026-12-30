@@ -14,7 +14,7 @@ use crate::mcp::store::{
 /// Enforces a 60-second hard timeout over the entire connect + discover sequence.
 pub async fn discover_server(
     server: &McpServer,
-    app_handle: &tauri::AppHandle,
+    app_handle: &tauri::AppHandle<crate::AppRuntime>,
 ) -> Result<McpConnection, String> {
     tokio::time::timeout(
         std::time::Duration::from_secs(60),
@@ -26,7 +26,7 @@ pub async fn discover_server(
 
 async fn discover_server_inner(
     server: &McpServer,
-    app_handle: &tauri::AppHandle,
+    app_handle: &tauri::AppHandle<crate::AppRuntime>,
 ) -> Result<McpConnection, String> {
     use tauri::Manager;
 
@@ -134,7 +134,9 @@ async fn discover_server_inner(
 
 /// Connect and discover all enabled MCP servers at startup.
 /// Errors are logged but never fatal.
-pub async fn init_all_servers(app_handle: &tauri::AppHandle) -> Result<(), String> {
+pub async fn init_all_servers(
+    app_handle: &tauri::AppHandle<crate::AppRuntime>,
+) -> Result<(), String> {
     use tauri::Manager;
 
     let state = app_handle.state::<crate::state::AppState>();

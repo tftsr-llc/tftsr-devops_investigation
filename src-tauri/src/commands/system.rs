@@ -25,7 +25,7 @@ pub async fn list_ollama_models() -> Result<Vec<OllamaModel>, String> {
 
 #[tauri::command]
 pub async fn pull_ollama_model(
-    app_handle: tauri::AppHandle,
+    app_handle: tauri::AppHandle<crate::AppRuntime>,
     model_name: String,
 ) -> Result<(), String> {
     manager::pull_model(app_handle, &model_name)
@@ -196,8 +196,8 @@ pub async fn save_ai_provider(
     db.execute(
         "INSERT OR REPLACE INTO ai_providers
          (id, name, provider_type, api_url, encrypted_api_key, model, max_tokens, temperature,
-          custom_endpoint_path, custom_auth_header, custom_auth_prefix, api_format, user_id, use_datastore_upload, supports_tool_calling, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, datetime('now'))",
+          custom_endpoint_path, custom_auth_header, custom_auth_prefix, api_format, user_id, use_datastore_upload, supports_tool_calling, device_id, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, datetime('now'))",
         rusqlite::params![
             uuid::Uuid::now_v7().to_string(),
             provider.name,
@@ -214,6 +214,7 @@ pub async fn save_ai_provider(
             provider.user_id,
             provider.use_datastore_upload,
             provider.supports_tool_calling,
+            provider.device_id,
         ],
     )
     .map_err(|e| format!("Failed to save AI provider: {e}"))?;
@@ -231,7 +232,7 @@ pub async fn load_ai_providers(
     let mut stmt = db
         .prepare(
             "SELECT name, provider_type, api_url, encrypted_api_key, model, max_tokens, temperature,
-                    custom_endpoint_path, custom_auth_header, custom_auth_prefix, api_format, user_id, use_datastore_upload, supports_tool_calling
+                    custom_endpoint_path, custom_auth_header, custom_auth_prefix, api_format, user_id, use_datastore_upload, supports_tool_calling, device_id
              FROM ai_providers
              ORDER BY name",
         )
@@ -256,6 +257,7 @@ pub async fn load_ai_providers(
                 row.get::<_, Option<String>>(11)?, // user_id
                 row.get::<_, Option<bool>>(12)?,   // use_datastore_upload
                 row.get::<_, Option<bool>>(13)?,   // supports_tool_calling
+                row.get::<_, Option<String>>(14)?, // device_id
             ))
         })
         .map_err(|e| e.to_string())?
@@ -276,6 +278,7 @@ pub async fn load_ai_providers(
                 user_id,
                 use_datastore_upload,
                 supports_tool_calling,
+                device_id,
             )| {
                 // Decrypt the API key
                 let api_key = crate::integrations::auth::decrypt_token(&encrypted_key).ok()?;
@@ -296,6 +299,7 @@ pub async fn load_ai_providers(
                     user_id,
                     use_datastore_upload,
                     supports_tool_calling,
+                    device_id,
                 })
             },
         )
@@ -323,7 +327,7 @@ pub async fn delete_ai_provider(
 /// packaged builds don't have `APP_VERSION`/`CARGO_PKG_VERSION` set at
 /// runtime, so reading them here always reported a stale/wrong version.
 #[tauri::command]
-pub async fn get_app_version(app: tauri::AppHandle) -> Result<String, String> {
+pub async fn get_app_version(app: tauri::AppHandle<crate::AppRuntime>) -> Result<String, String> {
     Ok(app.package_info().version.to_string())
 }
 
@@ -628,7 +632,7 @@ fn sanitize_asset_filename(name: &str) -> &str {
 
 #[tauri::command]
 pub async fn check_app_updates(
-    app: tauri::AppHandle,
+    app: tauri::AppHandle<crate::AppRuntime>,
     _state: tauri::State<'_, AppState>,
 ) -> Result<serde_json::Value, String> {
     let current_version = app.package_info().version.to_string();
@@ -678,7 +682,7 @@ pub async fn check_app_updates(
 }
 
 #[tauri::command]
-pub async fn install_app_updates(app: tauri::AppHandle) -> Result<(), String> {
+pub async fn install_app_updates(app: tauri::AppHandle<crate::AppRuntime>) -> Result<(), String> {
     let channel = update_channel();
 
     // A short timeout for the manifest (a few KB of JSON) would wrongly cut

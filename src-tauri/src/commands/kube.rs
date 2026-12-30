@@ -7314,7 +7314,7 @@ pub struct LogLine {
 pub async fn stream_pod_logs(
     config: LogStreamConfig,
     state: State<'_, AppState>,
-    app_handle: tauri::AppHandle,
+    app_handle: tauri::AppHandle<crate::AppRuntime>,
 ) -> Result<String, String> {
     crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     validate_resource_name(&config.pod_name, "pod_name")?;

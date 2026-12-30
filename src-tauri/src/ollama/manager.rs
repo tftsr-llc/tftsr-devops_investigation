@@ -29,7 +29,10 @@ pub async fn list_models() -> anyhow::Result<Vec<OllamaModel>> {
     Ok(models)
 }
 
-pub async fn pull_model(app_handle: tauri::AppHandle, model_name: &str) -> anyhow::Result<()> {
+pub async fn pull_model(
+    app_handle: tauri::AppHandle<crate::AppRuntime>,
+    model_name: &str,
+) -> anyhow::Result<()> {
     let client = reqwest::Client::new();
     let mut resp = client
         .post(format!("{OLLAMA_BASE}/api/pull"))

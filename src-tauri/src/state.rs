@@ -10,7 +10,7 @@ use tokio::sync::Mutex as TokioMutex;
 /// `Debug` is implemented manually (never derived) to redact `api_key` --
 /// this struct carries the live plaintext provider API key, matching
 /// `SshTunnelConfig`'s redaction pattern in `remote/ssh_tunnel.rs`.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct ProviderConfig {
     pub name: String,
     #[serde(default)]
@@ -53,6 +53,9 @@ pub struct ProviderConfig {
     /// If None, defaults to false (provider can only be used for chat)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub supports_tool_calling: Option<bool>,
+    /// The Tiiny device the user confirmed. The API key is only ever sent to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_id: Option<String>,
 }
 
 impl std::fmt::Debug for ProviderConfig {
@@ -73,6 +76,7 @@ impl std::fmt::Debug for ProviderConfig {
             .field("user_id", &self.user_id)
             .field("use_datastore_upload", &self.use_datastore_upload)
             .field("supports_tool_calling", &self.supports_tool_calling)
+            .field("device_id", &self.device_id)
             .finish()
     }
 }
@@ -353,6 +357,7 @@ mod tests {
             user_id: None,
             use_datastore_upload: None,
             supports_tool_calling: None,
+            device_id: None,
         };
         let rendered = format!("{config:?}");
         assert!(!rendered.contains("sk-plaintext-secret"));

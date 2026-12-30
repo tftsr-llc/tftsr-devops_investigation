@@ -46,6 +46,7 @@ pub fn create_provider(config: &ProviderConfig) -> Box<dyn Provider> {
         "gemini" => Box::new(crate::ai::gemini::GeminiProvider),
         "mistral" => Box::new(crate::ai::mistral::MistralProvider),
         "ollama" => Box::new(crate::ai::ollama::OllamaProvider),
+        "tiiny" => Box::new(crate::ai::tiiny::TiinyProvider),
         _ => Box::new(crate::ai::openai::OpenAiProvider), // default: OpenAI-compatible
     }
 }

@@ -32,6 +32,7 @@ C4Context
     System(trcaa, "TRCAA Desktop App", "Structured AI-backed assistant for IT troubleshooting, 5-whys RCA, and post-mortem documentation")
 
     System_Ext(ollama, "Ollama (Local)", "Runs open-source LLMs locally (llama3, mistral, phi3)")
+    System_Ext(tiiny, "Tiiny Local AI Device", "Separate device on the user's network serving open models over plain HTTP (verified before use)")
     System_Ext(openai, "OpenAI API", "GPT-4o, GPT-4o-mini for cloud AI inference")
     System_Ext(anthropic, "Anthropic API", "Claude 3.5 Sonnet, Claude Haiku")
     System_Ext(gemini, "Google Gemini API", "Gemini Pro for cloud AI inference")
@@ -81,7 +82,7 @@ C4Container
         ContainerDb(local_fs, "Local Filesystem", "App data directory", "Redacted log files, .dbkey, .enckey, exported documents.")
     }
 
-    System_Ext(ai_providers, "AI Providers", "OpenAI, Anthropic, Gemini, Mistral, Ollama, LiteLLM/Bedrock, Custom REST")
+    System_Ext(ai_providers, "AI Providers", "OpenAI, Anthropic, Gemini, Mistral, Ollama, Tiiny, LiteLLM/Bedrock, Custom REST")
     System_Ext(integrations, "Integrations", "Confluence, ServiceNow, Azure DevOps")
     System_Ext(kubernetes, "Kubernetes Clusters", "k3s, RKE2, Rancher, OpenShift")
     System_Ext(proxmox, "Proxmox Clusters", "VE, PBS, Ceph, SDN, HA")
@@ -1093,6 +1094,14 @@ classDiagram
         +name() "ollama"
     }
 
+    class TiinyProvider {
+        -device_id: String
+        -model: String
+        +chat(messages, config)
+        +list_models(config)
+        +name() "tiiny"
+    }
+
     class GeminiProvider {
         -api_key: String
         -model: String
@@ -1128,6 +1137,7 @@ classDiagram
     Provider <|.. AnthropicProvider
     Provider <|.. OpenAiProvider
     Provider <|.. OllamaProvider
+    Provider <|.. TiinyProvider
     Provider <|.. GeminiProvider
     Provider <|.. MistralProvider
     ProviderFactory --> Provider : creates
@@ -1408,3 +1418,5 @@ See the [adrs/](./adrs/) directory for all Architecture Decision Records.
 | [ADR-008](./adrs/ADR-008-mcp-protocol-integration.md) | Model Context Protocol for External Tools | Accepted |
 | [ADR-009](./adrs/ADR-009-bundled-kubectl-binary.md) | Bundle kubectl Binary for Cross-Platform Consistency | Accepted |
 | [ADR-010](./adrs/ADR-010-kubernetes-management-ui.md) | Kubernetes Management UI with Lens Desktop v5.x Feature Parity | Accepted |
+| [ADR-011](./adrs/ADR-011-native-tiiny-provider.md) | Native Tiiny Local AI Device Provider | Accepted |
+| [ADR-012](./adrs/ADR-012-web-edition.md) | Web Edition on Tauri's Headless Runtime | Accepted |

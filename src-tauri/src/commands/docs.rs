@@ -67,11 +67,7 @@ pub async fn generate_rca(
         "doc_type": "rca",
         "doc_title": document.title,
         "content_length": content_md.len(),
-        "content_preview": if content_md.len() > 300 {
-            format!("{preview}...", preview = &content_md[..300])
-        } else {
-            content_md.clone()
-        },
+        "content_preview": audit_preview(&content_md),
     });
     let entry = AuditEntry::new(
         "generate_rca".to_string(),
@@ -123,11 +119,7 @@ pub async fn generate_postmortem(
         "doc_type": "postmortem",
         "doc_title": document.title,
         "content_length": content_md.len(),
-        "content_preview": if content_md.len() > 300 {
-            format!("{preview}...", preview = &content_md[..300])
-        } else {
-            content_md.clone()
-        },
+        "content_preview": audit_preview(&content_md),
     });
     let entry = AuditEntry::new(
         "generate_postmortem".to_string(),
@@ -222,4 +214,52 @@ pub async fn export_document(
     };
 
     Ok(output_path)
+}
+
+/// Max bytes of document content copied into an audit-log preview.
+const AUDIT_PREVIEW_BYTES: usize = 300;
+
+/// Preview of `content` for the audit log: at most `AUDIT_PREVIEW_BYTES` bytes,
+/// cut back to a char boundary (slicing mid-character would panic), with `...`
+/// appended only when something was cut.
+fn audit_preview(content: &str) -> String {
+    if content.len() <= AUDIT_PREVIEW_BYTES {
+        return content.to_string();
+    }
+    let mut end = AUDIT_PREVIEW_BYTES;
+    while !content.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{preview}...", preview = &content[..end])
+}
+
+#[cfg(test)]
+mod audit_preview_tests {
+    use super::audit_preview;
+
+    #[test]
+    fn short_ascii_is_unchanged() {
+        assert_eq!(audit_preview("hello"), "hello");
+    }
+
+    #[test]
+    fn exactly_at_limit_is_unchanged() {
+        let s = "a".repeat(300);
+        assert_eq!(audit_preview(&s), s);
+    }
+
+    #[test]
+    fn long_ascii_is_cut_with_ellipsis() {
+        let s = "a".repeat(301);
+        assert_eq!(audit_preview(&s), format!("{}...", "a".repeat(300)));
+    }
+
+    #[test]
+    fn multibyte_char_straddling_the_cut_does_not_panic() {
+        // 299 ASCII bytes then a 3-byte em dash: byte 300 is inside the dash.
+        let s = format!("{}\u{2014}tail", "a".repeat(299));
+        assert!(!s.is_char_boundary(300));
+        let out = audit_preview(&s);
+        assert_eq!(out, format!("{}...", "a".repeat(299)));
+    }
 }

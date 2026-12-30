@@ -57,7 +57,7 @@ pub async fn update_mcp_server(
 pub async fn delete_mcp_server(
     id: String,
     state: State<'_, AppState>,
-    app_handle: tauri::AppHandle,
+    app_handle: tauri::AppHandle<crate::AppRuntime>,
 ) -> Result<(), String> {
     crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Agentic)?;
     {
@@ -111,7 +111,7 @@ pub async fn toggle_mcp_server(
 #[tauri::command]
 pub async fn discover_mcp_server(
     id: String,
-    app_handle: tauri::AppHandle,
+    app_handle: tauri::AppHandle<crate::AppRuntime>,
     state: State<'_, AppState>,
 ) -> Result<McpServerStatus, String> {
     crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Agentic)?;
@@ -188,7 +188,7 @@ pub async fn get_mcp_server_status(
 pub async fn initiate_mcp_oauth(
     id: String,
     state: State<'_, AppState>,
-    app_handle: tauri::AppHandle,
+    app_handle: tauri::AppHandle<crate::AppRuntime>,
 ) -> Result<(), String> {
     crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Agentic)?;
     let server = {

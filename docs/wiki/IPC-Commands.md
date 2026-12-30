@@ -284,6 +284,60 @@ checkOllamaInstalledCmd() → OllamaStatus
 
 ---
 
+## Tiiny Commands
+
+Defined in `src-tauri/src/commands/tiiny.rs`. Full behavior: [Tiiny](Tiiny).
+
+### `discover_tiiny`
+```typescript
+discoverTiinyCmd() → TiinyDevice[]
+```
+
+Runs USB peer, UDP token and mDNS discovery (about 1.5 seconds). Each candidate is
+checked with the keyless device checks. No API key is sent. Returns one entry per
+device, with `address`, `device_id`, `device_name`, `serial_number`, and `link`
+(`usb` or `network`).
+
+### `identify_tiiny`
+```typescript
+identifyTiinyCmd(address: string) → TiinyDevice
+```
+
+Keyless check of a typed address. Accepts `192.168.1.20` or `http://192.168.1.20`
+(optional `/v1`). Refuses host names, ports, `https`, and loopback or this computer's
+own addresses. Returns the device description used for the confirmation card.
+
+### `get_tiiny_status`
+```typescript
+getTiinyStatusCmd(providerConfig: ProviderConfig) → TiinyStatus
+```
+
+Verifies the device (including the confirmed `device_id` and the key), then returns
+`device`, `npu_total`, `npu_used`, and `models`. Each model has `id`, `name`,
+`npu_usage`, `state` (`running`, `loading`, or `downloaded`), and `supports_tools`.
+
+### `load_tiiny_model`
+```typescript
+loadTiinyModelCmd(providerConfig: ProviderConfig, modelId: string) → void
+```
+
+Starts loading a downloaded chat model (`POST /api/v1/models/{id}/start`). Returns
+before the model is ready. The device may unload other models to make room. Writes
+audit action `tiiny_model_load`. Returns `Not enough NPU memory for this model` on HTTP `507`.
+
+### `unload_tiiny_model`
+```typescript
+unloadTiinyModelCmd(providerConfig: ProviderConfig, modelId: string) → void
+```
+
+Unloads a model (`POST /api/v1/models/{id}/stop`), interrupting its requests. Writes
+audit action `tiiny_model_unload`.
+
+The model ID must be a chat model the device listed, or the call fails before any
+request is sent.
+
+---
+
 ## Updater Commands {#updater-commands}
 
 ### `get_app_version`

@@ -1,6 +1,6 @@
 {
   "productName": "Troubleshooting and RCA Assistant",
-  "version": "4.0.2",
+  "version": "4.1.0",
   "identifier": "com.trcaa.app",
   "build": {
     "frontendDist": "../dist",
@@ -43,6 +43,6 @@
     "copyright": "Troubleshooting and RCA Assistant Contributors",
     "category": "Utility",
     "shortDescription": "Troubleshooting and RCA Assistant",
-    "longDescription": "Structured AI-backed assistant for IT troubleshooting, 5-whys root cause analysis, and post-mortem documentation with offline Ollama support."
+    "longDescription": "Structured AI-backed assistant for IT troubleshooting, 5-whys root cause analysis, and post-mortem documentation with offline support for Ollama and Tiiny local AI devices."
   }
 }
