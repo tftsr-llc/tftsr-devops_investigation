@@ -4,6 +4,11 @@ All notable changes to TRCAA are documented here.
 Commit types shown: feat, fix, perf, docs, refactor.
 CI, chore, and build changes are excluded.
 
+## [4.1.1] — 2026-12-30
+
+### Bug Fixes
+- **ci**: Push the Tiiny image through the runner daemon; release 4.1.1
+
 ## [4.1.0] — 2026-12-30
 
 ### Bug Fixes
