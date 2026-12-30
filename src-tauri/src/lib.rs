@@ -31,6 +31,15 @@ pub mod shell;
 pub mod state;
 pub mod team;
 pub mod tiiny;
+#[cfg(feature = "web")]
+pub mod web;
+
+/// The window system behind `AppHandle`. The web edition has no window, so it
+/// runs the same commands on Tauri's headless runtime.
+#[cfg(not(feature = "web"))]
+pub type AppRuntime = tauri::Wry;
+#[cfg(feature = "web")]
+pub type AppRuntime = tauri::test::MockRuntime;
 
 use sha2::{Digest, Sha256};
 use state::AppState;
@@ -116,8 +125,17 @@ pub fn set_debug_logging_enabled(enabled: bool) -> Result<(), String> {
         .map_err(|e| format!("failed to update log filter: {e}"))
 }
 
+#[cfg(not(feature = "web"))]
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    configure(tauri::Builder::default())
+        .run(tauri::generate_context!())
+        .expect("Error running Troubleshooting and RCA Assistant application");
+}
+
+/// Open the data directory and register state, plugins, background tasks and
+/// every command. Shared by the desktop app and the web server.
+pub(crate) fn configure(builder: tauri::Builder<AppRuntime>) -> tauri::Builder<AppRuntime> {
     // Determine data directory
     let data_dir = crate::state::get_app_data_dir()
         .unwrap_or_else(|| std::path::PathBuf::from("./tftsr-data"));
@@ -178,7 +196,7 @@ pub fn run() {
         Sha256::digest(data_dir.to_string_lossy().as_bytes())
     );
 
-    tauri::Builder::default()
+    let builder = builder
         .plugin(
             tauri_plugin_stronghold::Builder::new(move |password| {
                 let mut hasher = Sha256::new();
@@ -188,12 +206,18 @@ pub fn run() {
             })
             .build(),
         )
-        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_shell::init())
-        .plugin(tauri_plugin_http::init())
+        .plugin(tauri_plugin_http::init());
+
+    // These need a desktop session; the browser provides its own equivalents.
+    #[cfg(not(feature = "web"))]
+    let builder = builder
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_clipboard_manager::init());
+
+    builder
         .manage(app_state)
         .setup(|app| {
             let handle = app.handle().clone();
@@ -726,8 +750,6 @@ pub fn run() {
             audit_offload::commands::offload_test_connection,
             audit_offload::commands::offload_set_enabled,
         ])
-        .run(tauri::generate_context!())
-        .expect("Error running Troubleshooting and RCA Assistant application");
 }
 
 #[cfg(test)]

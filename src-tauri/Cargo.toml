@@ -17,6 +17,9 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 # licensing server available.
 default = ["license-enforcement"]
 license-enforcement = []
+# Headless build served over HTTP, used for the Tiiny container. It replaces the
+# desktop app in the same binary: a second [[bin]] would break Tauri's bundler.
+web = ["tauri/test"]
 
 [build-dependencies]
 tauri-build = { version = "2.6", features = [] }

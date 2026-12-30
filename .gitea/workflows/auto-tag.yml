@@ -1103,6 +1103,46 @@ jobs:
             fi
           done
 
+  # The web edition as a container for the Tiiny. Deliberately not in the
+  # `needs` of publish-downloads: a failure here must not block the installers.
+  build-tiiny-image:
+    needs: autotag
+    # Native arm64, so no emulation: the Mac runner's Docker builds linux/arm64.
+    runs-on: macos-arm64
+    timeout-minutes: 120
+    env:
+      RELEASE_TAG: ${{ needs.autotag.outputs.release_tag }}
+      IMAGE: harbor.tftsr.com/tftsr/trcaa-web
+    steps:
+      - name: Checkout
+        env:
+          GITEA_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git init
+          git remote add origin "https://x-access-token:${GITEA_TOKEN}@gogs.tftsr.com/sarman/tftsr-devops_investigation.git"
+          git fetch --depth=1 origin "refs/tags/${RELEASE_TAG}"
+          git checkout FETCH_HEAD
+      - name: Build and push the image
+        env:
+          HARBOR_USER: ${{ secrets.HARBOR_CI_ROBOT_NAME }}
+          HARBOR_PASSWORD: ${{ secrets.HARBOR_CI_ROBOT_SECRET }}
+        run: |
+          set -eu
+          export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+          docker build --platform linux/arm64 -f docker/tiiny/Dockerfile -t "$IMAGE:$RELEASE_TAG" .
+          # A throwaway config, so the runner user's own Docker login is untouched.
+          config="$(mktemp -d)"
+          trap 'rm -rf "$config"' EXIT
+          printf '%s' "$HARBOR_PASSWORD" | docker --config "$config" login harbor.tftsr.com -u "$HARBOR_USER" --password-stdin
+          docker --config "$config" push "$IMAGE:$RELEASE_TAG"
+          case "$RELEASE_TAG" in
+            *-*) ;;
+            *)
+              docker tag "$IMAGE:$RELEASE_TAG" "$IMAGE:latest"
+              docker --config "$config" push "$IMAGE:latest"
+              ;;
+          esac
+
   # Publishes the same assets the build-* jobs just uploaded to the Gitea
   # release into the public, unauthenticated trcaa-releases SeaweedFS bucket
   # (tftsr-infra: docs/runbooks/trcaa-releases-bucket-setup.md,

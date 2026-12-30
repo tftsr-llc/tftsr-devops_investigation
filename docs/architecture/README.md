@@ -1419,3 +1419,4 @@ See the [adrs/](./adrs/) directory for all Architecture Decision Records.
 | [ADR-009](./adrs/ADR-009-bundled-kubectl-binary.md) | Bundle kubectl Binary for Cross-Platform Consistency | Accepted |
 | [ADR-010](./adrs/ADR-010-kubernetes-management-ui.md) | Kubernetes Management UI with Lens Desktop v5.x Feature Parity | Accepted |
 | [ADR-011](./adrs/ADR-011-native-tiiny-provider.md) | Native Tiiny Local AI Device Provider | Accepted |
+| [ADR-012](./adrs/ADR-012-web-edition.md) | Web Edition on Tauri's Headless Runtime | Accepted |

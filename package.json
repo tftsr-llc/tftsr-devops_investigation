@@ -1,12 +1,13 @@
 {
   "name": "trcaa",
   "private": true,
-  "version": "4.1.0",
+  "version": "4.1.0-beta.1",
   "license": "MIT",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
+    "build:web": "tsc && vite build --mode web",
     "version:update": "node scripts/update-version.mjs",
     "preview": "vite preview",
     "tauri": "tauri",

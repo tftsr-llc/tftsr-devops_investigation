@@ -25,7 +25,7 @@ pub async fn list_ollama_models() -> Result<Vec<OllamaModel>, String> {
 
 #[tauri::command]
 pub async fn pull_ollama_model(
-    app_handle: tauri::AppHandle,
+    app_handle: tauri::AppHandle<crate::AppRuntime>,
     model_name: String,
 ) -> Result<(), String> {
     manager::pull_model(app_handle, &model_name)
@@ -327,7 +327,7 @@ pub async fn delete_ai_provider(
 /// packaged builds don't have `APP_VERSION`/`CARGO_PKG_VERSION` set at
 /// runtime, so reading them here always reported a stale/wrong version.
 #[tauri::command]
-pub async fn get_app_version(app: tauri::AppHandle) -> Result<String, String> {
+pub async fn get_app_version(app: tauri::AppHandle<crate::AppRuntime>) -> Result<String, String> {
     Ok(app.package_info().version.to_string())
 }
 
@@ -632,7 +632,7 @@ fn sanitize_asset_filename(name: &str) -> &str {
 
 #[tauri::command]
 pub async fn check_app_updates(
-    app: tauri::AppHandle,
+    app: tauri::AppHandle<crate::AppRuntime>,
     _state: tauri::State<'_, AppState>,
 ) -> Result<serde_json::Value, String> {
     let current_version = app.package_info().version.to_string();
@@ -682,7 +682,7 @@ pub async fn check_app_updates(
 }
 
 #[tauri::command]
-pub async fn install_app_updates(app: tauri::AppHandle) -> Result<(), String> {
+pub async fn install_app_updates(app: tauri::AppHandle<crate::AppRuntime>) -> Result<(), String> {
     let channel = update_channel();
 
     // A short timeout for the manifest (a few KB of JSON) would wrongly cut

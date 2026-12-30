@@ -179,7 +179,7 @@ pub fn list_candidates(state: &crate::state::AppState) -> Vec<Candidate> {
 /// The `find_kubeconfig` tool: arguments `host` and/or `namespace`.
 pub async fn execute(
     tool_call: &crate::ai::ToolCall,
-    app_handle: &tauri::AppHandle,
+    app_handle: &tauri::AppHandle<crate::AppRuntime>,
     state: &crate::state::AppState,
 ) -> Result<String, String> {
     crate::licensing::guard::require(state, crate::licensing::guard::Entitlement::Kubernetes)?;

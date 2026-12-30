@@ -4,8 +4,26 @@ import path from "path";
 
 const host = process.env.TAURI_DEV_HOST;
 
-export default defineConfig(async () => ({
-  plugins: [react()],
+// The web edition (`--mode web`) swaps Tauri's browser APIs for HTTP versions.
+const tauriReplacements = {
+  "@tauri-apps/api/core": "core",
+  "@tauri-apps/api/event": "event",
+  "@tauri-apps/plugin-dialog": "dialog",
+  "@tauri-apps/plugin-clipboard-manager": "clipboard",
+};
+
+const webEntry = {
+  name: "trcaa-web-entry",
+  transformIndexHtml: {
+    // Before Vite bundles the page, or the desktop entry is already baked in.
+    order: "pre" as const,
+    handler: (html: string) => html.replace("/src/main.tsx", "/src/web/main.ts"),
+  },
+};
+
+export default defineConfig(async ({ mode }) => ({
+  plugins: [react(), ...(mode === "web" ? [webEntry] : [])],
+  build: mode === "web" ? { outDir: "dist-web" } : {},
   clearScreen: false,
   server: {
     port: 1420,
@@ -17,7 +35,17 @@ export default defineConfig(async () => ({
     watch: { ignored: ["**/src-tauri/**"] },
   },
   resolve: {
-    alias: { "@": path.resolve(__dirname, "./src") },
+    alias: {
+      "@": path.resolve(__dirname, "./src"),
+      ...(mode === "web"
+        ? Object.fromEntries(
+            Object.entries(tauriReplacements).map(([from, to]) => [
+              from,
+              path.resolve(__dirname, `./src/web/${to}.ts`),
+            ])
+          )
+        : {}),
+    },
   },
   worker: {
     format: "es",

@@ -41,7 +41,7 @@ impl std::fmt::Debug for Cookie {
 /// Open an embedded browser window for the user to log in and extract cookies.
 /// This approach works when user is off-VPN (can access web UI) but APIs require VPN.
 pub async fn authenticate_with_webview(
-    app_handle: AppHandle,
+    app_handle: AppHandle<crate::AppRuntime>,
     service: &str,
     base_url: &str,
     project_name: Option<&str>,
