@@ -35,8 +35,8 @@ jobs:
       image: alpine:latest
     steps:
       # Separate step so the package install never sees the tokens.
-      - name: Install git
-        run: apk add --no-cache git
+      - name: Install git and git-filter-repo
+        run: apk add --no-cache git git-filter-repo
 
       - name: Push branches, tags and wiki to GitHub
         env:
@@ -44,6 +44,8 @@ jobs:
           TARGET_TOKEN: ${{ secrets.GH_SYNC_TOKEN }}
           SOURCE_URL: https://gogs.tftsr.com/sarman/tftsr-devops_investigation.git
           TARGET_URL: https://github.com/tftsr-llc/tftsr-devops_investigation.git
+          # Never published to GitHub. See scripts/sync-github.sh before editing.
+          EXCLUDE_PATHS: src-tauri/src/licensing/
           SOURCE_WIKI_URL: https://gogs.tftsr.com/sarman/tftsr-devops_investigation.wiki.git
           TARGET_WIKI_URL: https://github.com/tftsr-llc/tftsr-devops_investigation.wiki.git
         run: |

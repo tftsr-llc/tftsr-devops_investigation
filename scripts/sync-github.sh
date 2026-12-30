@@ -5,12 +5,18 @@
 # commits Gitea does not, the push is rejected and nothing is updated
 # (--atomic).
 #
+# EXCLUDE_PATHS (space separated) is removed from every commit before the push,
+# so those files never reach GitHub. Commits made before a path first existed
+# keep their hashes; later ones differ from Gitea's. Changing the list after a
+# sync rewrites published history, so the next push is rejected.
+#
 # Wiki: GitHub's wiki is a pure mirror and is overwritten. Its source of truth
 # is docs/wiki/, and the placeholder page needed to create a GitHub wiki shares
 # no history with Gitea's.
 #
 # Required env: SOURCE_URL, TARGET_URL, TARGET_TOKEN
-# Optional env: SOURCE_TOKEN, SOURCE_WIKI_URL with TARGET_WIKI_URL
+# Optional env: SOURCE_TOKEN, EXCLUDE_PATHS (needs git-filter-repo),
+#               SOURCE_WIKI_URL with TARGET_WIKI_URL
 set -eu
 
 : "${SOURCE_URL:?SOURCE_URL is required}"
@@ -43,6 +49,26 @@ WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
 git clone -q --bare "$SOURCE_URL" "$WORK/repo.git"
+if [ -n "${EXCLUDE_PATHS:-}" ]; then
+    set -f
+    args=
+    for path in $EXCLUDE_PATHS; do
+        args="$args --path $path"
+    done
+    # Commit messages are left alone so the rewrite depends only on history.
+    # shellcheck disable=SC2086
+    git -C "$WORK/repo.git" filter-repo --quiet --force \
+        --preserve-commit-hashes --invert-paths $args
+    # Refuse to publish if anything survived.
+    # shellcheck disable=SC2086
+    left=$(git -C "$WORK/repo.git" log --all --format=%H -- $EXCLUDE_PATHS)
+    if [ -n "$left" ]; then
+        echo "error: excluded paths are still in history" >&2
+        exit 1
+    fi
+    set +f
+fi
+
 # Only tags on beta or master: a tag must not publish an unmerged commit.
 TAGS=$(git -C "$WORK/repo.git" for-each-ref --format='%(refname):%(refname)' \
     --merged=refs/heads/beta --merged=refs/heads/master 'refs/tags/v[0-9]*')

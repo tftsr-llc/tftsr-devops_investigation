@@ -108,4 +108,47 @@ check "wiki mirrors gitea" "$(ref "$TMP/source.wiki.git" refs/heads/master)" "$(
 check "missing wiki fails the run" 1 "$(run_wiki "$TMP/absent.wiki.git")"
 check "code still synced when wiki fails" "$(ref "$TMP/source.git" refs/heads/beta)" "$(ref "$TMP/clean.git" refs/heads/beta)"
 
+# Excluded paths never reach the target, in any commit, and the rewritten
+# history stays stable so later runs still fast-forward.
+git init -q --bare "$TMP/private.git"
+git init -q --bare "$TMP/public.git"
+git init -q "$TMP/x"
+git -C "$TMP/x" checkout -q -b master
+add() {
+    mkdir -p "$TMP/x/$(dirname "$1")"
+    echo "$2" >"$TMP/x/$1"
+    git -C "$TMP/x" add "$1"
+    git -C "$TMP/x" commit -q -m "$2"
+}
+push_private() {
+    git -C "$TMP/x" push -q "$TMP/private.git" master master:beta --tags
+}
+run_exclude() {
+    SOURCE_URL="$TMP/private.git" TARGET_URL="$TMP/public.git" \
+        TARGET_TOKEN=dst-secret EXCLUDE_PATHS=src/private/ \
+        sh "$SCRIPT" >"$TMP/out" 2>&1 && echo 0 || echo 1
+}
+count() { git -C "$TMP/public.git" log --all --oneline -- "$@" | wc -l | tr -d ' '; }
+
+add src/open.txt before
+BASE=$(git -C "$TMP/x" rev-parse HEAD)
+add src/private/key.txt hidden
+add src/open.txt after
+git -C "$TMP/x" tag v2.0.0
+push_private
+
+check "filtered sync succeeds" 0 "$(run_exclude)"
+check "excluded path absent from history" 0 "$(count src/private)"
+check "other files kept" after "$(git -C "$TMP/public.git" show master:src/open.txt)"
+check "older commits keep their hashes" 0 \
+    "$(git -C "$TMP/public.git" merge-base --is-ancestor "$BASE" master && echo 0 || echo 1)"
+check "tag follows the filtered history" \
+    "$(ref "$TMP/public.git" refs/heads/master)" "$(ref "$TMP/public.git" refs/tags/v2.0.0)"
+
+add src/private/key.txt "hidden again"
+add src/open.txt later
+push_private
+check "later filtered sync fast-forwards" 0 "$(run_exclude)"
+check "excluded path still absent" 0 "$(count src/private)"
+
 exit "$FAILED"
