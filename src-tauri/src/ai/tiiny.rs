@@ -178,6 +178,27 @@ impl Gateway {
         GATEWAY.get().cloned()
     }
 
+    /// Model management on the host. The device check is skipped because the
+    /// address and key come from the container, not from the browser.
+    pub async fn session(&self) -> Result<client::Session, String> {
+        let http = verify::http_client(Duration::from_secs(30))?;
+        let npu = verify::npu_status(&http, &self.api_base, &self.api_key).await?;
+        Ok(client::Session {
+            http,
+            endpoints: verify::Endpoints {
+                info_url: String::new(),
+                api_base: self.api_base.clone(),
+            },
+            device: verify::DeviceInfo {
+                device_id: "host".into(),
+                device_name: "this Tiiny".into(),
+                serial_number: String::new(),
+            },
+            npu,
+            api_key: self.api_key.clone(),
+        })
+    }
+
     fn client(timeout: Duration) -> anyhow::Result<reqwest::Client> {
         verify::http_client(timeout).map_err(anyhow::Error::msg)
     }
@@ -290,6 +311,41 @@ mod tests {
         let reply = gateway.chat(&page, user("hi"), None).await.unwrap();
         assert_eq!(reply.content, "ok");
         sent.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn the_gateway_lists_and_loads_the_hosts_models() {
+        let mut server = mockito::Server::new_async().await;
+        let auth = "Bearer injected";
+        for (path, body) in [
+            (
+                "/api/v1/models/npu/status",
+                crate::tiiny::testing::NPU_STATUS,
+            ),
+            (
+                "/api/v1/models/",
+                r#"{"data":[{"id":"openai/gpt-oss-20b","type":"Text Generation","status":"downloaded","npu_usage":27}]}"#,
+            ),
+            ("/v1/models", r#"{"data":[]}"#),
+        ] {
+            server
+                .mock("GET", path)
+                .match_header("authorization", auth)
+                .with_body(body)
+                .create_async()
+                .await;
+        }
+        let start = server
+            .mock("POST", "/api/v1/models/openai/gpt-oss-20b/start")
+            .match_header("authorization", auth)
+            .create_async()
+            .await;
+        let gateway = Gateway::new(Some(server.url()), Some("injected".into())).unwrap();
+        let session = gateway.session().await.unwrap();
+        let status = session.status().await.unwrap();
+        assert_eq!(status.models[0].state, "running");
+        session.load("openai/gpt-oss-20b").await.unwrap();
+        start.assert_async().await;
     }
 
     fn user(text: &str) -> Vec<Message> {

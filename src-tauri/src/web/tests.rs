@@ -3,6 +3,7 @@ use super::files::FileStore;
 use super::server::{routes, Ctx};
 use serde_json::json;
 use std::sync::Arc;
+use tauri::{Emitter, Manager};
 
 const PASSWORD: &str = "correct horse battery";
 
@@ -153,6 +154,33 @@ async fn the_event_socket_needs_the_token() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn output_from_before_the_page_listens_is_not_lost() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    let token = login(&ctx).await;
+    ctx.hold_session_events("start_local_terminal_session", &json!("abc"));
+    let app = ctx.window.app_handle().clone();
+    app.emit("terminal-output-abc", "prompt$ ").unwrap();
+
+    let mut socket = warp::test::ws()
+        .path("/api/events")
+        .header("sec-websocket-protocol", format!("trcaa, {token}"))
+        .handshake(routes(ctx.clone()))
+        .await
+        .unwrap();
+    socket
+        .send_text(r#"{"listen":"terminal-output-abc"}"#)
+        .await;
+    let first = socket.recv().await.unwrap();
+    assert!(first.to_str().unwrap().contains("prompt$ "));
+
+    // Later output keeps flowing, once each and in order.
+    app.emit("terminal-output-abc", "next").unwrap();
+    let second = socket.recv().await.unwrap();
+    assert!(second.to_str().unwrap().contains("next"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn runs_a_command_only_when_signed_in() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
@@ -210,6 +238,8 @@ async fn serves_the_ui_with_security_headers() {
     assert_eq!(res.body().as_ref(), b"<html>trcaa</html>");
     let csp = res.headers()["content-security-policy"].to_str().unwrap();
     assert!(csp.contains("frame-ancestors 'none'"));
+    // After an upgrade the browser must not reuse the old page.
+    assert_eq!(res.headers()["cache-control"], "no-cache");
 }
 
 #[test]

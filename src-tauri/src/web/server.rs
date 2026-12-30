@@ -3,11 +3,11 @@
 use super::{auth::Auth, files::FileStore};
 use futures::{SinkExt, StreamExt};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tauri::{Listener, Manager};
 use warp::http::{header, Response, StatusCode};
 use warp::hyper::Body;
@@ -30,8 +30,26 @@ const DESKTOP_ONLY: &[&str] = &[
     "install_app_updates",
 ];
 
+/// Commands that return a new terminal session, whose shell prints at once.
+const SESSION_COMMANDS: &[&str] = &["start_local_terminal_session", "start_pty_exec_session"];
+const MAX_HELD_EVENTS: usize = 48;
+const MAX_HELD_MESSAGES: usize = 512;
+
+/// Where an event goes: kept until the page listens for it, then forwarded.
+enum Relay {
+    Waiting(Vec<String>),
+    Live(tokio::sync::mpsc::Sender<String>),
+}
+
+struct Held {
+    name: String,
+    relay: Arc<Mutex<Relay>>,
+    id: tauri::EventId,
+}
+
 pub struct Ctx {
-    window: tauri::WebviewWindow<crate::AppRuntime>,
+    held: Mutex<VecDeque<Held>>,
+    pub(crate) window: tauri::WebviewWindow<crate::AppRuntime>,
     auth: Auth,
     files: FileStore,
     dist: PathBuf,
@@ -48,6 +66,7 @@ impl Ctx {
         gateway: bool,
     ) -> Self {
         Self {
+            held: Mutex::default(),
             window,
             auth,
             files,
@@ -146,6 +165,68 @@ fn invoke(ctx: &Ctx, command: &str, args: Value) -> Result<Value, Value> {
     }
 }
 
+fn event_message(name: &str, event: tauri::Event) -> String {
+    let payload: Value = serde_json::from_str(event.payload()).unwrap_or(Value::Null);
+    json!({ "event": name, "payload": payload }).to_string()
+}
+
+impl Ctx {
+    /// The page learns a session's ID only from the command's reply, so its
+    /// events are collected from here until the page asks for them.
+    pub(crate) fn hold_session_events(&self, command: &str, reply: &Value) {
+        let Some(session) = reply.as_str() else {
+            return;
+        };
+        if !SESSION_COMMANDS.contains(&command) {
+            return;
+        }
+        let Ok(mut held) = self.held.lock() else {
+            return;
+        };
+        for kind in ["output", "error", "closed"] {
+            let name = format!("terminal-{kind}-{session}");
+            let relay = Arc::new(Mutex::new(Relay::Waiting(Vec::new())));
+            let (sink, event_name) = (relay.clone(), name.clone());
+            let id = self.window.app_handle().listen_any(&name, move |event| {
+                let message = event_message(&event_name, event);
+                let Ok(mut relay) = sink.lock() else { return };
+                match &mut *relay {
+                    Relay::Waiting(kept) if kept.len() < MAX_HELD_MESSAGES => kept.push(message),
+                    Relay::Waiting(_) => {}
+                    Relay::Live(sender) => {
+                        let _ = sender.try_send(message);
+                    }
+                }
+            });
+            held.push_back(Held { name, relay, id });
+        }
+        while held.len() > MAX_HELD_EVENTS {
+            if let Some(old) = held.pop_front() {
+                self.window.app_handle().unlisten(old.id);
+            }
+        }
+    }
+
+    /// Hand a held event to `sender`: what was kept first, then what follows.
+    fn claim(
+        &self,
+        name: &str,
+        sender: &tokio::sync::mpsc::Sender<String>,
+    ) -> Option<tauri::EventId> {
+        let mut held = self.held.lock().ok()?;
+        let index = held.iter().position(|h| h.name == name)?;
+        let found = held.remove(index)?;
+        let mut relay = found.relay.lock().ok()?;
+        if let Relay::Waiting(kept) = &mut *relay {
+            for message in kept.drain(..) {
+                let _ = sender.try_send(message);
+            }
+        }
+        *relay = Relay::Live(sender.clone());
+        Some(found.id)
+    }
+}
+
 async fn run_command(ctx: Arc<Ctx>, command: String, args: Value) -> Reply {
     // Plugin commands (`plugin:x|y`) are never reachable over HTTP.
     let plain = !command.is_empty()
@@ -162,7 +243,14 @@ async fn run_command(ctx: Arc<Ctx>, command: String, args: Value) -> Reply {
         );
     }
     // `get_ipc_response` blocks until the command replies.
-    match tokio::task::spawn_blocking(move || invoke(&ctx, &command, args)).await {
+    let run = move || {
+        let outcome = invoke(&ctx, &command, args);
+        if let Ok(value) = &outcome {
+            ctx.hold_session_events(&command, value);
+        }
+        outcome
+    };
+    match tokio::task::spawn_blocking(run).await {
         Ok(Ok(value)) => reply(StatusCode::OK, &value),
         Ok(Err(error)) => reply(StatusCode::UNPROCESSABLE_ENTITY, &error),
         Err(_) => fail(StatusCode::INTERNAL_SERVER_ERROR, "The command failed"),
@@ -200,13 +288,12 @@ async fn events(ctx: Arc<Ctx>, socket: WebSocket) {
                         && listening.len() < MAX_LISTENERS
                         && !listening.contains_key(name)
                     {
-                        let sender = sender.clone();
-                        let event_name = name.to_string();
-                        let id = app.listen_any(name, move |event| {
-                            let payload: Value =
-                                serde_json::from_str(event.payload()).unwrap_or(Value::Null);
-                            let _ = sender
-                                .try_send(json!({ "event": event_name, "payload": payload }).to_string());
+                        let id = ctx.claim(name, &sender).unwrap_or_else(|| {
+                            let sender = sender.clone();
+                            let event_name = name.to_string();
+                            app.listen_any(name, move |event| {
+                                let _ = sender.try_send(event_message(&event_name, event));
+                            })
                         });
                         listening.insert(name.to_string(), id);
                     }
@@ -423,13 +510,17 @@ pub fn routes(
     warp::path::full()
         .and(all)
         .map(|path: warp::path::FullPath, mut response: Reply| {
-            // Command results and downloads must not sit in the browser cache.
-            if path.as_str().starts_with("/api/") {
-                response.headers_mut().insert(
-                    header::CACHE_CONTROL,
-                    header::HeaderValue::from_static("no-store"),
-                );
-            }
+            // Command results and downloads must not sit in the browser cache,
+            // and the UI is revalidated so an upgrade is picked up at once.
+            let cache = if path.as_str().starts_with("/api/") {
+                "no-store"
+            } else {
+                "no-cache"
+            };
+            response.headers_mut().insert(
+                header::CACHE_CONTROL,
+                header::HeaderValue::from_static(cache),
+            );
             with_security_headers(response)
         })
 }

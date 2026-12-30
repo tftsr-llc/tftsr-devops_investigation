@@ -2,6 +2,7 @@
 
 import { api, post, setToken } from "./core";
 import { presetDeviceModels } from "./defaults";
+import { host } from "./host";
 import { installInsecureContextFallbacks } from "./insecureContext";
 
 interface WebConfig {
@@ -37,6 +38,7 @@ async function start(): Promise<void> {
   const config = await (api("config") as Promise<WebConfig>).catch(signIn);
   // A later 401 means the server restarted; reloading shows the sign-in form.
   window.addEventListener("trcaa:signed-out", () => location.reload(), { once: true });
+  host.tiinyGateway = config.tiinyGateway;
   if (config.tiinyGateway) {
     // The app still works without the preset, so a failure only logs.
     await presetDeviceModels().catch((e) => console.warn("Could not preset the Tiiny models:", e));

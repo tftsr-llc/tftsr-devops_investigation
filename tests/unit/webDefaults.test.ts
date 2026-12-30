@@ -20,10 +20,18 @@ describe("Tiiny defaults in the web edition", () => {
     expect(useSettingsStore.getState().active_provider).toBe("Tiiny");
   });
 
+  it("selects the saved provider in a browser that has none", async () => {
+    invoke.mockResolvedValueOnce([{ name: "Tiiny", provider_type: "tiiny" }]);
+    await presetDeviceModels();
+    expect(useSettingsStore.getState().active_provider).toBe("Tiiny");
+    expect(invoke).toHaveBeenCalledTimes(1);
+  });
+
   it("leaves an existing setup alone", async () => {
     invoke.mockResolvedValueOnce([{ name: "Mine", provider_type: "tiiny" }]);
+    useSettingsStore.setState({ active_provider: "Other" });
     await presetDeviceModels();
+    expect(useSettingsStore.getState().active_provider).toBe("Other");
     expect(invoke).toHaveBeenCalledTimes(1);
-    expect(useSettingsStore.getState().active_provider).toBeUndefined();
   });
 });

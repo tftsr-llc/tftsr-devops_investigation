@@ -64,7 +64,24 @@ async function exportDocument(args: Record<string, unknown>): Promise<string> {
   return path;
 }
 
+/** Terminal input must arrive in the order typed; separate requests may not. */
+const ORDERED = new Set(["send_pty_stdin", "resize_pty_session"]);
+const queues = new Map<string, Promise<unknown>>();
+
+function inOrder<T>(key: string, task: () => Promise<T>): Promise<T> {
+  const next = (queues.get(key) ?? Promise.resolve()).then(task, task);
+  queues.set(key, next);
+  const forget = () => {
+    if (queues.get(key) === next) queues.delete(key);
+  };
+  next.then(forget, forget);
+  return next;
+}
+
 export async function invoke<T>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
+  if (ORDERED.has(cmd)) {
+    return inOrder(`${cmd} ${String(args.sessionId)}`, () => post(`invoke/${cmd}`, args) as Promise<T>);
+  }
   if (cmd === "export_document" && !args.outputDir) return (await exportDocument(args)) as T;
   const result = (await post(`invoke/${cmd}`, args)) as T;
   const used = JSON.stringify(args);
