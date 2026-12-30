@@ -846,7 +846,10 @@ async fn refresh_clusters(state: &AppState, outcome: &SyncOutcome) -> Result<(),
 
 /// One full sync against the real `~/.kube` and the configured directory;
 /// refreshes clients and notifies the frontend when anything changed.
-pub async fn run_sync(app: &tauri::AppHandle, state: &AppState) -> Result<SyncSummary, String> {
+pub async fn run_sync(
+    app: &tauri::AppHandle<crate::AppRuntime>,
+    state: &AppState,
+) -> Result<SyncSummary, String> {
     // Serialized so a poll holding an old watch directory cannot interleave
     // with a sync that follows a settings change.
     static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -882,7 +885,7 @@ pub async fn run_sync(app: &tauri::AppHandle, state: &AppState) -> Result<SyncSu
 }
 
 /// Sync at startup and then poll for as long as the app runs.
-pub fn spawn(app: tauri::AppHandle) {
+pub fn spawn(app: tauri::AppHandle<crate::AppRuntime>) {
     tauri::async_runtime::spawn(async move {
         loop {
             let state = app.state::<AppState>();

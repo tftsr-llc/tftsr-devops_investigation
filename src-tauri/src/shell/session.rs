@@ -104,7 +104,10 @@ enum SessionEvent {
 }
 
 /// Forward a session's events to the frontend.
-fn tauri_events(app: AppHandle, session_id: String) -> impl Fn(SessionEvent) + Send + Sync {
+fn tauri_events(
+    app: AppHandle<crate::AppRuntime>,
+    session_id: String,
+) -> impl Fn(SessionEvent) + Send + Sync {
     move |event| {
         let result = match event {
             SessionEvent::Output(data) => app.emit(&format!("terminal-output-{session_id}"), data),
@@ -140,7 +143,7 @@ impl SessionManager {
     /// Start a new kubectl exec session
     pub async fn start_exec_session(
         &self,
-        app_handle: AppHandle,
+        app_handle: AppHandle<crate::AppRuntime>,
         params: SessionParams,
     ) -> Result<String> {
         let session_id = Uuid::now_v7().to_string();
@@ -170,7 +173,7 @@ impl SessionManager {
     /// Start a new kubectl attach session
     pub async fn start_attach_session(
         &self,
-        app_handle: AppHandle,
+        app_handle: AppHandle<crate::AppRuntime>,
         params: SessionParams,
     ) -> Result<String> {
         let session_id = Uuid::now_v7().to_string();
@@ -204,7 +207,7 @@ impl SessionManager {
     /// ripple into `list_pty_sessions`'s serialized shape for exec/attach.
     pub async fn start_shell_session(
         &self,
-        app_handle: AppHandle,
+        app_handle: AppHandle<crate::AppRuntime>,
         kubeconfig: Option<SessionKubeconfig>,
         kubeconfig_label: Option<String>,
         cwd: Option<String>,
@@ -244,7 +247,7 @@ impl SessionManager {
     /// serialized shape stable for exec/attach/shell callers.
     pub async fn start_local_terminal_session(
         &self,
-        app_handle: AppHandle,
+        app_handle: AppHandle<crate::AppRuntime>,
         shell_choice: Option<String>,
         cwd: Option<String>,
     ) -> Result<String> {
@@ -523,7 +526,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_start_local_terminal_session_registers_and_lists() {
-        // No AppHandle is available outside a running Tauri app, so this
+        // No AppHandle<crate::AppRuntime> is available outside a running Tauri app, so this
         // test exercises `PtySession::spawn_local_terminal` directly via
         // the same code path `start_local_terminal_session` uses — the
         // registration bookkeeping (SessionType::LocalTerminal, sentinel

@@ -342,3 +342,53 @@ Live test against a real device (ignored by default): see
 - [Security Model](Security-Model#tiiny-device-trust-boundary)
 - [Troubleshooting](Troubleshooting#tiiny-device)
 - [ADR-011: Native Tiiny Provider](../architecture/adrs/ADR-011-native-tiiny-provider.md)
+
+## Running TRCAA on the Tiiny (web edition)
+
+The same app can run on the device as a container and be used from a browser.
+It is the desktop UI and commands served over HTTP (ADR-012).
+
+| Setting | Meaning |
+|---|---|
+| `TIINY_BASE_URL` | The device's OpenAI-compatible gateway. Compose default: `http://host.docker.internal:8800/v1` |
+| `TIINY_API_KEY` | Injected by the Tiiny. Stays on the server |
+| `TRCAA_WEB_PASSWORD` | Optional sign-in password, at least 8 characters. Without it there is no sign-in |
+| `TRCAA_WEB_ALLOWED_HOSTS` | Extra host names to answer to, comma-separated. IP addresses, `localhost`, `*.local` and single-word names are always accepted |
+| `TRCAA_WEB_HOST`, `TRCAA_WEB_PORT` | Listen address. Image default `0.0.0.0:8080` |
+
+Build and try it on any arm64 computer with Docker, from the repository root:
+
+```sh
+docker build -f docker/tiiny/Dockerfile -t trcaa-web .
+docker run --rm -p 127.0.0.1:8080:8080 \
+  -e TIINY_BASE_URL=http://<tiiny-ip>/v1 -e TIINY_API_KEY -v trcaa-data:/data trcaa-web
+```
+
+Releases push `harbor.tftsr.com/tftsr/trcaa-web:<tag>`. `docker/tiiny/docker-compose.yml`
+follows the layout store apps use (`tiiny.web.port` label). That layout comes from
+other developers' apps, not from Tiiny documentation.
+
+### Differences from the desktop app
+
+- Files are uploaded to and downloaded from the server instead of picked from your computer.
+- Integration sign-in through a browser window and in-app updates are not available.
+- Commands run inside the container, not on your computer.
+- The connection is plain HTTP. Use it on a network you trust. Anyone who can open
+  the app can use everything it can, including command execution.
+- Settings > Tiiny manages the models of the Tiiny the app runs on.
+
+### Security
+
+- **There is no password by default.** The Tiiny is treated as a trusted local device,
+  so anyone on its network, and any other app on it, can use TRCAA. Set
+  `TRCAA_WEB_PASSWORD` if that is not what you want.
+- Other websites cannot drive the app through your browser: requests must come from
+  the page itself and name a local host.
+- Sign-in returns a token the browser keeps for that tab only. It is not a cookie, because
+  cookies are shared by every app on the same address. Sessions end after 12 hours or a restart.
+- Ten wrong passwords lock out that address for five minutes.
+- The password and device key are removed from the environment at startup, so shells and
+  tools run by the app do not inherit them, and the server process does not let them
+  read them from `/proc`.
+- The database and its keys are in the same volume. Protect backups of it, or set
+  `TRCAA_DB_KEY` and `TRCAA_ENCRYPTION_KEY`.

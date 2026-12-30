@@ -3,6 +3,7 @@
 //! These are free. Every command that takes a configuration verifies that the
 //! address is the confirmed Tiiny before the API key is sent.
 
+use crate::ai::tiiny::Gateway;
 use tauri::State;
 
 use crate::audit::log::write_audit_event;
@@ -36,6 +37,10 @@ pub async fn identify_tiiny(address: String) -> Result<DiscoveredDevice, String>
 }
 
 async fn session(config: &ProviderConfig) -> Result<Session, String> {
+    // On a Tiiny the web edition manages the device it runs on.
+    if let Some(gateway) = Gateway::current() {
+        return gateway.session().await;
+    }
     let (ip, endpoints) = checked_target(&config.api_url, &net::local_interfaces()?)?;
     Session::open(endpoints, ip, config.device_id.as_deref(), &config.api_key).await
 }

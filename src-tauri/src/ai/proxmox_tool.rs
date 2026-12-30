@@ -518,7 +518,7 @@ fn parse_params(
 /// leaves an audit row (event `proxmox_modify`).
 pub async fn execute_modify(
     tool_call: &ToolCall,
-    app_handle: &tauri::AppHandle,
+    app_handle: &tauri::AppHandle<crate::AppRuntime>,
     state: &crate::state::AppState,
 ) -> Result<String, String> {
     use crate::ai::proxmox_modify::{approval_text, check_keys, classify_mutation, Gate, Method};

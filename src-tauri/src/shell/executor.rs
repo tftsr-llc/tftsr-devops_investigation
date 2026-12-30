@@ -55,7 +55,7 @@ pub(crate) fn redact_command(command: &str) -> String {
 
 pub async fn execute_with_approval(
     command: &str,
-    app_handle: &tauri::AppHandle,
+    app_handle: &tauri::AppHandle<crate::AppRuntime>,
     state: &AppState,
     kubeconfig_id: Option<&str>,
     working_dir: Option<&str>,
@@ -165,7 +165,7 @@ pub async fn execute_with_approval(
 pub(crate) async fn request_approval(
     command: &str,
     classification: &crate::shell::classifier::ClassificationResult,
-    app_handle: &tauri::AppHandle,
+    app_handle: &tauri::AppHandle<crate::AppRuntime>,
     state: &AppState,
 ) -> Result<bool, String> {
     // Database and Proxmox approvals reuse this dialog but cannot be remembered.
@@ -179,7 +179,7 @@ pub(crate) async fn request_approval(
 pub(crate) async fn request_decision(
     command: &str,
     classification: &crate::shell::classifier::ClassificationResult,
-    app_handle: &tauri::AppHandle,
+    app_handle: &tauri::AppHandle<crate::AppRuntime>,
     state: &AppState,
     ctx: Option<&crate::shell::allowlist::RunContext>,
 ) -> Result<ApprovalResponse, String> {

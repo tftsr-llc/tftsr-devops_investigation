@@ -134,7 +134,7 @@ pub fn get_kubeconfig_sync_settings(state: State<'_, AppState>) -> Result<SyncSe
 
 #[tauri::command]
 pub async fn set_kubeconfig_watch_dir(
-    app: tauri::AppHandle,
+    app: tauri::AppHandle<crate::AppRuntime>,
     dir: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
@@ -163,7 +163,7 @@ pub fn set_kubeconfig_verify_certificates(
 
 #[tauri::command]
 pub async fn sync_kubeconfigs(
-    app: tauri::AppHandle,
+    app: tauri::AppHandle<crate::AppRuntime>,
     state: State<'_, AppState>,
 ) -> Result<SyncSummary, String> {
     crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
@@ -383,7 +383,7 @@ fn shell_session_kubeconfig(
 /// Start an interactive kubectl exec session with PTY support
 #[tauri::command]
 pub async fn start_pty_exec_session(
-    app: tauri::AppHandle,
+    app: tauri::AppHandle<crate::AppRuntime>,
     state: State<'_, AppState>,
     cluster_id: String,
     namespace: String,
@@ -428,7 +428,7 @@ pub async fn start_pty_exec_session(
 /// Start an interactive kubectl attach session with PTY support
 #[tauri::command]
 pub async fn start_pty_attach_session(
-    app: tauri::AppHandle,
+    app: tauri::AppHandle<crate::AppRuntime>,
     state: State<'_, AppState>,
     cluster_id: String,
     namespace: String,
@@ -478,7 +478,7 @@ pub async fn start_pty_attach_session(
 /// kubeconfig, matching the AI tool-call resolution pattern.
 #[tauri::command]
 pub async fn start_pty_shell_session(
-    app: tauri::AppHandle,
+    app: tauri::AppHandle<crate::AppRuntime>,
     state: State<'_, AppState>,
     kubeconfig_id: Option<String>,
     cwd: Option<String>,
@@ -532,7 +532,7 @@ fn pty_session_needs_kubernetes(session_type: Option<crate::shell::SessionType>)
 
 /// Pure core of the per-session entitlement decision, factored out so the
 /// full session-type × license-state matrix is unit-testable without a live
-/// Tauri `State`/`AppHandle`.
+/// Tauri `State`/`AppHandle<crate::AppRuntime>`.
 fn require_for_pty_session(
     license: &crate::licensing::LicenseState,
     session_type: Option<crate::shell::SessionType>,
@@ -715,7 +715,7 @@ pub async fn list_pty_sessions(state: State<'_, AppState>) -> Result<Vec<PtySess
 /// picker before calling this on Windows. On Linux/macOS it is ignored.
 #[tauri::command]
 pub async fn start_local_terminal_session(
-    app: tauri::AppHandle,
+    app: tauri::AppHandle<crate::AppRuntime>,
     state: State<'_, AppState>,
     shell_choice: Option<String>,
     cwd: Option<String>,

@@ -10185,6 +10185,7 @@ dependencies = [
  "ironrdp-tokio",
  "keyring",
  "lazy_static",
+ "libc",
  "lopdf",
  "machine-uid",
  "mdns-sd",

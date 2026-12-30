@@ -220,7 +220,7 @@ pub async fn chat_message(
     log_file_ids: Option<Vec<String>>,
     provider_config: ProviderConfig,
     system_prompt: Option<String>,
-    app_handle: tauri::AppHandle,
+    app_handle: tauri::AppHandle<crate::AppRuntime>,
     state: State<'_, AppState>,
 ) -> Result<ChatResponse, String> {
     if provider_is_cloud(&provider_config) {
@@ -958,7 +958,7 @@ pub async fn list_providers() -> Result<Vec<ProviderInfo>, String> {
 /// Search integration sources (Confluence, ServiceNow, Azure DevOps) for relevant context
 async fn search_integration_sources(
     query: &str,
-    app_handle: &tauri::AppHandle,
+    app_handle: &tauri::AppHandle<crate::AppRuntime>,
     state: &State<'_, AppState>,
 ) -> String {
     let mut all_results = Vec::new();
@@ -1352,7 +1352,7 @@ fn redact_tool_output(state: &State<'_, AppState>, tool: &str, text: String) -> 
 
 async fn execute_tool_call(
     tool_call: &crate::ai::ToolCall,
-    app_handle: &tauri::AppHandle,
+    app_handle: &tauri::AppHandle<crate::AppRuntime>,
     app_state: &State<'_, AppState>,
     issue_id: &str,
 ) -> Result<String, String> {
@@ -1416,7 +1416,7 @@ fn shell_audit_record(tool: &str, command: &str) -> (String, String) {
 
 async fn execute_shell_tool_call(
     tool_call: &crate::ai::ToolCall,
-    app_handle: &tauri::AppHandle,
+    app_handle: &tauri::AppHandle<crate::AppRuntime>,
     app_state: &State<'_, AppState>,
     issue_id: &str,
 ) -> Result<String, String> {
@@ -1585,7 +1585,7 @@ const MAX_DB_ROWS_FOR_AI: usize = 200;
 
 async fn execute_database_tool_call(
     tool_call: &crate::ai::ToolCall,
-    app_handle: &tauri::AppHandle,
+    app_handle: &tauri::AppHandle<crate::AppRuntime>,
     app_state: &State<'_, AppState>,
 ) -> Result<String, String> {
     crate::licensing::guard::require(app_state, crate::licensing::guard::Entitlement::DbGui)?;

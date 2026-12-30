@@ -21,7 +21,7 @@ lazy_static::lazy_static! {
 pub async fn test_confluence_connection(
     base_url: String,
     _credentials: serde_json::Value,
-    app_handle: tauri::AppHandle,
+    app_handle: tauri::AppHandle<crate::AppRuntime>,
     app_state: State<'_, AppState>,
 ) -> Result<ConnectionResult, String> {
     crate::licensing::guard::require(
@@ -139,7 +139,7 @@ pub async fn publish_to_confluence(
 pub async fn test_servicenow_connection(
     instance_url: String,
     _credentials: serde_json::Value,
-    app_handle: tauri::AppHandle,
+    app_handle: tauri::AppHandle<crate::AppRuntime>,
     app_state: State<'_, AppState>,
 ) -> Result<ConnectionResult, String> {
     crate::licensing::guard::require(
@@ -222,7 +222,7 @@ pub async fn create_servicenow_incident(
 pub async fn test_azuredevops_connection(
     org_url: String,
     _credentials: serde_json::Value,
-    app_handle: tauri::AppHandle,
+    app_handle: tauri::AppHandle<crate::AppRuntime>,
     app_state: State<'_, AppState>,
 ) -> Result<ConnectionResult, String> {
     crate::licensing::guard::require(
@@ -886,7 +886,7 @@ pub async fn authenticate_with_webview(
     service: String,
     base_url: String,
     project_name: Option<String>,
-    app_handle: tauri::AppHandle,
+    app_handle: tauri::AppHandle<crate::AppRuntime>,
     app_state: State<'_, AppState>,
 ) -> Result<WebviewAuthResponse, String> {
     crate::licensing::guard::require(
@@ -1001,7 +1001,7 @@ pub async fn authenticate_with_webview(
 pub async fn extract_cookies_from_webview(
     service: String,
     webview_id: String,
-    app_handle: tauri::AppHandle,
+    app_handle: tauri::AppHandle<crate::AppRuntime>,
     app_state: State<'_, AppState>,
 ) -> Result<ConnectionResult, String> {
     crate::licensing::guard::require(
@@ -1206,7 +1206,7 @@ pub async fn save_manual_token(
 /// Returns None if window is closed or cookies unavailable.
 pub async fn get_fresh_cookies_from_webview(
     service: &str,
-    app_handle: &tauri::AppHandle,
+    app_handle: &tauri::AppHandle<crate::AppRuntime>,
     app_state: &State<'_, AppState>,
 ) -> Result<Option<Vec<crate::integrations::webview_auth::Cookie>>, String> {
     // Check if webview exists for this service
@@ -1256,7 +1256,7 @@ pub async fn get_fresh_cookies_from_webview(
 /// Restore persistent browser windows from database on app startup.
 /// This recreates integration browser windows that were open when the app last closed.
 pub async fn restore_persistent_webviews(
-    app_handle: &tauri::AppHandle,
+    app_handle: &tauri::AppHandle<crate::AppRuntime>,
     app_state: &AppState,
 ) -> Result<(), String> {
     let webviews_to_restore: Vec<(String, String, String)> = {
@@ -1485,7 +1485,7 @@ pub async fn get_all_integration_configs(
 pub async fn add_ado_comment(
     work_item_id: i64,
     comment_text: String,
-    app_handle: tauri::AppHandle,
+    app_handle: tauri::AppHandle<crate::AppRuntime>,
     app_state: State<'_, AppState>,
 ) -> Result<String, String> {
     crate::licensing::guard::require(
