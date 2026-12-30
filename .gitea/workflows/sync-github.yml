@@ -1,0 +1,60 @@
+name: Sync to GitHub
+
+# One-way mirror of beta, master, v* tags and the wiki to the public GitHub
+# repository.
+#
+#   push      - every PR merge to beta or master
+#   schedule  - picks up what the push trigger cannot see: the release tags, the
+#               "[skip ci]" version/CHANGELOG commits and the wiki update that
+#               are all made after a merge
+#
+# Needs the GH_SYNC_TOKEN secret: a GitHub token with Contents read/write on
+# tftsr-llc/tftsr-devops_investigation. The GitHub wiki must have at least one
+# page before its repository exists.
+
+on:
+  push:
+    branches:
+      - beta
+      - master
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: sync-github
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    # A manual run from another branch would execute that branch's script with
+    # both tokens.
+    if: github.ref == 'refs/heads/beta' || github.ref == 'refs/heads/master'
+    runs-on: linux-amd64
+    container:
+      image: alpine:latest
+    steps:
+      # Separate step so the package install never sees the tokens.
+      - name: Install git
+        run: apk add --no-cache git
+
+      - name: Push branches, tags and wiki to GitHub
+        env:
+          SOURCE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          TARGET_TOKEN: ${{ secrets.GH_SYNC_TOKEN }}
+          SOURCE_URL: https://gogs.tftsr.com/sarman/tftsr-devops_investigation.git
+          TARGET_URL: https://github.com/tftsr-llc/tftsr-devops_investigation.git
+          SOURCE_WIKI_URL: https://gogs.tftsr.com/sarman/tftsr-devops_investigation.wiki.git
+          TARGET_WIKI_URL: https://github.com/tftsr-llc/tftsr-devops_investigation.wiki.git
+        run: |
+          set -eu
+          AUTH=$(printf 'x-access-token:%s' "$SOURCE_TOKEN" | base64 | tr -d '\n')
+          git init -q checkout
+          cd checkout
+          # Through the environment, not "git -c", to keep it out of argv.
+          GIT_CONFIG_COUNT=1 \
+          GIT_CONFIG_KEY_0="http.$SOURCE_URL.extraheader" \
+          GIT_CONFIG_VALUE_0="Authorization: Basic $AUTH" \
+          git fetch -q --depth=1 "$SOURCE_URL" "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+          sh scripts/sync-github.sh
