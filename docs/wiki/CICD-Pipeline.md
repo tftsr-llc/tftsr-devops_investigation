@@ -280,6 +280,30 @@ activated via the UI. No manual JWT-signed webhook setup required.
 
 ---
 
+## GitHub Sync (`.gitea/workflows/sync-github.yml`)
+
+One-way mirror from Gitea to `github.com/tftsr-llc/tftsr-devops_investigation`,
+implemented in `scripts/sync-github.sh` (tests: `scripts/test-sync-github.sh`).
+
+| Synced | Behaviour |
+|---|---|
+| `beta`, `master`, `v*` tags on them | Never forced. A diverged GitHub ref fails the run and nothing is updated. |
+| `src-tauri/src/licensing/`, `docs/wiki/Licensing.md` (and the `Licensing.md` wiki page) | Removed from all history before the push, so the GitHub copy does not build and its later commit hashes differ from Gitea's. |
+| Wiki | Mirrored with force. Edits made on the GitHub wiki are overwritten. |
+
+Runs on every push to `beta` or `master`, hourly (to catch release tags,
+`[skip ci]` commits and the wiki update), and on manual dispatch.
+
+GitHub-side requirements:
+
+- `GH_SYNC_TOKEN` Gitea secret with Contents read/write on the GitHub repository.
+- The token's identity must be allowed to bypass the rulesets on `beta` and
+  `master`, which otherwise reject direct pushes.
+- The wiki needs one page created in the GitHub UI before it can be pushed to.
+- Do not merge pull requests on GitHub: the branches would diverge.
+
+---
+
 ## Branch Protection
 
 Master branch is protected: all changes require a PR.
