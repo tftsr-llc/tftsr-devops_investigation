@@ -11,7 +11,7 @@ export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid
 export GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 # Most cases publish everything; the exclusion cases below set their own list.
-export EXCLUDE_PATHS= WIKI_EXCLUDE_PATHS=
+export EXCLUDE_PATHS='' WIKI_EXCLUDE_PATHS=''
 
 check() {
     if [ "$2" = "$3" ]; then
@@ -164,6 +164,9 @@ check "unset exclude list fails" 1 "$(unset EXCLUDE_PATHS; guard)"
 check "misspelled or moved path fails" 1 "$(export EXCLUDE_PATHS=src/privat/; guard)"
 check "nothing published by either" missing "$(ref "$TMP/guard.git" refs/heads/master)"
 
+# Each case sets the list inside its own subshell on purpose.
+# shellcheck disable=SC2030,SC2031
+{
 # Excluded wiki pages never reach the target wiki, in any commit.
 git init -q --bare "$TMP/pw.wiki.git"
 git init -q --bare "$TMP/pub.wiki.git"
@@ -177,7 +180,7 @@ done
 git -C "$TMP/pw" push -q "$TMP/pw.wiki.git" master
 
 check "filtered wiki sync succeeds" 0 \
-    "$(export WIKI_EXCLUDE_PATHS=Secret.md; SOURCE_URL="$TMP/source.git"; run_wiki_from "$TMP/pw.wiki.git" "$TMP/pub.wiki.git")"
+    "$(export WIKI_EXCLUDE_PATHS=Secret.md; run_wiki_from "$TMP/pw.wiki.git" "$TMP/pub.wiki.git")"
 check "excluded page absent from wiki history" 0 \
     "$(git -C "$TMP/pub.wiki.git" log --all --full-history --oneline -- Secret.md | wc -l | tr -d ' ')"
 check "other wiki pages kept" Home "$(git -C "$TMP/pub.wiki.git" show master:Home.md)"
@@ -185,5 +188,6 @@ check "misspelled wiki page fails" 1 \
     "$(export WIKI_EXCLUDE_PATHS=Secrt.md; run_wiki_from "$TMP/pw.wiki.git" "$TMP/pub.wiki.git")"
 check "unset wiki exclude list fails" 1 \
     "$(unset WIKI_EXCLUDE_PATHS; run_wiki_from "$TMP/pw.wiki.git" "$TMP/pub.wiki.git")"
+}
 
 exit "$FAILED"
