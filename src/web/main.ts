@@ -2,6 +2,7 @@
 
 import { api, post, setToken } from "./core";
 import { presetDeviceModels } from "./defaults";
+import { installInsecureContextFallbacks } from "./insecureContext";
 
 interface WebConfig {
   tiinyGateway: boolean;
@@ -32,6 +33,7 @@ function signIn(): Promise<WebConfig> {
 }
 
 async function start(): Promise<void> {
+  installInsecureContextFallbacks();
   const config = await (api("config") as Promise<WebConfig>).catch(signIn);
   // A later 401 means the server restarted; reloading shows the sign-in form.
   window.addEventListener("trcaa:signed-out", () => location.reload(), { once: true });
