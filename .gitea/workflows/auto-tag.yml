@@ -1130,6 +1130,10 @@ jobs:
           set -eu
           export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
           docker build --platform linux/arm64 -f docker/tiiny/Dockerfile -t "$IMAGE:$RELEASE_TAG" .
+          # Docker contexts are stored in the config directory, so the throwaway one
+          # below would forget colima. Name the daemon explicitly first.
+          DOCKER_HOST="$(docker context inspect --format '{{.Endpoints.docker.Host}}')"
+          export DOCKER_HOST
           # A throwaway config, so the runner user's own Docker login is untouched.
           config="$(mktemp -d)"
           trap 'rm -rf "$config"' EXIT
