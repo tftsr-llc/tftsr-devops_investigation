@@ -288,7 +288,7 @@ implemented in `scripts/sync-github.sh` (tests: `scripts/test-sync-github.sh`).
 | Synced | Behaviour |
 |---|---|
 | `beta`, `master`, `v*` tags on them | Never forced. A diverged GitHub ref fails the run and nothing is updated. |
-| `src-tauri/src/licensing/` | Removed from all history before the push, so the GitHub copy does not build and its later commit hashes differ from Gitea's. |
+| `src-tauri/src/licensing/`, `docs/wiki/Licensing.md` (and the `Licensing.md` wiki page) | Removed from all history before the push, so the GitHub copy does not build and its later commit hashes differ from Gitea's. |
 | Wiki | Mirrored with force. Edits made on the GitHub wiki are overwritten. |
 
 Runs on every push to `beta` or `master`, hourly (to catch release tags,

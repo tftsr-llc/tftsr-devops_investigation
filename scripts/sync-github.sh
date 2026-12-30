@@ -16,7 +16,8 @@
 #
 # Required env: SOURCE_URL, TARGET_URL, TARGET_TOKEN,
 #               EXCLUDE_PATHS (set it to "" to exclude nothing)
-# Optional env: SOURCE_TOKEN, SOURCE_WIKI_URL with TARGET_WIKI_URL
+# Optional env: SOURCE_TOKEN, SOURCE_WIKI_URL with TARGET_WIKI_URL and
+#               WIKI_EXCLUDE_PATHS (pages kept out of the wiki, "" for none)
 # Excluding paths needs git-filter-repo.
 set -eu
 
@@ -43,6 +44,7 @@ add_auth "$SOURCE_URL" "${SOURCE_TOKEN:-}"
 add_auth "$TARGET_URL" "$TARGET_TOKEN"
 if [ -n "${SOURCE_WIKI_URL:-}" ]; then
     : "${TARGET_WIKI_URL:?TARGET_WIKI_URL is required with SOURCE_WIKI_URL}"
+    : "${WIKI_EXCLUDE_PATHS?WIKI_EXCLUDE_PATHS must be set, even if empty}"
     add_auth "$SOURCE_WIKI_URL" "${SOURCE_TOKEN:-}"
     add_auth "$TARGET_WIKI_URL" "$TARGET_TOKEN"
 fi
@@ -51,15 +53,20 @@ WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
 git clone -q --bare "$SOURCE_URL" "$WORK/repo.git"
-if [ -n "$EXCLUDE_PATHS" ]; then
+# strip_paths REPO "PATHS" REF...: remove PATHS from all of REPO's history.
+# Each path must exist on every REF.
+strip_paths() {
+    repo=$1
+    paths=$2
+    shift 2
+    [ -n "$paths" ] || return 0
     set -f
     args=
-    for path in $EXCLUDE_PATHS; do
-        # A typo or a moved folder would otherwise publish it unfiltered.
-        for branch in beta master; do
-            if ! git -C "$WORK/repo.git" cat-file -e \
-                "refs/heads/$branch:${path%/}" 2>/dev/null; then
-                echo "error: excluded path $path is not on $branch" >&2
+    for path in $paths; do
+        # A typo or a moved file would otherwise publish it unfiltered.
+        for ref in "$@"; do
+            if ! git -C "$repo" cat-file -e "$ref:${path%/}" 2>/dev/null; then
+                echo "error: excluded path $path is not on $ref" >&2
                 exit 1
             fi
         done
@@ -67,17 +74,19 @@ if [ -n "$EXCLUDE_PATHS" ]; then
     done
     # Commit messages are left alone so the rewrite depends only on history.
     # shellcheck disable=SC2086
-    git -C "$WORK/repo.git" filter-repo --quiet --force \
+    git -C "$repo" filter-repo --quiet --force \
         --preserve-commit-hashes --invert-paths $args
     # Refuse to publish if anything survived.
     # shellcheck disable=SC2086
-    left=$(git -C "$WORK/repo.git" log --all --full-history --format=%H -- $EXCLUDE_PATHS)
+    left=$(git -C "$repo" log --all --full-history --format=%H -- $paths)
     if [ -n "$left" ]; then
         echo "error: excluded paths are still in history" >&2
         exit 1
     fi
     set +f
-fi
+}
+
+strip_paths "$WORK/repo.git" "$EXCLUDE_PATHS" refs/heads/beta refs/heads/master
 
 # Only tags on beta or master: a tag must not publish an unmerged commit.
 TAGS=$(git -C "$WORK/repo.git" for-each-ref --format='%(refname):%(refname)' \
@@ -93,5 +102,6 @@ git -C "$WORK/repo.git" push --atomic "$TARGET_URL" \
 # After the code, so a wiki problem never holds back a code sync.
 if [ -n "${SOURCE_WIKI_URL:-}" ]; then
     git clone -q --bare "$SOURCE_WIKI_URL" "$WORK/wiki.git"
+    strip_paths "$WORK/wiki.git" "$WIKI_EXCLUDE_PATHS" HEAD
     git -C "$WORK/wiki.git" push "$TARGET_WIKI_URL" +HEAD:refs/heads/master
 fi

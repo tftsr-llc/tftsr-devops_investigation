@@ -45,7 +45,8 @@ jobs:
           SOURCE_URL: https://gogs.tftsr.com/sarman/tftsr-devops_investigation.git
           TARGET_URL: https://github.com/tftsr-llc/tftsr-devops_investigation.git
           # Never published to GitHub. See scripts/sync-github.sh before editing.
-          EXCLUDE_PATHS: src-tauri/src/licensing/
+          EXCLUDE_PATHS: src-tauri/src/licensing/ docs/wiki/Licensing.md
+          WIKI_EXCLUDE_PATHS: Licensing.md
           SOURCE_WIKI_URL: https://gogs.tftsr.com/sarman/tftsr-devops_investigation.wiki.git
           TARGET_WIKI_URL: https://github.com/tftsr-llc/tftsr-devops_investigation.wiki.git
         run: |
