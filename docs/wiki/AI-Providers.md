@@ -222,6 +222,7 @@ Each triage conversation is pre-loaded with a domain-specific expert system prom
 | **Virtualization** | vMotion, storage (VMFS), HA, snapshots; KVM/QEMU |
 | **Hardware** | RAID, SMART data, ECC memory errors, thermal, BIOS/firmware |
 | **Observability** | Prometheus/Grafana, ELK/OpenSearch, tracing, SLO/SLI burn rates |
+| **Forensic** | Evidence integrity, timelines, persistence, intrusion indicators (uses the `forensic-investigator` agent) |
 
 The domain prompt is injected as the first `system` role message in every new conversation.
 

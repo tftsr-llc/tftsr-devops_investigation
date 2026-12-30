@@ -398,7 +398,16 @@ pub async fn chat_message(
 
     // Load agent system
     let agent_registry = create_agent_registry();
-    let devops_agent = agent_registry.get("devops-incident-responder");
+    let category: String = {
+        let db = state.db.lock().map_err(|e| e.to_string())?;
+        db.query_row(
+            "SELECT category FROM issues WHERE id = ?1",
+            [&issue_id],
+            |row| row.get(0),
+        )
+        .map_err(|e| format!("Failed to read the issue category: {e}"))?
+    };
+    let agent = agent_registry.get(crate::ai::agents::agent_name_for_category(&category));
 
     // Tool execution configuration
     const MAX_TOOL_ITERATIONS: usize = 20;
@@ -441,7 +450,7 @@ pub async fn chat_message(
     // whether or not tools are enabled, so no answer can rest on invented data.
     system_parts.extend(crate::ai::grounding::grounding_parts(tools.as_deref()));
 
-    if let Some(agent) = devops_agent {
+    if let Some(agent) = agent {
         system_parts.push(agent.system_prompt.clone());
     }
 

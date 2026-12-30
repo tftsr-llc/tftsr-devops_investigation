@@ -59,7 +59,24 @@ pub fn create_agent_registry() -> AgentRegistry {
         priority: 10,
     });
 
+    registry.add_agent(Agent {
+        name: "forensic-investigator".to_string(),
+        description: "Forensic review of collected evidence".to_string(),
+        system_prompt: include_str!("agents/forensic_investigator.md").to_string(),
+        tools: vec![],
+        model: None,
+        priority: 10,
+    });
+
     registry
+}
+
+/// The agent that leads a conversation about an issue in `category`.
+pub fn agent_name_for_category(category: &str) -> &'static str {
+    match category {
+        "forensic" => "forensic-investigator",
+        _ => "devops-incident-responder",
+    }
 }
 
 pub fn load_agent(name: &str) -> Option<Agent> {
@@ -229,4 +246,54 @@ pub fn detect_domain(messages: &[Message]) -> String {
         .max_by_key(|(_, score)| *score)
         .map(|(domain, _)| domain.clone())
         .unwrap_or_else(|| "general".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn message(content: &str) -> Message {
+        Message {
+            role: "user".into(),
+            content: content.into(),
+            tool_call_id: None,
+            tool_calls: None,
+        }
+    }
+
+    #[test]
+    fn forensic_issues_use_the_forensic_agent() {
+        assert_eq!(agent_name_for_category("forensic"), "forensic-investigator");
+    }
+
+    #[test]
+    fn other_issues_keep_the_incident_responder() {
+        for category in ["linux", "general", ""] {
+            assert_eq!(
+                agent_name_for_category(category),
+                "devops-incident-responder"
+            );
+        }
+    }
+
+    #[test]
+    fn every_selectable_agent_is_registered() {
+        let registry = create_agent_registry();
+        for category in ["forensic", "linux"] {
+            assert!(registry.has_agent(agent_name_for_category(category)));
+        }
+    }
+
+    #[test]
+    fn forensic_is_not_inferred_from_wording() {
+        let messages = [message("the linux host was not compromised")];
+        assert_eq!(detect_domain(&messages), "linux");
+    }
+
+    #[test]
+    fn forensic_agent_limits_how_much_it_runs() {
+        let registry = create_agent_registry();
+        let agent = registry.get("forensic-investigator").unwrap();
+        assert!(agent.system_prompt.contains("fewest commands"));
+    }
 }
