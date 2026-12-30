@@ -33,6 +33,20 @@ describe("web edition over plain HTTP", () => {
     await expect(navigator.clipboard.readText()).rejects.toThrow("HTTPS");
   });
 
+  it("leaves no field behind when copying fails", async () => {
+    vi.stubGlobal("crypto", { ...insecureCrypto });
+    vi.stubGlobal("navigator", {});
+    document.execCommand = vi.fn(() => {
+      const area = document.activeElement as HTMLTextAreaElement;
+      // Off the layout, so the page does not jump.
+      expect(area.style.position).toBe("fixed");
+      throw new Error("blocked");
+    });
+    installInsecureContextFallbacks();
+    await expect(navigator.clipboard.writeText("secret")).rejects.toThrow("blocked");
+    expect(document.querySelector("textarea")).toBeNull();
+  });
+
   it("leaves a secure context alone", () => {
     const randomUUID = () => "native";
     const clipboard = { writeText: vi.fn() };

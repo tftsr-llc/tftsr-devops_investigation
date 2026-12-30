@@ -17,12 +17,22 @@ const clipboard = {
     const focused = document.activeElement as HTMLElement | null;
     const area = document.createElement("textarea");
     area.value = text;
+    area.readOnly = true;
+    area.style.cssText = "position:fixed;top:0;left:0;opacity:0";
+    const selection = document.getSelection();
+    const ranges = Array.from({ length: selection?.rangeCount ?? 0 }, (_, i) => selection!.getRangeAt(i));
     document.body.appendChild(area);
-    area.focus();
-    area.select();
-    const copied = document.execCommand("copy");
-    area.remove();
-    focused?.focus();
+    let copied = false;
+    try {
+      area.focus({ preventScroll: true });
+      area.select();
+      copied = document.execCommand("copy");
+    } finally {
+      area.remove();
+      focused?.focus({ preventScroll: true });
+      selection?.removeAllRanges();
+      ranges.forEach((range) => selection?.addRange(range));
+    }
     if (!copied) throw new Error("Could not copy: the clipboard needs HTTPS");
   },
   async readText(): Promise<string> {
