@@ -4,6 +4,26 @@ All notable changes to TRCAA are documented here.
 Commit types shown: feat, fix, perf, docs, refactor.
 CI, chore, and build changes are excluded.
 
+## [4.1.0] — 2026-12-30
+
+### Bug Fixes
+- Harden audit preview, execution recording and allowlist lookup
+- **shell**: Fail closed when the session allowlist lock is poisoned
+- **audit**: Stop the audit preview panicking on multi-byte text
+- **tiiny**: Drop stale status replies and address review comments
+- **web**: Blank page when opened over plain HTTP
+- **web**: Copying over HTTP no longer scrolls or leaves text behind
+- **web**: Model picker, terminal output and input, saved provider
+
+### Documentation
+- **tiiny**: Record test status in the ticket
+- Address review suggestions
+
+### Features
+- **tiiny**: Add native Tiiny device support to the free tier
+- **web**: Add a web edition of TRCAA for the Tiiny
+- **web**: Make the sign-in password optional
+
 ## [4.0.2] — 2026-12-27
 
 ### Bug Fixes
