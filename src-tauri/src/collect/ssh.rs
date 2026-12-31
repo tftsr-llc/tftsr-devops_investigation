@@ -18,8 +18,11 @@ const OPERATION_TIMEOUT_MS: u32 = 60_000;
 const MAX_STDOUT: usize = 64 * 1024;
 const IDLE: Duration = Duration::from_millis(10);
 const KEEPALIVE_SECONDS: u32 = 30;
-/// For a whole archive; each read also has its own timeout.
-const DOWNLOAD_LIMIT: Duration = Duration::from_secs(30 * 60);
+/// Large, so writes stay pipelined: small pieces are several times slower
+/// through a jump host.
+const UPLOAD_PIECE: usize = 16 * 1024 * 1024;
+/// For a whole upload or download; each call also has its own timeout.
+const TRANSFER_LIMIT: Duration = Duration::from_secs(30 * 60);
 /// How long the relay waits for a side that takes nothing.
 const STALLED: Duration = Duration::from_secs(60);
 
@@ -250,8 +253,6 @@ fn session_over(
         Err(error) => return Err(error),
     };
     authenticate(&session, &login.config)?;
-    // A collection can be silent for minutes; keep firewalls from dropping it.
-    session.set_keepalive(false, KEEPALIVE_SECONDS);
     Ok(session)
 }
 
@@ -330,6 +331,7 @@ fn through(session: Session, host: &str, port: u16) -> Result<TcpStream, Connect
     }
     far.set_nonblocking(true).map_err(io)?;
     session.set_blocking(false);
+    keepalive(&session, true);
     std::thread::Builder::new()
         .name("evidence-jump-relay".to_string())
         .spawn(move || {
@@ -340,6 +342,12 @@ fn through(session: Session, host: &str, port: u16) -> Result<TcpStream, Connect
         })
         .map_err(io)?;
     Ok(near)
+}
+
+/// Keep firewalls from dropping a silent connection. Only while non-blocking:
+/// with an interval set, libssh2 no longer times out blocking calls.
+fn keepalive(session: &Session, on: bool) {
+    session.set_keepalive(false, if on { KEEPALIVE_SECONDS } else { 0 });
 }
 
 pub struct SshRemote {
@@ -371,6 +379,7 @@ impl Remote for SshRemote {
         channel.exec(command).map_err(error)?;
         // Both streams are drained, or a full stderr would stall the command.
         self.session.set_blocking(false);
+        keepalive(&self.session, true);
         let started = Instant::now();
         let mut stdout = Vec::new();
         let mut piece = [0u8; 8192];
@@ -409,6 +418,7 @@ impl Remote for SshRemote {
                 std::thread::sleep(IDLE);
             }
         };
+        keepalive(&self.session, false);
         self.session.set_blocking(true);
         drained?;
         channel.close().map_err(error)?;
@@ -425,7 +435,14 @@ impl Remote for SshRemote {
         let mut file = sftp
             .create(Path::new(path))
             .map_err(|e| error(e.to_string()))?;
-        file.write_all(bytes).map_err(|e| error(e.to_string()))
+        let started = Instant::now();
+        for piece in bytes.chunks(UPLOAD_PIECE) {
+            if started.elapsed() > TRANSFER_LIMIT {
+                return Err(error("it took too long".to_string()));
+            }
+            file.write_all(piece).map_err(|e| error(e.to_string()))?;
+        }
+        Ok(())
     }
 
     fn download(&mut self, path: &str, to: &mut dyn Write, max: u64) -> Result<u64, String> {
@@ -438,7 +455,7 @@ impl Remote for SshRemote {
         let mut total = 0u64;
         let started = Instant::now();
         loop {
-            if started.elapsed() > DOWNLOAD_LIMIT {
+            if started.elapsed() > TRANSFER_LIMIT {
                 return Err(error("it took too long".to_string()));
             }
             let read = file.read(&mut piece).map_err(|e| error(e.to_string()))?;

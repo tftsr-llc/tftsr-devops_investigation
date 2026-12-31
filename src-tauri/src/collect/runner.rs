@@ -122,7 +122,7 @@ pub fn run(
         // It may still be running. Brackets keep the pattern from matching
         // the shell that runs this.
         let sudo = if request.sudo { "sudo -n " } else { "" };
-        let _ = remote.exec(&format!("{sudo}pkill -KILL -f {dir}/[c]ollector"), STEP);
+        let _ = remote.exec(&format!("{sudo}pkill -KILL -f '{dir}/[c]ollector'"), STEP);
     }
     // The directory is the login's own, so it can remove it even if sudo stops.
     let removed = if request.sudo {
@@ -425,6 +425,6 @@ mod tests {
         let commands = fake.commands.borrow();
         let at = |part: &str| commands.iter().position(|c| c.contains(part)).unwrap();
         // The brackets keep the pattern from matching the shell that runs it.
-        assert!(at("pkill -KILL -f /tmp/trcaa.Ab12Cd/[c]ollector") < at("rm -rf"));
+        assert!(at("pkill -KILL -f '/tmp/trcaa.Ab12Cd/[c]ollector'") < at("rm -rf"));
     }
 }
