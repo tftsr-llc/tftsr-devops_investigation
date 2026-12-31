@@ -6,6 +6,7 @@ import { uploadLogFileCmd, uploadImageAttachmentCmd, deleteLogFileCmd } from "@/
 import { storeFile } from "@/lib/storeFile";
 
 vi.mock("@/lib/storeFile", () => ({ storeFile: vi.fn(async (f: File) => `/stored/${f.name}`) }));
+vi.mock("@/lib/fileDrop", () => ({ onFileDrop: vi.fn(async () => () => {}) }));
 vi.mock("@/lib/tauriCommands", () => ({
   uploadLogFileCmd: vi.fn(async () => ({ id: "f1", file_name: "a.log" })),
   uploadImageAttachmentCmd: vi.fn(async () => ({ id: "g1", file_name: "s.png", file_size: 1 })),
