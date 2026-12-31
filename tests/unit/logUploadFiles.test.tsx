@@ -14,6 +14,7 @@ vi.mock("@/lib/tauriCommands", () => ({
   listImageAttachmentsCmd: vi.fn(async () => []),
   deleteImageAttachmentCmd: vi.fn(),
   getImageAttachmentDataCmd: vi.fn(async () => ""),
+  getIssueCmd: vi.fn(async () => ({ log_files: [] })),
   deleteLogFileCmd: vi.fn(async () => {}),
   detectPiiCmd: vi.fn(),
   applyRedactionsCmd: vi.fn(),

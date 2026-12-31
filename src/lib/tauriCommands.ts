@@ -147,7 +147,7 @@ export interface LogFile {
   id: string;
   issue_id: string;
   file_name: string;
-  filePath: string;
+  file_path: string;
   file_size: number;
   mime_type: string;
   content_hash: string;

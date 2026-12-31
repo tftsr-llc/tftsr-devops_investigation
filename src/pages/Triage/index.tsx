@@ -12,6 +12,7 @@ import {
   getIssueMessagesCmd,
   uploadLogFileCmd,
   uploadImageAttachmentCmd,
+  listImageAttachmentsCmd,
   deleteImageAttachmentCmd,
   deleteLogFileCmd,
   updateIssueCmd,
@@ -39,7 +40,8 @@ function isCloseIntent(message: string): boolean {
   return CLOSE_PATTERNS.some((p) => lower.includes(p));
 }
 
-type PendingFile = { name: string; id: string; isImage: boolean };
+/** `seeded`: added before this visit, not attached here. */
+type PendingFile = { name: string; id: string; isImage: boolean; seeded?: boolean };
 
 const IMAGE_FILE = /\.(png|jpe?g|gif|bmp|webp)$/i;
 
@@ -92,6 +94,23 @@ export default function Triage() {
             created_at: Date.now(),
           });
         }
+
+        // Offer what was added elsewhere (Log Upload) and not sent yet, so it can
+        // be sent without typing. The backend picks logs the same way.
+        const lastSent = pastMessages
+          .filter((m) => m.role === "user")
+          .reduce((latest, m) => (m.created_at > latest ? m.created_at : latest), "");
+        return listImageAttachmentsCmd(id).then((images) => {
+          const unsent = (items: { id: string; file_name: string; uploaded_at: string }[], isImage: boolean) =>
+            items
+              .filter((f) => f.uploaded_at >= lastSent)
+              .map((f) => ({ id: f.id, name: f.file_name, isImage, seeded: true }));
+          setPendingFiles((added) => [
+            ...unsent(detail.log_files ?? [], false),
+            ...unsent(images, true),
+            ...added,
+          ]);
+        });
       })
       .catch((e) => setError(String(e)));
   }, [id, addMessage, setActiveDomain, startSession, setWhyLevel]);
@@ -139,12 +158,14 @@ export default function Triage() {
     }
   };
 
-  const handleSend = async (message: string) => {
+  const handleSend = async (typed: string) => {
+    const message =
+      typed.trim() || pendingFiles.length === 0 ? typed : "Please review the attached files.";
     if (!id) return;
 
     // Close intent: works regardless of whether issue is fully loaded in session.
     // Save the user's reason as a resolution step so the Resolution page is never empty.
-    if (isCloseIntent(message) && pendingFiles.length === 0) {
+    if (isCloseIntent(message) && pendingFiles.every((f) => f.seeded)) {
       try {
         await addFiveWhyCmd(id, 1, "Resolution", message, "Self-resolved by user");
         await updateIssueCmd(id, { status: "resolved" });
