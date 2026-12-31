@@ -317,3 +317,7 @@ Distinct from the Tauri app's own secret storage (Stronghold/SQLCipher above)
 - [ ] Does it need filesystem access? → Scope the fs capability
 - [ ] Does it need a new HTTP endpoint? → Add to CSP `connect-src`
 - [ ] Does it add a new provider endpoint? → Avoid query-param secrets, use auth headers
+
+## Evidence collection over SSH
+
+No credential is sent until the server's host key matches a fingerprint you confirmed or an entry in `~/.ssh/known_hosts`. A changed key is refused. The collector is checked by SHA-256 after upload and runs with a fixed `PATH`; its temporary directory is removed afterwards. Some artifacts run the target's own programs, and a compromised target can forge its results.
