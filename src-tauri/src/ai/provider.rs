@@ -17,6 +17,11 @@ pub trait Provider: Send + Sync {
         tools: Option<Vec<Tool>>,
     ) -> anyhow::Result<ChatResponse>;
 
+    /// Whether `chat` passes tools on to the model.
+    fn supports_tools(&self) -> bool {
+        true
+    }
+
     /// Dynamically fetch the list of models actually available to this
     /// provider configuration (e.g. via the provider's own `/models`
     /// discovery endpoint), using the user-supplied API key/URL.

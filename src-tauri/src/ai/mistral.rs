@@ -26,6 +26,10 @@ impl Provider for MistralProvider {
         }
     }
 
+    fn supports_tools(&self) -> bool {
+        false
+    }
+
     async fn chat(
         &self,
         messages: Vec<Message>,
@@ -86,6 +90,7 @@ impl Provider for MistralProvider {
             usage,
             user_message: None,
             tool_calls: None,
+            cut_off: crate::ai::stopped_early(json["choices"][0]["finish_reason"].as_str()),
         })
     }
 

@@ -1665,3 +1665,7 @@ Adds a rule from Settings (it applies anywhere). Refused: Tier 3 commands (case,
 Removes a saved or session rule.
 
 Matching rules: a command rule is ignored when the command has any other risk flag, any quoting or escaping in the covered part, or changes the kubectl server or identity (`--server`, `--kubeconfig`, `--context`, `--token`, `--as`, ...) or the systemctl target (`-H`, `--root`, ...), or uses a widening flag (`--all`, `-A`, `-l`, `-f`, `--force`, ...), a combined short flag, or a critical systemd unit (`sshd`, `*.target`, ...). A rule made from the approval dialog is bound to the kubeconfig (and, for exact rules, the working directory) it was approved in. A compound command runs without a prompt only if every part that needs approval is covered. Adds, removals and uses are written to the audit log with secret values masked.
+
+## Events
+
+- `chat:attachment-progress` `{ issue_id, done, total }`: sent by `chat_message` while it reads a large attachment part by part.

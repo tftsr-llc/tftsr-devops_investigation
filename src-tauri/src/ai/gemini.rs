@@ -36,6 +36,10 @@ impl Provider for GeminiProvider {
         }
     }
 
+    fn supports_tools(&self) -> bool {
+        false
+    }
+
     async fn chat(
         &self,
         messages: Vec<Message>,
@@ -109,10 +113,14 @@ impl Provider for GeminiProvider {
             .as_array()
             .and_then(|arr| arr.first())
             .and_then(|candidate| candidate["content"]["parts"].as_array())
-            .and_then(|parts| parts.first())
-            .and_then(|part| part["text"].as_str())
-            .ok_or_else(|| anyhow::anyhow!("No text content in Gemini response"))?
-            .to_string();
+            .map(|parts| {
+                parts
+                    .iter()
+                    .filter_map(|part| part["text"].as_str())
+                    .collect::<String>()
+            })
+            .filter(|text| !text.is_empty())
+            .ok_or_else(|| anyhow::anyhow!("No text content in Gemini response"))?;
 
         // Parse token usage from usageMetadata
         let usage = json.get("usageMetadata").and_then(|u| {
@@ -129,6 +137,7 @@ impl Provider for GeminiProvider {
             usage,
             user_message: None,
             tool_calls: None,
+            cut_off: crate::ai::stopped_early(json["candidates"][0]["finishReason"].as_str()),
         })
     }
 

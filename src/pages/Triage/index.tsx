@@ -15,6 +15,7 @@ import {
   addFiveWhyCmd,
   addTimelineEventCmd,
 } from "@/lib/tauriCommands";
+import { AttachmentProgress } from "@/components/AttachmentProgress";
 import { getDomainPrompt, detectDomain, nextDomain } from "@/lib/domainPrompts";
 import { parseWhyResponse } from "@/lib/whyProgress";
 import type { TriageMessage } from "@/lib/tauriCommands";
@@ -103,10 +104,16 @@ export default function Triage() {
       });
       if (!selected) return;
       const paths = Array.isArray(selected) ? selected : [selected];
+      const failed: string[] = [];
       for (const filePath of paths) {
-        const logFile = await uploadLogFileCmd(id, filePath);
-        setPendingFiles((prev) => [...prev, { name: logFile.file_name, logFileId: logFile.id }]);
+        try {
+          const logFile = await uploadLogFileCmd(id, filePath);
+          setPendingFiles((prev) => [...prev, { name: logFile.file_name, logFileId: logFile.id }]);
+        } catch (e) {
+          failed.push(`${filePath.split(/[\\/]/).pop()}: ${String(e)}`);
+        }
       }
+      if (failed.length > 0) setError(`Attachment failed: ${failed.join("; ")}`);
     } catch (e) {
       setError(`Attachment failed: ${String(e)}`);
     }
@@ -139,7 +146,8 @@ export default function Triage() {
     setIsLoading(true);
     setError(null);
 
-    const fileNames = pendingFiles.map((f) => f.name);
+    const sentFiles = pendingFiles;
+    const fileNames = sentFiles.map((f) => f.name);
     const displayContent =
       pendingFiles.length > 0
         ? `${message}${message ? "\n" : ""}📎 ${fileNames.join(", ")}`
@@ -224,6 +232,8 @@ export default function Triage() {
       })();
       if (progress.level !== currentWhyLevel) setWhyLevel(progress.level);
     } catch (e) {
+      // Keep the files attached, so a retry is not sent without them.
+      setPendingFiles((added) => [...sentFiles, ...added]);
       setError(String(e));
     } finally {
       setIsLoading(false);
@@ -261,6 +271,8 @@ export default function Triage() {
           {error}
         </div>
       )}
+
+      <AttachmentProgress issueId={id ?? ""} active={isLoading} />
 
       <div className="flex-1 overflow-hidden">
         <ChatWindow

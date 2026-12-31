@@ -208,6 +208,24 @@ refused. Custom endpoint paths and auth headers are ignored for this provider.
 
 ---
 
+## Attachments
+
+An attachment is never shortened.
+
+- Up to 24,000 bytes in total, the files go into the message whole.
+- Larger files are read part by part, one request per part, and the question is answered from notes on every part. A part that cannot be read fails the whole message, so a partial reading never looks complete. Triage shows "Reading attachments: part N of M".
+- With tool calling, the model can read any part again, as written, with `read_attachment`.
+- Text is redacted according to your PII settings before it is sent.
+- A large log means many requests: a 1 MB file is about 44 parts. With a paid provider this costs accordingly.
+- A reply that stops early (output limit, content filter, refusal) is not accepted as notes: the part is read again in smaller pieces, then fails. A cut-off final answer says so. A custom API that reports no stop reason cannot be checked.
+- Rate limits, timeouts and server errors are retried up to three times.
+- Anthropic, Gemini and Mistral are not offered `read_attachment`: for large files they answer from the notes only.
+- Images are not sent to any model.
+- For Ollama, TRCAA sets `num_ctx` to fit each request, because Ollama otherwise drops overflow silently.
+- A packet capture or PDF page that cannot be read in full is refused or named, not left out.
+
+---
+
 ## Domain System Prompts
 
 Each triage conversation is pre-loaded with a domain-specific expert system prompt from `src/lib/domainPrompts.ts`.

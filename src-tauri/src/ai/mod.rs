@@ -3,6 +3,7 @@
 
 pub mod agents;
 pub mod anthropic;
+pub mod attachments;
 pub mod gemini;
 pub mod grounding;
 pub mod kubeconfig_locator;
@@ -45,6 +46,9 @@ pub struct ChatResponse {
     pub user_message: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_calls: Option<Vec<ToolCall>>,
+    /// The model stopped before finishing, so `content` is incomplete.
+    #[serde(default)]
+    pub cut_off: bool,
 }
 
 /// Represents a tool call made by the AI
@@ -124,4 +128,55 @@ pub struct ProviderInfo {
     pub name: String,
     pub supports_streaming: bool,
     pub models: Vec<String>,
+}
+
+/// Whether a reply ended for any reason other than finishing: a length limit,
+/// a content filter or a refusal. No reason given counts as finished.
+pub(crate) fn stopped_early(reason: Option<&str>) -> bool {
+    reason.is_some_and(|reason| {
+        !matches!(
+            reason.to_ascii_lowercase().as_str(),
+            "stop"
+                | "end_turn"
+                | "stop_sequence"
+                | "tool_calls"
+                | "tool_use"
+                | "function_call"
+                | "eos"
+                | "eos_token"
+                | ""
+        )
+    })
+}
+
+#[cfg(test)]
+mod stop_reason_tests {
+    use super::stopped_early;
+
+    #[test]
+    fn only_a_normal_stop_counts_as_a_complete_reply() {
+        for reason in [
+            "stop",
+            "STOP",
+            "end_turn",
+            "tool_calls",
+            "tool_use",
+            "stop_sequence",
+        ] {
+            assert!(!stopped_early(Some(reason)), "{reason}");
+        }
+        for reason in [
+            "length",
+            "max_tokens",
+            "MAX_TOKENS",
+            "SAFETY",
+            "RECITATION",
+            "content_filter",
+            "refusal",
+            "model_context_window_exceeded",
+        ] {
+            assert!(stopped_early(Some(reason)), "{reason}");
+        }
+        assert!(!stopped_early(None));
+    }
 }

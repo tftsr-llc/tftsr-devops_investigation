@@ -131,6 +131,39 @@ pub async fn get_enabled_mcp_tools(state: &crate::state::AppState) -> Vec<Tool> 
         .unwrap_or_default()
 }
 
+/// Offered when the issue has attachments, so any part of them can be read again.
+pub fn read_attachment_tool() -> Tool {
+    let mut properties = HashMap::new();
+    for (name, prop_type, description) in [
+        (
+            "log_file_id",
+            "string",
+            "Id of the attachment, from the list in this conversation.",
+        ),
+        ("part", "integer", "Which part to read, starting at 1."),
+    ] {
+        properties.insert(
+            name.to_string(),
+            ParameterProperty {
+                prop_type: prop_type.to_string(),
+                description: description.to_string(),
+                enum_values: None,
+            },
+        );
+    }
+    Tool {
+        name: "read_attachment".to_string(),
+        description: "Read one part of a file attached to this issue, exactly as written. \
+                      Read further parts until you have what the question needs."
+            .to_string(),
+        parameters: ToolParameters {
+            param_type: "object".to_string(),
+            properties,
+            required: vec!["log_file_id".to_string(), "part".to_string()],
+        },
+    }
+}
+
 /// Tool definition for adding comments to Azure DevOps work items
 fn get_add_ado_comment_tool() -> Tool {
     let mut properties = HashMap::new();

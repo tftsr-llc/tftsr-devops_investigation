@@ -25,6 +25,10 @@ impl Provider for AnthropicProvider {
         }
     }
 
+    fn supports_tools(&self) -> bool {
+        false
+    }
+
     async fn chat(
         &self,
         messages: Vec<Message>,
@@ -95,12 +99,13 @@ impl Provider for AnthropicProvider {
         let json: serde_json::Value = resp.json().await?;
 
         // Parse content from response.content[0].text
-        let content = json["content"]
+        let content: String = json["content"]
             .as_array()
-            .and_then(|arr| arr.first())
-            .and_then(|block| block["text"].as_str())
-            .ok_or_else(|| anyhow::anyhow!("No text content in Anthropic response"))?
-            .to_string();
+            .map(|blocks| blocks.iter().filter_map(|b| b["text"].as_str()).collect())
+            .unwrap_or_default();
+        if content.is_empty() {
+            anyhow::bail!("No text content in Anthropic response");
+        }
 
         let usage = json.get("usage").and_then(|u| {
             Some(TokenUsage {
@@ -118,6 +123,7 @@ impl Provider for AnthropicProvider {
             usage,
             user_message: None,
             tool_calls: None,
+            cut_off: crate::ai::stopped_early(json["stop_reason"].as_str()),
         })
     }
 
