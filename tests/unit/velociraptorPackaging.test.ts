@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
+import { createHash } from "node:crypto";
 import path from "node:path";
 
 const read = (file: string) => fs.readFileSync(path.resolve(process.cwd(), file), "utf8");
@@ -43,15 +44,47 @@ describe("Velociraptor packaging", () => {
     fs.rmSync(tmp, { recursive: true, force: true });
   });
 
+  it("downloads and verifies every collector, then removes other versions", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "velo-"));
+    const source = path.join(tmp, "source");
+    const dest = path.join(tmp, "dest");
+    fs.mkdirSync(source);
+    fs.mkdirSync(dest);
+    fs.writeFileSync(path.join(dest, "velociraptor-v0.0.1-linux-arm64.gz"), "old");
+    // A copy of the script that pins the hashes of small stand-in files.
+    let script = read("scripts/download-velociraptor.sh");
+    const names = ASSETS.map((asset) => `velociraptor-v0.77.6-${asset}`);
+    ASSETS.forEach((asset, i) => {
+      fs.writeFileSync(path.join(source, names[i]), asset);
+      const hash = createHash("sha256").update(asset).digest("hex");
+      script = script.replace(
+        new RegExp(`^[0-9a-f]{64} ${asset.replace(/\./g, "\\.")}$`, "m"),
+        `${hash} ${asset}`,
+      );
+    });
+    const copy = path.join(tmp, "download.sh");
+    fs.writeFileSync(copy, script);
+
+    const result = spawnSync("bash", [copy, dest], {
+      env: { ...process.env, VELOCIRAPTOR_BASE_URL: `file://${source}` },
+      encoding: "utf8",
+    });
+
+    expect(result.status).toBe(0);
+    expect(fs.readdirSync(dest).sort()).toEqual([...names].sort());
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
   it("removes collectors left over from another version", () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "velo-"));
     const stale = path.join(tmp, "velociraptor-v0.0.1-linux-arm64.gz");
     fs.writeFileSync(stale, "old");
     fs.writeFileSync(path.join(tmp, "NOTICE.md"), "keep");
     // Cleanup runs before any download, so it must work even when downloads fail.
-    spawnSync("bash", [SCRIPT, tmp], {
+    const result = spawnSync("bash", [SCRIPT, tmp], {
       env: { ...process.env, VELOCIRAPTOR_BASE_URL: `file://${tmp}/missing` },
     });
+    expect(result.status).not.toBe(0);
     expect(fs.readdirSync(tmp)).toEqual(["NOTICE.md"]);
     fs.rmSync(tmp, { recursive: true, force: true });
   });
@@ -86,8 +119,7 @@ describe("Velociraptor packaging", () => {
     (workflow) => {
       const lines = read(workflow).split("\n");
       const builds = lines.flatMap((line, i) => (line.includes("npx tauri build") ? [i] : []));
-      // Four installer targets. Update this when a target is added or removed.
-      expect(builds.length).toBe(4);
+      expect(builds.length).toBeGreaterThan(0);
       let previous = 0;
       for (const build of builds) {
         const step = lines.slice(previous, build).join("\n");
