@@ -292,7 +292,12 @@ fn load_attachments(
             None => std::fs::read_to_string(&path).map_err(|e| e.to_string()),
         }
         .map_err(|e| format!("Could not read the attachment '{shown}': {e}"))?;
-        let spans = detector.detect(&content);
+        // A reviewed copy goes as it is: the user chose what to keep.
+        let spans = if redacted {
+            Vec::new()
+        } else {
+            detector.detect(&content)
+        };
         let text = if spans.is_empty() {
             content
         } else {
@@ -2856,12 +2861,18 @@ mod tests {
     fn redactions_the_user_applied_are_honoured() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a.log");
-        std::fs::write(format!("{}.redacted", path.display()), "name [HIDDEN]").unwrap();
-        let conn = database_with_log("name Bob", path.to_str().unwrap(), true);
+        // The user redacted the name and chose to keep the address.
+        std::fs::write(
+            format!("{}.redacted", path.display()),
+            "name [HIDDEN] at 10.1.2.3",
+        )
+        .unwrap();
+        let conn = database_with_log("name Bob at 10.1.2.3", path.to_str().unwrap(), true);
         conn.execute("UPDATE log_files SET redacted = 1", [])
             .unwrap();
-        let loaded = load_attachments(&conn, "i1", &ids(), &no_redaction()).unwrap();
-        assert_eq!(loaded.files[0].text, "name [HIDDEN]");
+        // Every pattern on: the user's choice still wins.
+        let loaded = load_attachments(&conn, "i1", &ids(), &Default::default()).unwrap();
+        assert_eq!(loaded.files[0].text, "name [HIDDEN] at 10.1.2.3");
     }
 
     const PNG: &[u8] = b"\x89PNG\r\n\x1a\n0000";

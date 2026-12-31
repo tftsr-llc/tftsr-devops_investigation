@@ -2,19 +2,19 @@ import React, { useState, useCallback, useEffect } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { Upload, File, Trash2, ShieldCheck, AlertTriangle, Image as ImageIcon } from "lucide-react";
 import { Button, Card, CardHeader, CardTitle, CardContent, Badge } from "@/components/ui";
-import { PiiDiffViewer } from "@/components/PiiDiffViewer";
-import { useSessionStore } from "@/stores/sessionStore";
+import { PiiSpanList } from "@/components/PiiDiffViewer";
 import {
   uploadLogFileCmd,
   deleteLogFileCmd,
   detectPiiCmd,
+  applyRedactionsCmd,
+  getIssueCmd,
   uploadImageAttachmentCmd,
   uploadPasteImageCmd,
   listImageAttachmentsCmd,
   deleteImageAttachmentCmd,
   type LogFile,
   type PiiSpan,
-  type PiiDetectionResult,
   type ImageAttachment,
 } from "@/lib/tauriCommands";
 import ImageGallery from "@/components/ImageGallery";
@@ -27,14 +27,16 @@ const baseName = (path: string) => path.split(/[\\/]/).pop() ?? path;
 /** A chosen file, or one dropped on the desktop app, which arrives as a path. */
 type Entry = { file: globalThis.File; path?: string; uploaded?: LogFile };
 
+type Review = { spans: PiiSpan[]; approved: string[] };
+
 export default function LogUpload() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
-  const { piiSpans, approvedRedactions, setPiiSpans, setApprovedRedactions } = useSessionStore();
-
   const [files, setFiles] = useState<Entry[]>([]);
   const [images, setImages] = useState<ImageAttachment[]>([]);
-  const [piiResult, setPiiResult] = useState<PiiDetectionResult | null>(null);
+  // PII found per log file id, and which of it will be redacted.
+  const [reviews, setReviews] = useState<Record<string, Review>>({});
+  const [saving, setSaving] = useState(0);
   const [isUploading, setIsUploading] = useState(false);
   const [isDetecting, setIsDetecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -102,35 +104,48 @@ export default function LogUpload() {
     }
   };
 
-  const handleDetectPii = async () => {
-    const allContent = files
-      .map((f) => f.uploaded?.file_name)
-      .filter(Boolean)
-      .join("\n---\n");
-    if (!allContent) return;
-    setIsDetecting(true);
-    setError(null);
-    try {
-      const result = files[0]?.uploaded ? await detectPiiCmd(files[0].uploaded.id) : null;
-      setPiiResult(result);
-      if (result) { setPiiSpans(result.detections);
-      setApprovedRedactions(result.detections); };
-    } catch (err) {
-      setError(String(err));
-    } finally {
-      setIsDetecting(false);
-    }
+  const saveRedactions = (logFileId: string, approved: string[]) => {
+    setSaving((n) => n + 1);
+    return applyRedactionsCmd(logFileId, approved).finally(() => setSaving((n) => n - 1));
   };
 
-  const handleToggleSpan = (span: PiiSpan, approved: boolean) => {
-    if (approved) {
-      setApprovedRedactions([...approvedRedactions, span]);
-    } else {
-      setApprovedRedactions(
-        approvedRedactions.filter(
-          (s) => !(s.start === span.start && s.end === span.end)
-        )
-      );
+  const setReview = (logFileId: string, review: Review) =>
+    setReviews((all) => ({ ...all, [logFileId]: review }));
+
+  const isReviewed = (log: LogFile) => Boolean(reviews[log.id]) || log.redacted;
+
+  // Every file is checked, and what is found is redacted until the user keeps it.
+  // Checking again picks up newly enabled patterns and resets the switches.
+  const handleDetectPii = async (again: boolean) => {
+    const pending = files.flatMap((f) =>
+      f.uploaded && (again || !isReviewed(f.uploaded)) ? [f.uploaded] : []
+    );
+    setIsDetecting(true);
+    setError(null);
+    const results = await Promise.allSettled(
+      pending.map(async (log) => {
+        const { detections } = await detectPiiCmd(log.id);
+        const approved = detections.map((s) => s.id);
+        await saveRedactions(log.id, approved);
+        setReview(log.id, { spans: detections, approved });
+      })
+    );
+    reportFailures(results, pending.map((log) => log.file_name));
+    setIsDetecting(false);
+  };
+
+  const handleToggleSpan = async (logFileId: string, span: PiiSpan, redact: boolean) => {
+    const before = reviews[logFileId];
+    const approved = redact
+      ? [...before.approved, span.id]
+      : before.approved.filter((id) => id !== span.id);
+    setError(null);
+    setReview(logFileId, { ...before, approved });
+    try {
+      await saveRedactions(logFileId, approved);
+    } catch (err) {
+      setReview(logFileId, before);
+      setError(`Could not save that choice: ${String(err)}`);
     }
   };
 
@@ -249,7 +264,9 @@ export default function LogUpload() {
   }, [id]);
 
   const allUploaded = files.length > 0 && files.every((f) => f.uploaded);
-  const piiReviewed = piiResult != null;
+  const logsReviewed = files.every((f) => f.uploaded && isReviewed(f.uploaded));
+  const readyForTriage =
+    !isUploading && !isDetecting && saving === 0 && logsReviewed && (files.length > 0 || images.length > 0);
 
   useEffect(() => {
     const handleGlobalPaste = (e: ClipboardEvent) => {
@@ -284,6 +301,24 @@ export default function LogUpload() {
 
     window.addEventListener("paste", handleGlobalPaste);
     return () => window.removeEventListener("paste", handleGlobalPaste);
+  }, [id]);
+
+  // Logs already on the issue stay listed, so their review can be revisited.
+  useEffect(() => {
+    if (!id) return;
+    getIssueCmd(id)
+      .then((detail) =>
+        setFiles((added) => [
+          ...detail.log_files
+            .filter((log) => !added.some((f) => f.uploaded?.id === log.id))
+            .map((log) => ({
+              file: new globalThis.File([], log.file_name),
+              uploaded: log,
+            })),
+          ...added,
+        ])
+      )
+      .catch((e) => setError(String(e)));
   }, [id]);
 
   useEffect(() => {
@@ -466,20 +501,37 @@ export default function LogUpload() {
             </CardTitle>
           </CardHeader>
           <CardContent className="space-y-4">
-            {!piiResult && (
-              <Button onClick={handleDetectPii} disabled={isDetecting}>
+            {!logsReviewed && (
+              <Button onClick={() => handleDetectPii(false)} disabled={isDetecting}>
                 {isDetecting ? "Detecting PII..." : "Detect PII"}
               </Button>
             )}
-            {piiResult && (
-              <PiiDiffViewer
-                originalText="[original log content]"
-                redactedText="[redacted log content]"
-                spans={piiSpans}
-                approvedSpans={approvedRedactions}
-                onToggleSpan={handleToggleSpan}
-              />
+            {logsReviewed && files.length > 0 && (
+              <Button
+                variant="outline"
+                onClick={() => handleDetectPii(true)}
+                disabled={isDetecting || saving > 0}
+              >
+                {isDetecting ? "Detecting PII..." : "Check again"}
+              </Button>
             )}
+            {files.map(({ uploaded }) => {
+              const review = uploaded && reviews[uploaded.id];
+              if (!review) return null;
+              return (
+                <section key={uploaded.id} aria-label={uploaded.file_name} className="space-y-2">
+                  <h4 className="text-sm font-medium">
+                    {uploaded.file_name} ({review.spans.length} found)
+                  </h4>
+                  <PiiSpanList
+                    spans={review.spans}
+                    approved={review.approved}
+                    disabled={saving > 0 || isDetecting}
+                    onToggle={(span, redact) => handleToggleSpan(uploaded.id, span, redact)}
+                  />
+                </section>
+              );
+            })}
           </CardContent>
         </Card>
       )}
@@ -494,7 +546,7 @@ export default function LogUpload() {
       {/* Continue */}
       <Button
         onClick={() => navigate(`/issue/${id}/triage`)}
-        disabled={!piiReviewed}
+        disabled={!readyForTriage}
         className="w-full"
         size="lg"
       >

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use tauri::State;
 use tracing::warn;
 
-use crate::db::models::{AuditEntry, LogFile, LogFileSummary, PiiDetectionResult, PiiSpanRecord};
+use crate::db::models::{AuditEntry, LogFile, LogFileSummary, PiiDetectionResult};
 use crate::pii::{self, PiiDetector, RedactedLogFile};
 use crate::state::AppState;
 
@@ -347,6 +347,133 @@ fn keep_text(
     Ok(path)
 }
 
+/// Store what was just found in place of earlier findings, all or nothing.
+/// Offsets and replacements only: the found value is never written.
+fn replace_spans(
+    conn: &rusqlite::Connection,
+    log_file_id: &str,
+    spans: &[pii::PiiSpan],
+) -> Result<(), String> {
+    let failed = |e: rusqlite::Error| {
+        warn!(error = %e, "failed to persist pii spans");
+        "Failed to store the PII that was found".to_string()
+    };
+    let tx = conn.unchecked_transaction().map_err(failed)?;
+    tx.execute(
+        "DELETE FROM pii_spans WHERE log_file_id = ?1",
+        [log_file_id],
+    )
+    .map_err(failed)?;
+    for span in spans {
+        tx.execute(
+            "INSERT OR REPLACE INTO pii_spans (id, log_file_id, pii_type, start_offset, end_offset, original_value, replacement) \
+             VALUES (?1, ?2, ?3, ?4, ?5, '', ?6)",
+            rusqlite::params![
+                span.id,
+                log_file_id,
+                span.pii_type,
+                span.start as i64,
+                span.end as i64,
+                span.replacement
+            ],
+        )
+        .map_err(failed)?;
+    }
+    tx.commit().map_err(failed)
+}
+
+/// The stored spans for `ids`, in order. Every one must be found: a missing
+/// span would leave text in place that the user asked to redact.
+fn approved_spans(
+    conn: &rusqlite::Connection,
+    log_file_id: &str,
+    ids: &[String],
+) -> Result<Vec<pii::PiiSpan>, String> {
+    let failed = |_| "Failed to load the PII that was found".to_string();
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, pii_type, start_offset, end_offset, original_value, replacement \
+             FROM pii_spans WHERE log_file_id = ?1 ORDER BY start_offset ASC",
+        )
+        .map_err(failed)?;
+    let spans = stmt
+        .query_map([log_file_id], |row| {
+            Ok(pii::PiiSpan {
+                id: row.get(0)?,
+                pii_type: row.get(1)?,
+                start: row.get::<_, i64>(2)? as usize,
+                end: row.get::<_, i64>(3)? as usize,
+                original: row.get(4)?,
+                replacement: row.get(5)?,
+            })
+        })
+        .and_then(Iterator::collect::<Result<Vec<_>, _>>)
+        .map_err(failed)?;
+    let spans: Vec<_> = spans.into_iter().filter(|s| ids.contains(&s.id)).collect();
+    let wanted: std::collections::HashSet<_> = ids.iter().collect();
+    if spans.len() != wanted.len() {
+        return Err("Some of the PII to redact was not found. Run Detect PII again.".to_string());
+    }
+    Ok(spans)
+}
+
+/// Put the redacted copy beside `file_path`. It replaces the old one only after
+/// everything else succeeded, and is never seen half written.
+fn store_redacted(
+    conn: &rusqlite::Connection,
+    log_file_id: &str,
+    file_path: &str,
+    text: &str,
+) -> Result<(), String> {
+    let copy = format!("{file_path}.redacted");
+    let temp = format!("{copy}.{}", uuid::Uuid::now_v7());
+    let saved = std::fs::write(&temp, text)
+        .map_err(|_| "Failed to write redacted output file".to_string())
+        .and_then(|()| {
+            let failed = |_| "Failed to mark file as redacted".to_string();
+            let tx = conn.unchecked_transaction().map_err(failed)?;
+            tx.execute(
+                "UPDATE log_files SET redacted = 1 WHERE id = ?1",
+                [log_file_id],
+            )
+            .map_err(failed)?;
+            tx.execute(
+                "UPDATE pii_spans SET original_value = '' WHERE log_file_id = ?1",
+                [log_file_id],
+            )
+            .map_err(|_| "Failed to finalize redaction metadata".to_string())?;
+            tx.commit().map_err(failed)?;
+            std::fs::rename(&temp, &copy)
+                .map_err(|_| "Failed to write redacted output file".to_string())
+        });
+    if saved.is_err() {
+        // Not there if the write itself never started.
+        let _ = std::fs::remove_file(&temp);
+    }
+    saved
+}
+
+/// A log's stored path and the text as uploaded. The file itself may have
+/// changed or gone since, so it is read only for rows with no stored text.
+fn uploaded_text(
+    conn: &rusqlite::Connection,
+    log_file_id: &str,
+) -> Result<(String, String), String> {
+    let (path, compressed): (String, Option<Vec<u8>>) = conn
+        .query_row(
+            "SELECT file_path, content_compressed FROM log_files WHERE id = ?1",
+            [log_file_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(|_| "Failed to load log file metadata".to_string())?;
+    let content = match compressed {
+        Some(bytes) => decompress_text(&bytes),
+        None => std::fs::read_to_string(&path).map_err(|e| e.to_string()),
+    }
+    .map_err(|_| "Failed to read log file content".to_string())?;
+    Ok((path, content))
+}
+
 /// Customer logs: readable by this user only.
 pub(crate) fn create_private_dir(dir: &Path) -> std::io::Result<()> {
     let mut builder = std::fs::DirBuilder::new();
@@ -553,7 +680,12 @@ async fn store_log_file(
     };
 
     let compressed = compress_text(&extracted_text)
-        .map_err(|e| format!("Failed to compress log content: {e}"))?;
+        .map_err(|e| format!("Failed to compress log content: {e}"))
+        .inspect_err(|_| {
+            if log_file.file_path != canonical_path.to_string_lossy() {
+                remove_app_copy(&data_dir, &log_file.file_path)
+            }
+        })?;
 
     let db = state.db.lock().map_err(|e| e.to_string())?;
     db.execute(
@@ -572,7 +704,13 @@ async fn store_log_file(
             compressed,
         ],
     )
-    .map_err(|_| "Failed to store uploaded log metadata".to_string())?;
+    .map_err(|_| "Failed to store uploaded log metadata".to_string())
+    .inspect_err(|_| {
+        // Only the copy made above: a file already in the app has its own cleanup.
+        if log_file.file_path != canonical_path.to_string_lossy() {
+            remove_app_copy(&data_dir, &log_file.file_path)
+        }
+    })?;
 
     // Audit
     let entry = AuditEntry::new(
@@ -695,16 +833,10 @@ pub async fn detect_pii(
     log_file_id: String,
     state: State<'_, AppState>,
 ) -> Result<PiiDetectionResult, String> {
-    // Load file path from DB
-    let file_path: String = {
+    let (_, content) = {
         let db = state.db.lock().map_err(|e| e.to_string())?;
-        db.prepare("SELECT file_path FROM log_files WHERE id = ?1")
-            .and_then(|mut stmt| stmt.query_row([&log_file_id], |row| row.get(0)))
-            .map_err(|_| "Failed to load log file metadata".to_string())?
+        uploaded_text(&db, &log_file_id)?
     };
-
-    let content =
-        std::fs::read_to_string(&file_path).map_err(|_| "Failed to read log file content")?;
 
     let pii_enabled_patterns = state
         .settings
@@ -718,28 +850,7 @@ pub async fn detect_pii(
     // Store PII spans in the database for later use
     {
         let db = state.db.lock().map_err(|e| e.to_string())?;
-        for span in &spans {
-            let record = PiiSpanRecord {
-                id: span.id.clone(),
-                log_file_id: log_file_id.clone(),
-                pii_type: span.pii_type.clone(),
-                start_offset: span.start as i64,
-                end_offset: span.end as i64,
-                original_value: String::new(),
-                replacement: span.replacement.clone(),
-            };
-            if let Err(err) = db.execute(
-                "INSERT OR REPLACE INTO pii_spans (id, log_file_id, pii_type, start_offset, end_offset, original_value, replacement) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                rusqlite::params![
-                    record.id, record.log_file_id, record.pii_type,
-                    record.start_offset, record.end_offset,
-                    record.original_value, record.replacement
-                ],
-            ) {
-                warn!(error = %err, span_id = %span.id, "failed to persist pii span");
-            }
-        }
+        replace_spans(&db, &log_file_id, &spans)?;
     }
 
     let total_pii_found = spans.len();
@@ -788,78 +899,38 @@ pub async fn apply_redactions(
     approved_span_ids: Vec<String>,
     state: State<'_, AppState>,
 ) -> Result<RedactedLogFile, String> {
-    // Load file path
-    let file_path: String = {
+    let (file_path, content) = {
         let db = state.db.lock().map_err(|e| e.to_string())?;
-        db.prepare("SELECT file_path FROM log_files WHERE id = ?1")
-            .and_then(|mut stmt| stmt.query_row([&log_file_id], |row| row.get(0)))
-            .map_err(|_| "Failed to load log file metadata".to_string())?
+        uploaded_text(&db, &log_file_id)?
     };
 
-    let content =
-        std::fs::read_to_string(&file_path).map_err(|_| "Failed to read log file content")?;
-
-    // Load PII spans from DB, filtering to only approved ones
-    let spans: Vec<pii::PiiSpan> = {
-        type Row = (String, String, i64, i64, String, String);
+    // Uploads made before copies were kept still point at the user's own file,
+    // and redaction writes beside the path it is given.
+    let kept = keep_text(&state.app_data_dir, Path::new(&file_path), &content, false)?
+        .to_string_lossy()
+        .into_owned();
+    if kept != file_path {
         let db = state.db.lock().map_err(|e| e.to_string())?;
-        let raw: Vec<Row> = db
-            .prepare(
-                "SELECT id, pii_type, start_offset, end_offset, original_value, replacement \
-                 FROM pii_spans WHERE log_file_id = ?1 ORDER BY start_offset ASC",
-            )
-            .and_then(|mut stmt| {
-                stmt.query_map([&log_file_id], |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, i64>(2)?,
-                        row.get::<_, i64>(3)?,
-                        row.get::<_, String>(4)?,
-                        row.get::<_, String>(5)?,
-                    ))
-                })
-                .map(|rows| rows.filter_map(|r| r.ok()).collect::<Vec<_>>())
-            })
-            .unwrap_or_default();
-        drop(db);
-        raw.into_iter()
-            .map(
-                |(id, pii_type, start, end, original, replacement)| pii::PiiSpan {
-                    id,
-                    pii_type,
-                    start: start as usize,
-                    end: end as usize,
-                    original,
-                    replacement,
-                },
-            )
-            .filter(|span| approved_span_ids.contains(&span.id))
-            .collect()
+        db.execute(
+            "UPDATE log_files SET file_path = ?1 WHERE id = ?2",
+            [&kept, &log_file_id],
+        )
+        .map_err(|_| "Failed to update log file metadata".to_string())?;
+    }
+    let file_path = kept;
+
+    let spans = {
+        let db = state.db.lock().map_err(|e| e.to_string())?;
+        approved_spans(&db, &log_file_id, &approved_span_ids)?
     };
 
     // Apply redactions using the redactor module
     let redacted_text = pii::apply_redactions(&content, &spans);
     let data_hash = pii::hash_content(&redacted_text);
 
-    // Save redacted file alongside original
-    let redacted_path = format!("{file_path}.redacted");
-    std::fs::write(&redacted_path, &redacted_text)
-        .map_err(|_| "Failed to write redacted output file".to_string())?;
-
-    // Mark the log file as redacted in DB
     {
         let db = state.db.lock().map_err(|e| e.to_string())?;
-        db.execute(
-            "UPDATE log_files SET redacted = 1 WHERE id = ?1",
-            [&log_file_id],
-        )
-        .map_err(|_| "Failed to mark file as redacted".to_string())?;
-        db.execute(
-            "UPDATE pii_spans SET original_value = '' WHERE log_file_id = ?1",
-            [&log_file_id],
-        )
-        .map_err(|_| "Failed to finalize redaction metadata".to_string())?;
+        store_redacted(&db, &log_file_id, &file_path, &redacted_text)?;
     }
 
     Ok(RedactedLogFile {
@@ -935,6 +1006,122 @@ pub async fn list_all_log_files(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn each_detection_replaces_the_last_one() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE pii_spans (id TEXT PRIMARY KEY, log_file_id TEXT, pii_type TEXT,
+             start_offset INTEGER, end_offset INTEGER, original_value TEXT, replacement TEXT);
+             INSERT INTO pii_spans VALUES ('other','f2','ipv4',0,1,'','x');",
+        )
+        .unwrap();
+        let span = |id: &str| pii::PiiSpan {
+            id: id.into(),
+            pii_type: "ipv4".into(),
+            start: 0,
+            end: 1,
+            original: "secret".into(),
+            replacement: "[IPv4]".into(),
+        };
+        let ids = |log: &str| -> String {
+            conn.query_row(
+                "SELECT COALESCE(group_concat(id || original_value), '') FROM pii_spans
+                 WHERE log_file_id = ?1",
+                [log],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        replace_spans(&conn, "f1", &[span("a")]).unwrap();
+        replace_spans(&conn, "f1", &[span("b")]).unwrap();
+        // The found value itself is never stored.
+        assert_eq!(ids("f1"), "b");
+        assert_eq!(ids("f2"), "other");
+        // A span that cannot be stored leaves the previous findings.
+        assert!(replace_spans(&conn, "f1", &[span("c"), span("other2"), span("c2")]).is_ok());
+        conn.execute_batch(
+            "CREATE TRIGGER no BEFORE INSERT ON pii_spans WHEN NEW.id = 'bad'
+             BEGIN SELECT RAISE(ABORT, 'no'); END;",
+        )
+        .unwrap();
+        let before = ids("f1");
+        assert!(replace_spans(&conn, "f1", &[span("d"), span("bad")]).is_err());
+        assert_eq!(ids("f1"), before);
+    }
+
+    #[test]
+    fn the_redacted_copy_changes_only_when_the_whole_save_succeeds() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.log").to_string_lossy().into_owned();
+        let copy = dir.path().join("a.log.redacted");
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE log_files (id TEXT, redacted INTEGER);
+             CREATE TABLE pii_spans (log_file_id TEXT, original_value TEXT);
+             INSERT INTO log_files VALUES ('f1', 0);",
+        )
+        .unwrap();
+        store_redacted(&conn, "f1", &file, "first").unwrap();
+        assert_eq!(std::fs::read_to_string(&copy).unwrap(), "first");
+
+        conn.execute_batch("UPDATE log_files SET redacted = 0; DROP TABLE pii_spans")
+            .unwrap();
+        assert!(store_redacted(&conn, "f1", &file, "second").is_err());
+        // Neither database change is kept when one of them fails.
+        let marked: i64 = conn
+            .query_row("SELECT redacted FROM log_files", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(marked, 0);
+        assert_eq!(std::fs::read_to_string(&copy).unwrap(), "first");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_choice_that_cannot_be_applied_in_full_is_refused() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE pii_spans (id TEXT, log_file_id TEXT, pii_type TEXT,
+             start_offset INTEGER, end_offset INTEGER, original_value TEXT, replacement TEXT);
+             INSERT INTO pii_spans VALUES ('s1','f1','ipv4',0,8,'','[IPv4]');",
+        )
+        .unwrap();
+        let ids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(approved_spans(&conn, "f1", &ids(&["s1"])).unwrap().len(), 1);
+        assert!(approved_spans(&conn, "f1", &ids(&[])).unwrap().is_empty());
+        assert!(approved_spans(&conn, "f1", &ids(&["s1", "lost"])).is_err());
+        assert!(approved_spans(&conn, "other", &ids(&["s1"])).is_err());
+        conn.execute_batch("DROP TABLE pii_spans").unwrap();
+        assert!(approved_spans(&conn, "f1", &ids(&[])).is_err());
+    }
+
+    #[test]
+    fn review_reads_the_text_that_was_uploaded_not_the_file_as_it_is_now() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.log");
+        std::fs::write(&file, "rotated").unwrap();
+        let path = file.to_string_lossy().into_owned();
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE log_files (id TEXT, file_path TEXT, content_compressed BLOB);",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO log_files VALUES ('f1', ?1, ?2), ('old', ?1, NULL)",
+            rusqlite::params![path, compress_text("as uploaded").unwrap()],
+        )
+        .unwrap();
+        assert_eq!(
+            uploaded_text(&conn, "f1").unwrap(),
+            (path.clone(), "as uploaded".into())
+        );
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(uploaded_text(&conn, "f1").unwrap().1, "as uploaded");
+        // Rows from before the text was stored still read the file.
+        assert!(uploaded_text(&conn, "old").is_err());
+        std::fs::write(&file, "on disk").unwrap();
+        assert_eq!(uploaded_text(&conn, "old").unwrap().1, "on disk");
+    }
+
     #[test]
     fn nothing_is_written_beside_the_users_own_file() {
         let data = tempfile::tempdir().unwrap();

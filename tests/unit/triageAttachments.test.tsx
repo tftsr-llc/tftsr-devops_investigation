@@ -7,6 +7,10 @@ import {
   chatMessageCmd,
   uploadLogFileCmd,
   uploadImageAttachmentCmd,
+  getIssueCmd,
+  getIssueMessagesCmd,
+  listImageAttachmentsCmd,
+  updateIssueCmd,
   deleteImageAttachmentCmd,
   deleteLogFileCmd,
 } from "@/lib/tauriCommands";
@@ -25,6 +29,7 @@ vi.mock("@/lib/tauriCommands", () => ({
     resolution_steps: [],
   })),
   getIssueMessagesCmd: vi.fn(async () => []),
+  listImageAttachmentsCmd: vi.fn(async () => []),
   updateIssueCmd: vi.fn(),
   addFiveWhyCmd: vi.fn(),
   addTimelineEventCmd: vi.fn(),
@@ -104,5 +109,74 @@ describe("attachments on Triage", () => {
     await waitFor(() => expect(deleteLogFileCmd).toHaveBeenCalledWith("f1"));
     fireEvent.click((await screen.findByText("s.png")).querySelector("button")!);
     await waitFor(() => expect(deleteImageAttachmentCmd).toHaveBeenCalledWith("g1"));
+  });
+
+  it("asks for a review when a screenshot is sent on its own", async () => {
+    vi.mocked(open).mockResolvedValue(["/tmp/s.png"]);
+    vi.mocked(uploadImageAttachmentCmd).mockResolvedValue({ id: "g1", file_name: "s.png" } as never);
+    vi.mocked(chatMessageCmd).mockResolvedValue({ content: "seen" } as never);
+    await open_triage();
+    fireEvent.click(attachButton());
+    await screen.findByText("s.png");
+    fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
+    await waitFor(() => expect(chatMessageCmd).toHaveBeenCalled());
+    expect(vi.mocked(chatMessageCmd).mock.calls[0][1]).toBe("Please review the attached files.");
+  });
+
+  const added = (id: string, name: string, uploaded_at: string) => ({
+    id,
+    file_name: name,
+    uploaded_at,
+  });
+  const issueWith = (logs: unknown[]) =>
+    ({
+      issue: { id: "i1", title: "t", category: "linux", status: "open" },
+      resolution_steps: [],
+      log_files: logs,
+    }) as never;
+
+  it("can send a screenshot added on Log Upload without typing", async () => {
+    vi.mocked(getIssueCmd).mockResolvedValueOnce(
+      issueWith([added("f1", "a.log", "2026-01-01 10:00:00")])
+    );
+    vi.mocked(listImageAttachmentsCmd).mockResolvedValueOnce([
+      added("g1", "s.png", "2026-01-01 10:00:00"),
+    ] as never);
+    vi.mocked(chatMessageCmd).mockResolvedValue({ content: "seen" } as never);
+    await open_triage();
+    await screen.findByText("s.png");
+    fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
+    await waitFor(() => expect(chatMessageCmd).toHaveBeenCalled());
+    expect(vi.mocked(chatMessageCmd).mock.calls[0][2]).toEqual(["f1"]);
+  });
+
+  it("does not offer again what an earlier message already sent", async () => {
+    vi.mocked(getIssueCmd).mockResolvedValueOnce(
+      issueWith([added("f1", "old.log", "2026-01-01 10:00:00")])
+    );
+    vi.mocked(getIssueMessagesCmd).mockResolvedValueOnce([
+      { role: "user", content: "hi", created_at: "2026-01-01 11:00:00" },
+    ] as never);
+    vi.mocked(listImageAttachmentsCmd).mockResolvedValueOnce([
+      added("g2", "new.png", "2026-01-01 12:00:00"),
+    ] as never);
+    await open_triage();
+    await screen.findByText("new.png");
+    expect(screen.queryByText("old.log")).toBeNull();
+  });
+
+  it("still closes the issue when the only unsent files came from Log Upload", async () => {
+    vi.mocked(listImageAttachmentsCmd).mockResolvedValueOnce([
+      added("g1", "s.png", "2026-01-01 10:00:00"),
+    ] as never);
+    await open_triage();
+    await screen.findByText("s.png");
+    const box = screen.getByRole("textbox");
+    fireEvent.change(box, { target: { value: "please close this issue" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() =>
+      expect(updateIssueCmd).toHaveBeenCalledWith("i1", { status: "resolved" })
+    );
+    expect(chatMessageCmd).not.toHaveBeenCalled();
   });
 });

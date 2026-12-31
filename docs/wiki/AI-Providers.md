@@ -215,7 +215,7 @@ An attachment is never shortened.
 - Up to 24,000 bytes in total, the files go into the message whole.
 - Larger files are read part by part, one request per part, and the question is answered from notes on every part. A part that cannot be read fails the whole message, so a partial reading never looks complete. Triage shows "Reading attachments: part N of M".
 - With tool calling, the model can read any part again, as written, with `read_attachment`.
-- Text is redacted according to your PII settings before it is sent.
+- Text is redacted according to your PII settings before it is sent. A file reviewed on Log Upload is sent as reviewed: what you chose to keep is not redacted again.
 - A large log means many requests: a 1 MB file is about 44 parts. With a paid provider this costs accordingly.
 - A reply that stops early (output limit, content filter, refusal) is not accepted as notes: the part is read again in smaller pieces, then fails. A cut-off final answer says so. A custom API that reports no stop reason cannot be checked.
 - Rate limits, timeouts and server errors are retried up to three times.
