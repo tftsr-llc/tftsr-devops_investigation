@@ -77,6 +77,24 @@ impl Ctx {
     }
 }
 
+impl Ctx {
+    fn record_evidence_download(&self, id: &str) -> Result<(), String> {
+        use tauri::Manager;
+        let state = self.window.state::<crate::state::AppState>();
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        crate::collect::store::record_download(&conn, id)
+    }
+
+    /// Run until the server stops: unfetched evidence copies do not linger.
+    pub(crate) async fn expire_evidence_copies(self: std::sync::Arc<Self>) {
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
+        loop {
+            tick.tick().await;
+            self.files.sweep(std::time::Duration::from_secs(600));
+        }
+    }
+}
+
 type Reply = Response<Body>;
 
 fn reply(status: StatusCode, body: &Value) -> Reply {
@@ -472,6 +490,12 @@ pub fn routes(
                     format!("attachment; filename*=UTF-8''{}", urlencoding::encode(name));
                 match tokio::fs::read(&path).await {
                     Ok(bytes) => {
+                        if let Some(id) = super::files::evidence_id(&path) {
+                            if let Err(e) = ctx.record_evidence_download(&id) {
+                                return fail(StatusCode::INTERNAL_SERVER_ERROR, &e);
+                            }
+                        }
+                        ctx.files.served(&path);
                         let mut response = Response::new(Body::from(bytes));
                         if let Ok(value) = header::HeaderValue::from_str(&disposition) {
                             response

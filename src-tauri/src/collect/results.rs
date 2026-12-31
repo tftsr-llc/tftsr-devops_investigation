@@ -31,7 +31,7 @@ impl Summary {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
 pub struct Entry {
     pub name: String,
     pub size: u64,

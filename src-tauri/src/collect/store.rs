@@ -135,8 +135,17 @@ pub fn save_target(conn: &Connection, input: &TargetInput) -> Result<String, Str
         .id
         .clone()
         .unwrap_or_else(|| uuid::Uuid::now_v7().to_string());
+    let moved: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM evidence_targets
+              WHERE id = ?1 AND (hostname <> ?2 OR port <> ?3))",
+            rusqlite::params![id, input.hostname, input.port],
+            |r| r.get(0),
+        )
+        .map_err(db_error)?;
     // A confirmed host key belongs to an address, so it goes when that changes.
-    conn.execute(
+    let tx = conn.unchecked_transaction().map_err(db_error)?;
+    tx.execute(
         "INSERT INTO evidence_targets
            (id, name, hostname, port, username, os, key_path, encrypted_secret,
             secret_kind, jump_target_id, use_sudo)
@@ -146,7 +155,8 @@ pub fn save_target(conn: &Connection, input: &TargetInput) -> Result<String, Str
            host_key = CASE WHEN hostname = ?3 AND port = ?4 THEN host_key END,
            hostname = ?3, port = ?4, username = ?5, os = ?6, key_path = ?7,
            encrypted_secret =
-             COALESCE(?8, CASE WHEN secret_kind IS ?9 THEN encrypted_secret END),
+             COALESCE(?8, CASE WHEN secret_kind IS ?9 AND hostname = ?3 AND port = ?4
+               AND jump_target_id IS ?10 THEN encrypted_secret END),
            secret_kind = ?9, jump_target_id = ?10, use_sudo = ?11",
         rusqlite::params![
             id,
@@ -168,6 +178,17 @@ pub fn save_target(conn: &Connection, input: &TargetInput) -> Result<String, Str
         }
         _ => db_error(e),
     })?;
+    // A moved jump host is a different path: what was saved for the targets
+    // behind it must not be sent over it until the user enters it again.
+    if moved {
+        tx.execute(
+            "UPDATE evidence_targets SET encrypted_secret = NULL, host_key = NULL
+             WHERE jump_target_id = ?1",
+            [&id],
+        )
+        .map_err(db_error)?;
+    }
+    tx.commit().map_err(db_error)?;
     Ok(id)
 }
 
@@ -222,11 +243,15 @@ pub fn confirm_host_key(conn: &Connection, id: &str, fingerprint: &str) -> Resul
     }) {
         return Err("That is not a host key fingerprint".into());
     }
-    conn.execute(
-        "UPDATE evidence_targets SET host_key = ?2 WHERE id = ?1",
-        [id, fingerprint],
-    )
-    .map_err(db_error)?;
+    let updated = conn
+        .execute(
+            "UPDATE evidence_targets SET host_key = ?2 WHERE id = ?1",
+            [id, fingerprint],
+        )
+        .map_err(db_error)?;
+    if updated == 0 {
+        return Err("That target no longer exists".into());
+    }
     write_audit_event(
         conn,
         "evidence_host_key_confirmed",
@@ -284,6 +309,24 @@ fn one_login(conn: &Connection, id: &str) -> Result<(Login, Option<String>, bool
         key_passphrase: of("passphrase"),
     };
     Ok((Login { config, host_key }, jump, sudo))
+}
+
+impl Connect {
+    /// Where a connection goes and as whom: what the user approves.
+    pub fn describe(&self) -> String {
+        let at = |l: &Login| {
+            let c = &l.config;
+            format!("{}@{}:{}", c.username, c.hostname, c.port)
+        };
+        let mut text = at(&self.target);
+        if let Some(jump) = &self.jump {
+            text.push_str(&format!(" via {}", at(jump)));
+        }
+        if self.use_sudo {
+            text.push_str(" using sudo");
+        }
+        text
+    }
 }
 
 /// What is needed to connect, with secrets decrypted.
@@ -443,6 +486,9 @@ pub fn evidence_folder(data_dir: &Path) -> Result<PathBuf, String> {
 
 const LOCK_FILE: &str = ".lock";
 
+/// Start of the name of a copy being written for the user.
+pub(crate) const EXPORT_PREFIX: &str = ".evidence-tmp-";
+
 /// Tidy up after a crash. The returned lock must be held while the app runs:
 /// it tells another instance that collections here may still be in progress,
 /// and then nothing is touched.
@@ -472,6 +518,11 @@ pub fn recover(
 
 /// Held for the life of the process: the app's setup returns before it runs.
 static HELD: Mutex<Vec<std::fs::File>> = Mutex::new(Vec::new());
+
+/// Whether collections here are protected from another instance's clean-up.
+pub fn is_locked() -> bool {
+    HELD.lock().is_ok_and(|held| !held.is_empty())
+}
 
 pub fn start_up(conn: &Connection, data_dir: &Path) {
     // Without the key nothing can be adopted; such files are simply kept.
@@ -570,7 +621,7 @@ fn lock(db: &Mutex<Connection>) -> Result<MutexGuard<'_, Connection>, String> {
 
 /// The plain archive in a temporary file, checked against its recorded hash.
 /// The database is locked only to look the record up.
-fn unsealed(
+pub(crate) fn unsealed(
     db: &Mutex<Connection>,
     data_dir: &Path,
     id: &str,
@@ -596,7 +647,7 @@ fn unsealed(
     Ok(plain)
 }
 
-/// Give the user their copy. Only a complete one counts as downloaded.
+/// Write out the plain copy the user asked for.
 pub fn export(
     db: &Mutex<Connection>,
     data_dir: &Path,
@@ -616,16 +667,24 @@ pub fn export(
             .map_err(|e| format!("Could not save the copy: {e}"))?;
     }
     to.flush()
-        .map_err(|e| format!("Could not save the copy: {e}"))?;
-    let conn = lock(db)?;
-    write_audit_event(&conn, "evidence_download", "evidence_collection", id, "")
+        .map_err(|e| format!("Could not save the copy: {e}"))
+}
+
+/// Call once the user really has the copy: it lets the AI read the archive.
+pub fn record_download(conn: &Connection, id: &str) -> Result<(), String> {
+    let tx = conn.unchecked_transaction().map_err(db_error)?;
+    let updated = tx
+        .execute(
+            "UPDATE evidence_collections SET downloaded_at = datetime('now') WHERE id = ?1",
+            [id],
+        )
+        .map_err(db_error)?;
+    if updated == 0 {
+        return Err("Unknown collection".into());
+    }
+    write_audit_event(&tx, "evidence_download", "evidence_collection", id, "")
         .map_err(|e| format!("Could not record the download: {e}"))?;
-    conn.execute(
-        "UPDATE evidence_collections SET downloaded_at = datetime('now') WHERE id = ?1",
-        [id],
-    )
-    .map_err(db_error)?;
-    Ok(())
+    tx.commit().map_err(db_error)
 }
 
 /// The archive for the model to read, only after the user has a copy.
@@ -835,6 +894,7 @@ mod tests {
 
         let mut copy = Vec::new();
         export(&db, dir.path(), &id, &mut copy, &KEY).unwrap();
+        record_download(&db.lock().unwrap(), &id).unwrap();
         assert_eq!(copy, b"zip bytes");
         let read = archive_for_ai(&db, dir.path(), &id, &KEY).unwrap();
         assert_eq!(std::fs::read(read.path()).unwrap(), b"zip bytes");
@@ -980,6 +1040,7 @@ mod tests {
         let db = Mutex::new(conn);
         let mut copy = Vec::new();
         export(&db, dir.path(), &id, &mut copy, &KEY).unwrap();
+        record_download(&db.lock().unwrap(), &id).unwrap();
         assert_eq!(copy, b"zip");
     }
 
@@ -1028,5 +1089,65 @@ mod tests {
         let _lock = recover(&conn, dir.path(), &KEY).unwrap();
         let other = std::fs::File::open(dir.path().join("evidence").join(LOCK_FILE)).unwrap();
         assert!(other.try_lock().is_err());
+    }
+
+    #[test]
+    fn a_stored_secret_does_not_follow_a_target_to_a_new_address() {
+        let conn = db();
+        let jump = save_target(&conn, &input("jump")).unwrap();
+        for change in [
+            (|t: &mut TargetInput, _: &str| t.hostname = "other.example".into())
+                as fn(&mut TargetInput, &str),
+            |t, _| t.port = 2222,
+            |t, jump| t.jump_target_id = Some(jump.to_string()),
+        ] {
+            let mut target = input("web");
+            target.secret = Some("hunter2".into());
+            target.secret_kind = Some("password".into());
+            let id = save_target(&conn, &target).unwrap();
+            target.id = Some(id.clone());
+            target.secret = None;
+            change(&mut target, &jump);
+            save_target(&conn, &target).unwrap();
+            assert_eq!(login(&conn, &id).unwrap().target.config.password, None);
+            delete_target(&conn, &id).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_missing_target_or_collection_is_not_recorded_as_done() {
+        let conn = db();
+        assert!(confirm_host_key(&conn, "gone", "SHA256:abc").is_err());
+        assert!(record_download(&conn, "gone").is_err());
+        let audited: i64 = conn
+            .query_row("SELECT count(*) FROM audit_log", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(audited, 0);
+    }
+
+    #[test]
+    fn moving_a_jump_host_drops_the_secrets_and_pins_behind_it() {
+        let conn = db();
+        let mut jump = input("jump");
+        let jump_id = save_target(&conn, &jump).unwrap();
+        let mut inner = input("db");
+        inner.jump_target_id = Some(jump_id.clone());
+        inner.secret = Some("hunter2".into());
+        inner.secret_kind = Some("password".into());
+        let inner_id = save_target(&conn, &inner).unwrap();
+        confirm_host_key(&conn, &inner_id, "SHA256:abc").unwrap();
+        jump.id = Some(jump_id);
+        save_target(&conn, &jump).unwrap();
+        assert!(login(&conn, &inner_id)
+            .unwrap()
+            .target
+            .config
+            .password
+            .is_some());
+        jump.hostname = "elsewhere.example".into();
+        save_target(&conn, &jump).unwrap();
+        let behind = login(&conn, &inner_id).unwrap().target;
+        assert_eq!(behind.config.password, None);
+        assert_eq!(behind.host_key, None);
     }
 }

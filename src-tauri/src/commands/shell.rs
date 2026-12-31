@@ -170,6 +170,17 @@ pub async fn sync_kubeconfigs(
     crate::shell::kubeconfig_sync::run_sync(&app, &state).await
 }
 
+/// Licenses of which one is needed to give this answer. Remembering a command
+/// creates a shell rule, which only Kubernetes can see or remove.
+pub(crate) fn approval_licenses(decision: &str) -> &'static [crate::licensing::guard::Entitlement] {
+    use crate::licensing::guard::Entitlement::*;
+    match decision {
+        "deny" => &[],
+        "allow_once" => &[Kubernetes, DbGui, Proxmox, Agentic],
+        _ => &[Kubernetes],
+    }
+}
+
 #[tauri::command]
 pub async fn respond_to_shell_approval(
     approval_id: String,
@@ -177,12 +188,17 @@ pub async fn respond_to_shell_approval(
     scope: Option<String>, // "exact" or "command"; only used by the two remembering decisions
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    crate::licensing::guard::require(&state, crate::licensing::guard::Entitlement::Kubernetes)?;
     if !matches!(
         decision.as_str(),
         "deny" | "allow_once" | "allow_session" | "allow_always"
     ) {
         return Err(format!("Unknown approval decision '{decision}'"));
+    }
+    // Shell, database, Proxmox and evidence approvals all answer here. Saying
+    // no never needs a license.
+    let licenses = approval_licenses(&decision);
+    if !licenses.is_empty() {
+        crate::licensing::guard::require_any(&state, licenses)?;
     }
     if scope
         .as_deref()

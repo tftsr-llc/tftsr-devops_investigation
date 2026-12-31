@@ -8,6 +8,7 @@ pub mod database;
 pub mod database_security;
 pub mod db;
 pub mod docs;
+pub mod evidence;
 pub mod image;
 pub mod integrations;
 pub mod jump_server;
