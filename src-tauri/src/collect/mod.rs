@@ -4,3 +4,5 @@
 pub mod artifacts;
 pub mod binaries;
 pub mod results;
+pub mod runner;
+pub mod ssh;
