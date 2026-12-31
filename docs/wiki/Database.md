@@ -555,3 +555,8 @@ Database connections now support SSH tunnel configuration metadata:
 ### 056 — ai_providers device_id
 
 - `ALTER TABLE ai_providers ADD COLUMN device_id TEXT;` (nullable). The Tiiny device a `tiiny` provider was confirmed against. Existing rows keep `NULL`, and a `tiiny` provider with `NULL` must be confirmed again under Settings > Tiiny before it can send anything. The API key is stored in `encrypted_api_key` as for every provider.
+
+## Evidence collection (migration 057)
+
+- `evidence_targets`: remote systems to collect from. Secrets are encrypted; `host_key` holds the pinned SSH host key.
+- `evidence_collections`: one row per collection, removed with its issue. `downloaded_at` stays empty until the user has downloaded a copy; the AI may not read the archive before that.

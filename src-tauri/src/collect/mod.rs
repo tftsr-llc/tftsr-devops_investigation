@@ -1,0 +1,6 @@
+//! Forensic evidence collection from remote systems with Velociraptor.
+//! The collector is uploaded over SSH, run once, and removed again.
+
+pub mod artifacts;
+pub mod binaries;
+pub mod results;
