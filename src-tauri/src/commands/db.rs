@@ -338,7 +338,11 @@ pub async fn delete_issue(issue_id: String, state: State<'_, AppState>) -> Resul
         .map_err(|e| e.to_string())?;
 
     tx.commit().map_err(|e| e.to_string())?;
-    crate::collect::store::remove_archives(&archives)
+    // The issue is gone; start-up removes any file left without a record.
+    if let Err(e) = crate::collect::store::remove_archives(&archives) {
+        tracing::warn!("{e}");
+    }
+    Ok(())
 }
 
 #[tauri::command]

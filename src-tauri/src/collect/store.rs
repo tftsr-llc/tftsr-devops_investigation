@@ -425,10 +425,10 @@ pub fn finish_collection(
             rusqlite::params![id, status, sealed.sha256, sealed.size as i64, summary],
         )
         .map_err(db_error);
-    if !matches!(updated, Ok(1)) {
+    // A database error keeps the file: start-up can still put it on its record.
+    if updated? == 0 {
         // Nothing would point at the file.
         remove_archives(&[archive_path(data_dir, id)?])?;
-        updated?;
         return Err("The issue was deleted while its evidence was collected".into());
     }
     Ok(())
@@ -441,15 +441,34 @@ pub fn evidence_folder(data_dir: &Path) -> Result<PathBuf, String> {
     Ok(folder)
 }
 
-/// At start-up: nothing is running yet, so unfinished records were cut off
-/// and anything that is not a sealed archive is a leftover plain copy.
-pub fn recover(conn: &Connection, data_dir: &Path) -> Result<(), String> {
-    for entry in std::fs::read_dir(evidence_folder(data_dir)?).map_err(|e| e.to_string())? {
-        let path = entry.map_err(|e| e.to_string())?.path();
-        if path.extension().is_none_or(|e| e != "sealed") {
-            remove_archives(&[path])?;
-        }
+const LOCK_FILE: &str = ".lock";
+
+/// Tidy up after a crash. The returned lock must be held while the app runs:
+/// it tells another instance that collections here may still be in progress,
+/// and then nothing is touched.
+pub fn recover(
+    conn: &Connection,
+    data_dir: &Path,
+    key: &[u8; 32],
+) -> Result<std::fs::File, String> {
+    let folder = evidence_folder(data_dir)?;
+    let lock = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(folder.join(LOCK_FILE))
+        .map_err(|e| e.to_string())?;
+    let alone = lock.try_lock().is_ok();
+    if alone {
+        let tidied = tidy(conn, data_dir, &folder, key);
+        lock.unlock().map_err(|e| e.to_string())?;
+        tidied?;
     }
+    lock.lock_shared().map_err(|e| e.to_string())?;
+    Ok(lock)
+}
+
+fn tidy(conn: &Connection, data_dir: &Path, folder: &Path, key: &[u8; 32]) -> Result<(), String> {
     conn.execute(
         "UPDATE evidence_collections
          SET status = 'failed', summary = '{\"error\":\"TRCAA closed during the collection\"}'
@@ -457,7 +476,65 @@ pub fn recover(conn: &Connection, data_dir: &Path) -> Result<(), String> {
         [],
     )
     .map_err(db_error)?;
+    for entry in std::fs::read_dir(folder).map_err(|e| e.to_string())? {
+        let path = entry.map_err(|e| e.to_string())?.path();
+        if path.file_name().is_some_and(|n| n == LOCK_FILE) {
+            continue;
+        }
+        let tidied = if path.extension().is_some_and(|e| e == "sealed") {
+            adopt_or_remove(conn, data_dir, &path, key)
+        } else {
+            remove_archives(std::slice::from_ref(&path))
+        };
+        // One bad entry must not leave the other plain copies in place.
+        if let Err(e) = tidied {
+            tracing::warn!("Could not tidy {path:?}: {e}");
+        }
+    }
     Ok(())
+}
+
+/// A sealed archive with no record is removed. One whose record never got its
+/// hash (a crash just after it was stored) is put on the record.
+fn adopt_or_remove(
+    conn: &Connection,
+    data_dir: &Path,
+    path: &Path,
+    key: &[u8; 32],
+) -> Result<(), String> {
+    let id = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default();
+    let hash: Option<Option<String>> = conn
+        .query_row(
+            "SELECT sha256 FROM evidence_collections WHERE id = ?1",
+            [id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(db_error)?;
+    match hash {
+        None => remove_archives(&[path.to_path_buf()]),
+        Some(Some(_)) => Ok(()),
+        Some(None) => {
+            let mut sealed = std::fs::File::open(path).map_err(|e| e.to_string())?;
+            let folder = evidence_folder(data_dir)?;
+            let mut plain = tempfile::NamedTempFile::new_in(folder).map_err(|e| e.to_string())?;
+            seal::open(&mut sealed, &mut plain, key)?;
+            plain.flush().map_err(|e| e.to_string())?;
+            let (sha256, size) = hash_file(plain.path())?;
+            conn.execute(
+                "UPDATE evidence_collections
+                 SET status = 'partial', sha256 = ?2, size = ?3,
+                     summary = '{\"note\":\"Recovered after TRCAA closed\"}'
+                 WHERE id = ?1",
+                rusqlite::params![id, sha256, size as i64],
+            )
+            .map_err(db_error)?;
+            Ok(())
+        }
+    }
 }
 
 pub fn fail_collection(conn: &Connection, id: &str, summary: &str) -> Result<(), String> {
@@ -579,15 +656,17 @@ pub fn issue_archives(
     ids.iter().map(|id| archive_path(data_dir, id)).collect()
 }
 
+/// Tries every file, and reports the last failure.
 pub fn remove_archives(files: &[PathBuf]) -> Result<(), String> {
+    let mut result = Ok(());
     for file in files {
         match std::fs::remove_file(file) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(format!("Could not remove stored evidence: {e}")),
+            Err(e) => result = Err(format!("Could not remove stored evidence: {e}")),
         }
     }
-    Ok(())
+    result
 }
 
 #[cfg(test)]
@@ -840,10 +919,76 @@ mod tests {
         let cut = start_collection(&conn, "i1", "t1", "h", &["system"], "why").unwrap();
         let plain = dir.path().join("evidence").join(".tmpLEFT");
         std::fs::write(&plain, b"plain").unwrap();
-        recover(&conn, dir.path()).unwrap();
+        drop(recover(&conn, dir.path(), &KEY).unwrap());
         assert!(!plain.exists());
         assert!(archive_path(dir.path(), &kept).unwrap().exists());
         assert_eq!(collection(&conn, &cut).unwrap().status, "failed");
         assert_eq!(collection(&conn, &kept).unwrap().status, "complete");
+    }
+
+    #[test]
+    fn a_second_instance_leaves_the_first_ones_work_alone() {
+        let conn = db();
+        let dir = tempfile::tempdir().unwrap();
+        let first = recover(&conn, dir.path(), &KEY).unwrap();
+        let running = start_collection(&conn, "i1", "t1", "h", &["system"], "why").unwrap();
+        let plain = dir.path().join("evidence").join(".tmpBUSY");
+        std::fs::write(&plain, b"plain").unwrap();
+        let second = recover(&conn, dir.path(), &KEY).unwrap();
+        assert!(plain.exists());
+        assert_eq!(collection(&conn, &running).unwrap().status, "running");
+        drop((first, second));
+        drop(recover(&conn, dir.path(), &KEY).unwrap());
+        assert!(!plain.exists());
+    }
+
+    #[test]
+    fn recovery_adopts_a_sealed_archive_and_removes_an_unowned_one() {
+        let conn = db();
+        let dir = tempfile::tempdir().unwrap();
+        // Cut off between storing the file and updating the record.
+        let id = start_collection(&conn, "i1", "t1", "h", &["system"], "why").unwrap();
+        let mut archive = tempfile::NamedTempFile::new().unwrap();
+        std::io::Write::write_all(&mut archive, b"zip").unwrap();
+        seal_archive(dir.path(), &id, archive.path(), &KEY).unwrap();
+        let unowned = uuid::Uuid::now_v7().to_string();
+        seal_archive(dir.path(), &unowned, archive.path(), &KEY).unwrap();
+        // Something that cannot be removed does not stop the rest.
+        std::fs::create_dir(dir.path().join("evidence").join("aaa")).unwrap();
+        drop(recover(&conn, dir.path(), &KEY).unwrap());
+        assert!(!archive_path(dir.path(), &unowned).unwrap().exists());
+        let record = collection(&conn, &id).unwrap();
+        assert_eq!((record.status.as_str(), record.size), ("partial", Some(3)));
+        let db = Mutex::new(conn);
+        let mut copy = Vec::new();
+        export(&db, dir.path(), &id, &mut copy, &KEY).unwrap();
+        assert_eq!(copy, b"zip");
+    }
+
+    #[test]
+    fn a_database_error_keeps_the_archive() {
+        let conn = db();
+        let dir = tempfile::tempdir().unwrap();
+        let id = start_collection(&conn, "i1", "t1", "h", &["system"], "why").unwrap();
+        let archive = tempfile::NamedTempFile::new().unwrap();
+        let sealed = seal_archive(dir.path(), &id, archive.path(), &KEY).unwrap();
+        conn.execute_batch(
+            "CREATE TRIGGER busy BEFORE UPDATE ON evidence_collections
+             BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+        )
+        .unwrap();
+        assert!(finish_collection(&conn, dir.path(), &id, &sealed, "complete", "{}").is_err());
+        assert!(archive_path(dir.path(), &id).unwrap().exists());
+    }
+
+    #[test]
+    fn every_archive_is_tried_even_when_one_cannot_be_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let stuck = dir.path().join("stuck");
+        std::fs::create_dir(&stuck).unwrap();
+        let file = dir.path().join("file");
+        std::fs::write(&file, b"x").unwrap();
+        assert!(remove_archives(&[stuck, file.clone()]).is_err());
+        assert!(!file.exists());
     }
 }
