@@ -175,8 +175,30 @@ Jobs (run in parallel after autotag):
                          → cargo tauri build (aarch64-apple-darwin) — runs on local Mac
                          → {.dmg} uploaded to Gitea release
                          → existing same-name assets are deleted before upload (rerun-safe)
-                         → unsigned; after install run: xattr -cr /Applications/TRCAA.app
+                         → signed with Developer ID and notarized (scripts/macos-sign.sh)
 ```
+
+### macOS signing and notarization
+
+Both release workflows run `scripts/macos-sign.sh`, which signs the app with the
+hardened runtime, notarizes and staples it, then does the same for the DMG. Any
+failure fails the job and leaves no DMG to upload. Tests:
+`sh scripts/test-macos-sign.sh`.
+
+The certificate and notary key live in the login keychain of the macOS runner,
+not in CI secrets. Their source is the Vault KV secret `tftsr/Apple`. To set up a
+new runner or replace the certificate, as the runner's user:
+
+1. Write the `DEVELOPER_ID_APP_P12_B64` value, base64-decoded, to a `.p12` file
+   and the `ASC_KEY_P8_B64` value to a `.p8` file.
+2. `security import <file>.p12 -k ~/Library/Keychains/login.keychain-db -x -T /usr/bin/codesign`
+   (it prompts for the password; `-x` stops the key being exported again)
+3. `xcrun notarytool store-credentials trcaa-notary --key <file>.p8 --key-id <ASC_KEY_ID> --issuer <ASC_ISSUER_ID>`
+4. Delete both files. If `codesign` asks for keychain access, choose **Always Allow**.
+
+The runner user must stay logged in so the keychain is unlocked. The current
+certificate expires on 2027-11-13. After replacing it, update
+`APPLE_SIGNING_IDENTITY` in both workflows if the name changed.
 
 **Per-step agent routing (Woodpecker 2.x labels):**
 
