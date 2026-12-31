@@ -36,6 +36,9 @@ pub struct Collected {
     pub platform: Platform,
     pub artifacts: Vec<&'static str>,
     pub size: u64,
+    /// What the collector exited with. The archive decides success; a non-zero
+    /// code is worth showing beside it.
+    pub exit_status: i32,
     /// A directory that could not be removed from the target.
     pub leftover: Option<String>,
 }
@@ -132,10 +135,11 @@ pub fn run(
     };
     let leftover = (!matches!(removed, Ok(Output { status: 0, .. }))).then(|| dir.clone());
     match result {
-        Ok(size) => Ok(Collected {
+        Ok((size, exit_status)) => Ok(Collected {
             platform,
             artifacts: names,
             size,
+            exit_status,
             leftover,
         }),
         Err(message) => Err(Failure { message, leftover }),
@@ -149,7 +153,7 @@ fn collect(
     names: &[&str],
     dir: &str,
     archive: &mut dyn Write,
-) -> Result<u64, String> {
+) -> Result<(u64, i32), String> {
     let program = format!("{dir}/collector");
     let zip = format!("{dir}/collection.zip");
     remote.upload(&program, &collector.bytes)?;
@@ -175,7 +179,7 @@ fn collect(
         query(names, &zip)
     );
     // The exit code is not trusted; the archive is checked instead.
-    remote.exec(&command, Duration::from_secs(COLLECT_SECONDS + 60))?;
+    let ran = remote.exec(&command, Duration::from_secs(COLLECT_SECONDS + 60))?;
     if request.sudo {
         succeed(
             remote,
@@ -183,7 +187,8 @@ fn collect(
             "read the collection",
         )?;
     }
-    remote.download(&zip, archive, request.max_bytes)
+    let size = remote.download(&zip, archive, request.max_bytes)?;
+    Ok((size, ran.status))
 }
 
 #[cfg(test)]
@@ -212,6 +217,7 @@ mod tests {
         fail_cleanup: bool,
         no_sudo: bool,
         fail_run: bool,
+        run_status: i32,
         commands: RefCell<Vec<String>>,
     }
 
@@ -226,6 +232,7 @@ mod tests {
                 fail_cleanup: false,
                 no_sudo: false,
                 fail_run: false,
+                run_status: 0,
                 commands: RefCell::default(),
             }
         }
@@ -250,7 +257,10 @@ mod tests {
                 return Err("The command took too long".into());
             }
             let denied = self.no_sudo && command.starts_with("sudo") && !command.contains("||");
-            let status = i32::from(denied || (self.fail_cleanup && command.contains("rm -rf")));
+            let mut status = i32::from(denied || (self.fail_cleanup && command.contains("rm -rf")));
+            if command.contains("query") {
+                status = self.run_status;
+            }
             Ok(Output { status, stdout })
         }
         fn upload(&mut self, path: &str, bytes: &[u8]) -> Result<(), String> {
@@ -426,5 +436,14 @@ mod tests {
         let at = |part: &str| commands.iter().position(|c| c.contains(part)).unwrap();
         // The brackets keep the pattern from matching the shell that runs it.
         assert!(at("pkill -KILL -f '/tmp/trcaa.Ab12Cd/[c]ollector'") < at("rm -rf"));
+    }
+
+    #[test]
+    fn the_collectors_exit_code_is_recorded_but_does_not_decide() {
+        let mut fake = Fake::linux();
+        fake.run_status = 3;
+        let collected = go(&mut fake, false, 1 << 20).0.unwrap();
+        assert_eq!(collected.exit_status, 3);
+        assert_eq!(collected.size, fake.zip.len() as u64);
     }
 }
