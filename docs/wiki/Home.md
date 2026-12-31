@@ -37,7 +37,7 @@
 - **RCA + Post-Mortem Generation** — Auto-populated Markdown templates, exportable as MD/PDF
 - **Ollama Management** — Hardware detection, model recommendations, in-app model management
 - **Audit Trail** — Every external data send logged with SHA-256 hash
-- **Domain-Specific Prompts** — 16 IT domains spanning infrastructure, security, automation, and identity
+- **Domain-Specific Prompts** — 17 IT domains spanning infrastructure, security, automation, and identity
 - **Image Attachments** — Upload and manage image files with PII detection and mandatory user approval
 
 ## Releases

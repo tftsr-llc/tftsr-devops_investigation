@@ -570,7 +570,11 @@ pub async fn chat_message(
 
     // Load agent system
     let agent_registry = create_agent_registry();
-    let devops_agent = agent_registry.get("devops-incident-responder");
+    let agent_name = {
+        let db = state.db.lock().map_err(|e| e.to_string())?;
+        crate::ai::agents::agent_name_for_issue(&db, &issue_id)?
+    };
+    let agent = agent_registry.get(agent_name);
 
     // Tool execution configuration
     const MAX_TOOL_ITERATIONS: usize = 20;
@@ -621,7 +625,7 @@ pub async fn chat_message(
     // whether or not tools are enabled, so no answer can rest on invented data.
     system_parts.extend(crate::ai::grounding::grounding_parts(tools.as_deref()));
 
-    if let Some(agent) = devops_agent {
+    if let Some(agent) = agent {
         system_parts.push(agent.system_prompt.clone());
     }
 
