@@ -13,6 +13,7 @@ pub mod audit;
 pub mod audit_offload;
 
 pub mod cli;
+pub mod collect;
 pub mod commands;
 pub mod db;
 pub mod db_drivers;

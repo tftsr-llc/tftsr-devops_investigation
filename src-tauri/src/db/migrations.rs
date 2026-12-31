@@ -829,6 +829,41 @@ pub fn run_migrations(conn: &Connection) -> anyhow::Result<()> {
             "056_add_ai_providers_device_id",
             "ALTER TABLE ai_providers ADD COLUMN device_id TEXT;",
         ),
+        (
+            "057_create_evidence_tables",
+            "CREATE TABLE IF NOT EXISTS evidence_targets (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL UNIQUE,
+                hostname TEXT NOT NULL,
+                port INTEGER NOT NULL DEFAULT 22,
+                username TEXT NOT NULL,
+                os TEXT NOT NULL,
+                key_path TEXT,
+                encrypted_secret TEXT,
+                secret_kind TEXT,
+                jump_target_id TEXT REFERENCES evidence_targets(id) ON DELETE RESTRICT,
+                use_sudo INTEGER NOT NULL DEFAULT 0,
+                host_key TEXT,
+                created_at TEXT NOT NULL DEFAULT (datetime('now'))
+            );
+            CREATE TABLE IF NOT EXISTS evidence_collections (
+                id TEXT PRIMARY KEY,
+                issue_id TEXT NOT NULL REFERENCES issues(id) ON DELETE CASCADE,
+                target_id TEXT,
+                host TEXT NOT NULL,
+                artifacts TEXT NOT NULL,
+                reason TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL,
+                sha256 TEXT,
+                size INTEGER,
+                path TEXT,
+                summary TEXT,
+                created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                downloaded_at TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_evidence_collections_issue
+                ON evidence_collections(issue_id);",
+        ),
     ];
 
     for (name, sql) in migrations {
@@ -888,6 +923,53 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         run_migrations(&conn).unwrap();
         conn
+    }
+
+    #[test]
+    fn evidence_tables_keep_targets_and_follow_their_issue() {
+        let conn = setup_test_db();
+        conn.execute("PRAGMA foreign_keys = ON", []).unwrap();
+        conn.execute_batch(
+            "INSERT INTO issues (id, title) VALUES ('i1', 't');
+             INSERT INTO evidence_targets (id, name, hostname, username, os)
+               VALUES ('t1', 'web', 'web.example', 'ops', 'linux');
+             INSERT INTO evidence_collections (id, issue_id, target_id, host, artifacts, status)
+               VALUES ('c1', 'i1', 't1', 'web.example', '[]', 'running');",
+        )
+        .unwrap();
+        // New rows: SSH port, no pinned key, not downloaded.
+        let (port, key, downloaded): (i64, Option<String>, Option<String>) = conn
+            .query_row(
+                "SELECT t.port, t.host_key, c.downloaded_at FROM evidence_targets t
+                 JOIN evidence_collections c ON c.target_id = t.id",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!((port, key, downloaded), (22, None, None));
+        // A jump host in use cannot be removed: its targets would go direct.
+        conn.execute(
+            "INSERT INTO evidence_targets (id, name, hostname, username, os, jump_target_id)
+             VALUES ('t2', 'db', '10.0.0.2', 'ops', 'linux', 't1')",
+            [],
+        )
+        .unwrap();
+        assert!(conn
+            .execute("DELETE FROM evidence_targets WHERE id = 't1'", [])
+            .is_err());
+        conn.execute("DELETE FROM evidence_targets WHERE id = 't2'", [])
+            .unwrap();
+        // Removing a target keeps the evidence; removing the issue removes it.
+        conn.execute("DELETE FROM evidence_targets", []).unwrap();
+        let count = |conn: &Connection| -> i64 {
+            conn.query_row("SELECT COUNT(*) FROM evidence_collections", [], |r| {
+                r.get(0)
+            })
+            .unwrap()
+        };
+        assert_eq!(count(&conn), 1);
+        conn.execute("DELETE FROM issues", []).unwrap();
+        assert_eq!(count(&conn), 0);
     }
 
     #[test]
