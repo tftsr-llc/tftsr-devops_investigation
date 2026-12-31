@@ -44,8 +44,14 @@ impl FileStore {
                 .metadata()
                 .and_then(|m| m.modified())
                 .is_ok_and(|at| at.elapsed().is_ok_and(|e| e >= age));
-            if old && evidence_id(&path).is_some() {
-                self.served(&path);
+            let half_written = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with(crate::collect::store::EXPORT_PREFIX));
+            if old && (half_written || evidence_id(&path).is_some()) {
+                if let Err(e) = std::fs::remove_file(&path) {
+                    tracing::warn!("Could not remove an evidence copy: {e}");
+                }
             }
         }
     }
@@ -114,7 +120,8 @@ mod tests {
         assert!(!abandoned.exists() && report.exists());
 
         let cut_off = file(&format!("evidence-{ID}.zip"));
+        let half_written = file(".evidence-tmp-abc");
         let _again = FileStore::new(root).unwrap();
-        assert!(!cut_off.exists() && report.exists());
+        assert!(!cut_off.exists() && !half_written.exists() && report.exists());
     }
 }

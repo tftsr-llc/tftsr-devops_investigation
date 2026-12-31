@@ -17,3 +17,4 @@ Fourth part of remote evidence collection: the app commands for targets, collect
 - No progress or cancel yet; a collection runs until done or timed out.
 - The AI tools part must keep the shell tool out of the evidence folder.
 - The approval dialog must keep the line breaks of an evidence request and drop its shell-only notice (screens part).
+- Hide "Allow for Session" and "Always allow" without the Kubernetes license; the dialog drops the request when they are refused (screens part).

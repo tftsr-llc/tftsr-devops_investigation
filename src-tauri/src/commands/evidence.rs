@@ -232,6 +232,9 @@ pub async fn export_evidence(
     if cfg!(feature = "web") && Path::new(&path).file_name() != Some(expected.as_ref()) {
         return Err(format!("Save this archive as {expected}"));
     }
+    if cfg!(feature = "web") && !in_web_files(&state.app_data_dir, Path::new(&path)) {
+        return Err("The copy can only be written to the download folder".into());
+    }
     let db = state.db.clone();
     let data_dir = state.app_data_dir.clone();
     tokio::task::spawn_blocking(move || {
@@ -240,6 +243,16 @@ pub async fn export_evidence(
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// Where the web server keeps downloads, the only place it cleans up.
+fn in_web_files(data_dir: &Path, path: &Path) -> bool {
+    let root = data_dir.join("web-files").canonicalize();
+    let folder = path.parent().and_then(|p| p.canonicalize().ok());
+    match (root, folder) {
+        (Ok(root), Some(folder)) => folder.parent() == Some(root.as_path()),
+        _ => false,
+    }
 }
 
 /// A failed export leaves no file behind, and an existing one untouched.
@@ -254,7 +267,10 @@ fn export_to(
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .ok_or("Choose where to save the copy")?;
-    let mut copy = tempfile::NamedTempFile::new_in(folder)
+    // Named so the web server can clear one left half written.
+    let mut copy = tempfile::Builder::new()
+        .prefix(crate::collect::store::EXPORT_PREFIX)
+        .tempfile_in(folder)
         .map_err(|e| format!("Could not save the copy: {e}"))?;
     store::export(db, data_dir, id, &mut copy, key)?;
     copy.persist(path)
@@ -410,5 +426,20 @@ mod tests {
         assert!(approval_licenses("allow_once").contains(&Agentic));
         assert_eq!(approval_licenses("allow_session"), [Kubernetes]);
         assert_eq!(approval_licenses("allow_always"), [Kubernetes]);
+    }
+
+    #[test]
+    fn a_web_copy_can_only_be_written_to_the_download_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let inside = dir.path().join("web-files").join("one");
+        std::fs::create_dir_all(&inside).unwrap();
+        assert!(in_web_files(dir.path(), &inside.join("evidence.zip")));
+        for outside in [
+            dir.path().join("evidence.zip"),
+            dir.path().join("web-files").join("evidence.zip"),
+            inside.join("..").join("..").join("evidence.zip"),
+        ] {
+            assert!(!in_web_files(dir.path(), &outside), "{outside:?}");
+        }
     }
 }

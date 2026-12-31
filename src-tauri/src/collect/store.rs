@@ -135,8 +135,17 @@ pub fn save_target(conn: &Connection, input: &TargetInput) -> Result<String, Str
         .id
         .clone()
         .unwrap_or_else(|| uuid::Uuid::now_v7().to_string());
+    let moved: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM evidence_targets
+              WHERE id = ?1 AND (hostname <> ?2 OR port <> ?3))",
+            rusqlite::params![id, input.hostname, input.port],
+            |r| r.get(0),
+        )
+        .map_err(db_error)?;
     // A confirmed host key belongs to an address, so it goes when that changes.
-    conn.execute(
+    let tx = conn.unchecked_transaction().map_err(db_error)?;
+    tx.execute(
         "INSERT INTO evidence_targets
            (id, name, hostname, port, username, os, key_path, encrypted_secret,
             secret_kind, jump_target_id, use_sudo)
@@ -169,6 +178,17 @@ pub fn save_target(conn: &Connection, input: &TargetInput) -> Result<String, Str
         }
         _ => db_error(e),
     })?;
+    // A moved jump host is a different path: what was saved for the targets
+    // behind it must not be sent over it until the user enters it again.
+    if moved {
+        tx.execute(
+            "UPDATE evidence_targets SET encrypted_secret = NULL, host_key = NULL
+             WHERE jump_target_id = ?1",
+            [&id],
+        )
+        .map_err(db_error)?;
+    }
+    tx.commit().map_err(db_error)?;
     Ok(id)
 }
 
@@ -465,6 +485,9 @@ pub fn evidence_folder(data_dir: &Path) -> Result<PathBuf, String> {
 }
 
 const LOCK_FILE: &str = ".lock";
+
+/// Start of the name of a copy being written for the user.
+pub(crate) const EXPORT_PREFIX: &str = ".evidence-tmp-";
 
 /// Tidy up after a crash. The returned lock must be held while the app runs:
 /// it tells another instance that collections here may still be in progress,
@@ -1100,5 +1123,31 @@ mod tests {
             .query_row("SELECT count(*) FROM audit_log", [], |r| r.get(0))
             .unwrap();
         assert_eq!(audited, 0);
+    }
+
+    #[test]
+    fn moving_a_jump_host_drops_the_secrets_and_pins_behind_it() {
+        let conn = db();
+        let mut jump = input("jump");
+        let jump_id = save_target(&conn, &jump).unwrap();
+        let mut inner = input("db");
+        inner.jump_target_id = Some(jump_id.clone());
+        inner.secret = Some("hunter2".into());
+        inner.secret_kind = Some("password".into());
+        let inner_id = save_target(&conn, &inner).unwrap();
+        confirm_host_key(&conn, &inner_id, "SHA256:abc").unwrap();
+        jump.id = Some(jump_id);
+        save_target(&conn, &jump).unwrap();
+        assert!(login(&conn, &inner_id)
+            .unwrap()
+            .target
+            .config
+            .password
+            .is_some());
+        jump.hostname = "elsewhere.example".into();
+        save_target(&conn, &jump).unwrap();
+        let behind = login(&conn, &inner_id).unwrap().target;
+        assert_eq!(behind.config.password, None);
+        assert_eq!(behind.host_key, None);
     }
 }
