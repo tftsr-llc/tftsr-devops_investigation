@@ -298,6 +298,55 @@ fn extract_pcap_text(path: &Path) -> Result<String, String> {
         })
 }
 
+/// Whether `path` sits in a folder this app made for one stored file.
+fn is_app_copy(app_data_dir: &Path, path: &Path) -> bool {
+    let Some(Ok(parent)) = path.parent().map(Path::canonicalize) else {
+        return false;
+    };
+    let made_here = parent
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| uuid::Uuid::parse_str(n).is_ok());
+    made_here
+        && ["uploads", "web-files"].iter().any(|store| {
+            app_data_dir
+                .join(store)
+                .canonicalize()
+                .is_ok_and(|store| parent.parent() == Some(store.as_path()))
+        })
+}
+
+/// Where a log's text is kept for later steps: always inside the app, so
+/// nothing is written beside, or over, the user's own files.
+fn keep_text(
+    app_data_dir: &Path,
+    source: &Path,
+    text: &str,
+    extracted: bool,
+) -> Result<PathBuf, String> {
+    let stored = is_app_copy(app_data_dir, source);
+    if stored && !extracted {
+        return Ok(source.to_path_buf());
+    }
+    let mut name = source
+        .file_name()
+        .ok_or("That file name cannot be used")?
+        .to_os_string();
+    if extracted {
+        name.push(".extracted.txt");
+    }
+    let dir = match source.parent() {
+        Some(parent) if stored => parent.to_path_buf(),
+        _ => app_data_dir
+            .join("uploads")
+            .join(uuid::Uuid::now_v7().to_string()),
+    };
+    create_private_dir(&dir).map_err(|e| format!("Failed to store the file: {e}"))?;
+    let path = dir.join(name);
+    std::fs::write(&path, text).map_err(|e| format!("Failed to store the file: {e}"))?;
+    Ok(path)
+}
+
 /// Customer logs: readable by this user only.
 pub(crate) fn create_private_dir(dir: &Path) -> std::io::Result<()> {
     let mut builder = std::fs::DirBuilder::new();
@@ -352,23 +401,10 @@ pub(crate) fn remove_on_error<T>(
 /// Remove a stored copy this app made, with the files derived from it. A path
 /// anywhere else is the user's own file and is left alone.
 pub(crate) fn remove_app_copy(app_data_dir: &Path, path: &str) {
-    let Some(parent) = Path::new(path).parent() else {
-        return;
-    };
-    let Ok(parent) = parent.canonicalize() else {
-        return;
-    };
-    for store in ["uploads", "web-files"] {
-        let Ok(store) = app_data_dir.join(store).canonicalize() else {
-            continue;
-        };
-        // Each stored file has a folder of its own, directly under the store.
-        let made_here = parent
-            .file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| uuid::Uuid::parse_str(n).is_ok());
-        if made_here && parent.parent() == Some(store.as_path()) {
-            if let Err(e) = std::fs::remove_dir_all(&parent) {
+    let path = Path::new(path);
+    if let Some(parent) = path.parent() {
+        if is_app_copy(app_data_dir, path) {
+            if let Err(e) = std::fs::remove_dir_all(parent) {
                 warn!(error = %e, "failed to remove a stored attachment copy");
             }
         }
@@ -458,6 +494,7 @@ async fn store_log_file(
     file_path: String,
     state: State<'_, AppState>,
 ) -> Result<LogFile, String> {
+    let data_dir = state.app_data_dir.clone();
     let canonical_path = validate_log_file_path(&file_path)?;
 
     if !is_safe_file(&canonical_path) {
@@ -504,14 +541,9 @@ async fn store_log_file(
     };
 
     let is_binary = SAFE_BINARY_EXTENSIONS.contains(&file_ext.as_str());
-    let stored_path = if is_binary {
-        let extracted_path = canonical_path.with_extension("extracted.txt");
-        std::fs::write(&extracted_path, &extracted_text)
-            .map_err(|e| format!("Failed to write extracted text: {e}"))?;
-        extracted_path.to_string_lossy().to_string()
-    } else {
-        canonical_path.to_string_lossy().to_string()
-    };
+    let stored_path = keep_text(&data_dir, &canonical_path, &extracted_text, is_binary)?
+        .to_string_lossy()
+        .to_string();
 
     let log_file = LogFile::new(issue_id.clone(), file_name, stored_path, file_size);
     let log_file = LogFile {
@@ -903,6 +935,47 @@ pub async fn list_all_log_files(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn nothing_is_written_beside_the_users_own_file() {
+        let data = tempfile::tempdir().unwrap();
+        let theirs = tempfile::tempdir().unwrap();
+        let source = theirs.path().join("report.pdf");
+        std::fs::write(&source, "pdf").unwrap();
+        std::fs::write(theirs.path().join("report.extracted.txt"), "their notes").unwrap();
+
+        let first = keep_text(data.path(), &source, "from pdf", true).unwrap();
+        let second = keep_text(data.path(), &source, "again", true).unwrap();
+        assert!(first.starts_with(data.path().join("uploads")));
+        assert_ne!(first, second);
+        assert_eq!(std::fs::read_to_string(&first).unwrap(), "from pdf");
+        assert_eq!(
+            std::fs::read_to_string(theirs.path().join("report.extracted.txt")).unwrap(),
+            "their notes"
+        );
+        assert_eq!(std::fs::read_dir(theirs.path()).unwrap().count(), 2);
+
+        // A text log is copied too, so later steps see what was uploaded.
+        let log = theirs.path().join("app.log");
+        std::fs::write(&log, "then").unwrap();
+        let kept = keep_text(data.path(), &log, "then", false).unwrap();
+        std::fs::write(&log, "now").unwrap();
+        assert_eq!(kept.file_name().unwrap(), "app.log");
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), "then");
+        remove_app_copy(data.path(), &kept.to_string_lossy());
+        assert!(!kept.exists() && log.exists());
+    }
+
+    #[test]
+    fn a_file_already_in_the_app_keeps_its_folder() {
+        let data = tempfile::tempdir().unwrap();
+        let copy = write_dropped_file(&data.path().join("uploads"), "a.pdf", "aGk=").unwrap();
+        let copy = copy.canonicalize().unwrap();
+        let kept = keep_text(data.path(), &copy, "text", true).unwrap();
+        assert_eq!(kept.parent(), copy.parent());
+        assert_eq!(kept.file_name().unwrap(), "a.pdf.extracted.txt");
+        assert_eq!(keep_text(data.path(), &copy, "text", false).unwrap(), copy);
+    }
+
     #[test]
     fn only_copies_the_app_made_are_removed_with_their_attachment() {
         let data = tempfile::tempdir().unwrap();

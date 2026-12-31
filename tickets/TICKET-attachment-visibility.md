@@ -19,6 +19,5 @@ Follow-up to the attachment truncation audit finding. Images were stored but nev
 - Upload a log, a PDF and an image on Log Upload, then ask about them in chat.
 
 ## Not covered (follow-ups)
-- Drag and drop onto Log Upload does nothing in the desktop app (Tauri drag-drop setting); use click to browse.
 - The PII approve/reject toggles on Log Upload are not applied (no page calls `apply_redactions`). Chat still redacts by settings.
 - Stored copies are not removed when a whole issue is deleted.

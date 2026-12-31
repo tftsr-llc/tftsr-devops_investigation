@@ -1674,3 +1674,4 @@ Matching rules: a command rule is ignored when the command has any other risk fl
 
 - `save_dropped_file` `{ fileName, base64Content }`: stores a file chosen or dropped in the page under the app data folder and returns its path.
 - `delete_log_file` `{ logFileId }`: removes an attached log.
+- `upload_log_file` keeps the log's text under the app data folder; nothing is written beside the source file.

@@ -19,13 +19,20 @@ import {
 } from "@/lib/tauriCommands";
 import ImageGallery from "@/components/ImageGallery";
 import { storeFile } from "@/lib/storeFile";
+import { onFileDrop } from "@/lib/fileDrop";
+
+const IMAGE_PATH = /\.(png|jpe?g|gif|bmp|webp|svg)$/i;
+const baseName = (path: string) => path.split(/[\\/]/).pop() ?? path;
+
+/** A chosen file, or one dropped on the desktop app, which arrives as a path. */
+type Entry = { file: globalThis.File; path?: string; uploaded?: LogFile };
 
 export default function LogUpload() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const { piiSpans, approvedRedactions, setPiiSpans, setApprovedRedactions } = useSessionStore();
 
-  const [files, setFiles] = useState<{ file: File; uploaded?: LogFile }[]>([]);
+  const [files, setFiles] = useState<Entry[]>([]);
   const [images, setImages] = useState<ImageAttachment[]>([]);
   const [piiResult, setPiiResult] = useState<PiiDetectionResult | null>(null);
   const [isUploading, setIsUploading] = useState(false);
@@ -78,7 +85,7 @@ export default function LogUpload() {
       const results = await Promise.allSettled(
         files.map(async (entry) => {
           if (entry.uploaded) return entry;
-          const logFile = await uploadLogFileCmd(id, await storeFile(entry.file));
+          const logFile = await uploadLogFileCmd(id, entry.path ?? (await storeFile(entry.file)));
           return { ...entry, uploaded: logFile };
         })
       );
@@ -206,6 +213,41 @@ export default function LogUpload() {
 
 
 
+  useEffect(() => {
+    if (!id) return;
+    const addDropped = async (paths: string[]) => {
+      setError(null);
+      const logs = paths.filter((p) => !IMAGE_PATH.test(p));
+      setFiles((prev) => [
+        ...prev,
+        ...logs.map((path) => ({ file: new globalThis.File([], baseName(path)), path })),
+      ]);
+      const pictures = paths.filter((p) => IMAGE_PATH.test(p));
+      const results = await Promise.allSettled(
+        pictures.map((path) => uploadImageAttachmentCmd(id, path))
+      );
+      const uploaded = results.flatMap((r) => (r.status === "fulfilled" ? [r.value] : []));
+      setImages((prev) => [...prev, ...uploaded]);
+      const failed = results.flatMap((r, i) =>
+        r.status === "rejected" ? [`${baseName(pictures[i])}: ${String(r.reason)}`] : []
+      );
+      if (failed.length > 0) setError(failed.join("; "));
+    };
+
+    let cancelled = false;
+    let stop: (() => void) | undefined;
+    onFileDrop(addDropped)
+      .then((unlisten) => {
+        if (cancelled) unlisten();
+        else stop = unlisten;
+      })
+      .catch((e) => setError(`Drag and drop is unavailable: ${String(e)}`));
+    return () => {
+      cancelled = true;
+      stop?.();
+    };
+  }, [id]);
+
   const allUploaded = files.length > 0 && files.every((f) => f.uploaded);
   const piiReviewed = piiResult != null;
 
@@ -306,9 +348,12 @@ export default function LogUpload() {
                 <div className="flex items-center gap-2">
                   <File className="w-4 h-4 text-muted-foreground" />
                   <span className="text-sm">{entry.file.name}</span>
-                  <span className="text-xs text-muted-foreground">
-                    ({(entry.file.size / 1024).toFixed(1)} KB)
-                  </span>
+                  {/* A dropped path has no size until it is uploaded. */}
+                  {(!entry.path || entry.uploaded) && (
+                    <span className="text-xs text-muted-foreground">
+                      ({((entry.uploaded?.file_size ?? entry.file.size) / 1024).toFixed(1)} KB)
+                    </span>
+                  )}
                   {entry.uploaded && (
                     <Badge variant="outline">Uploaded</Badge>
                   )}
