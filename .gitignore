@@ -44,3 +44,7 @@ plans/
 # and npm's cache ends up at ./.npm instead of ~/.npm) — pure cache, never commit
 .npm/
 .bash_history
+
+# Velociraptor collectors (downloaded during build)
+src-tauri/resources/velociraptor/*.gz
+src-tauri/resources/velociraptor/*.part

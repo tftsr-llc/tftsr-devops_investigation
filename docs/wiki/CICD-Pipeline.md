@@ -253,6 +253,14 @@ From the arm64 agent (local machine), use the internal Gitea API URL (`${GITEA_U
 
 ---
 
+## Velociraptor Collectors
+
+`scripts/download-velociraptor.sh` fetches the pinned Velociraptor release for five targets (macOS x86_64 and arm64, Linux x86_64 and arm64, Windows x86_64), about 140 MB, and checks each against a SHA-256 in the script. It runs before every `tauri build` in both release workflows and in its own stage of `docker/tiiny/Dockerfile`. A mismatch fails the build.
+
+The files go to `src-tauri/resources/velociraptor/`, which Tauri bundles. The folder also holds Velociraptor's AGPL license and source link, so it exists even when the binaries have not been downloaded. The web image puts them in `/usr/share/trcaa/velociraptor` (`TRCAA_VELOCIRAPTOR_DIR`).
+
+---
+
 ## Multi-File Pipeline Support (Woodpecker 2.x)
 
 Woodpecker 2.x supports multiple pipeline files in the `.woodpecker/` directory.

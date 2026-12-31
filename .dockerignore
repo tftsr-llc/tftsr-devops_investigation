@@ -9,6 +9,7 @@
 !tailwind.config.ts
 !postcss.config.js
 !LICENSE
+!scripts/download-velociraptor.sh
 !src
 !docs
 !src-tauri
