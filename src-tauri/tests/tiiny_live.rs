@@ -70,6 +70,7 @@ async fn discovers_verifies_loads_chats_and_unloads() {
             content: text.into(),
             tool_call_id: None,
             tool_calls: None,
+            images: Vec::new(),
         }]
     };
     let listed = provider.list_models(&config).await.unwrap();

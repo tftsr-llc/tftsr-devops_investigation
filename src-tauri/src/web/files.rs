@@ -9,7 +9,7 @@ pub struct FileStore {
 
 impl FileStore {
     pub fn new(root: PathBuf) -> Result<Self, String> {
-        std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+        crate::commands::analysis::create_private_dir(&root).map_err(|e| e.to_string())?;
         let root = root.canonicalize().map_err(|e| e.to_string())?;
         Ok(Self { root })
     }
@@ -22,7 +22,7 @@ impl FileStore {
             .filter(|n| !n.is_empty() && n.len() <= 200 && !n.chars().any(char::is_control))
             .ok_or("That file name cannot be used")?;
         let dir = self.root.join(uuid::Uuid::now_v7().to_string());
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        crate::commands::analysis::create_private_dir(&dir).map_err(|e| e.to_string())?;
         Ok(dir.join(base))
     }
 

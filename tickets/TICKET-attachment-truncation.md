@@ -17,7 +17,7 @@ Found by an auditor. Chat attachments were cut at 8,000 bytes without telling th
 
 ## Not covered (follow-ups)
 - No cost confirmation, cancel or resume for very large files.
-- Images are stored but never sent to a model. Logs added on Log Upload reach the chat only through `read_attachment`.
+- Images and Log Upload files: see TICKET-attachment-visibility.
 - No time limit on tshark/tcpdump.
 
 ## Testing Needed

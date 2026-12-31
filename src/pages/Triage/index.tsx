@@ -11,6 +11,9 @@ import {
   getIssueCmd,
   getIssueMessagesCmd,
   uploadLogFileCmd,
+  uploadImageAttachmentCmd,
+  deleteImageAttachmentCmd,
+  deleteLogFileCmd,
   updateIssueCmd,
   addFiveWhyCmd,
   addTimelineEventCmd,
@@ -36,7 +39,9 @@ function isCloseIntent(message: string): boolean {
   return CLOSE_PATTERNS.some((p) => lower.includes(p));
 }
 
-type PendingFile = { name: string; logFileId: string };
+type PendingFile = { name: string; id: string; isImage: boolean };
+
+const IMAGE_FILE = /\.(png|jpe?g|gif|bmp|webp)$/i;
 
 export default function Triage() {
   const { id } = useParams<{ id: string }>();
@@ -107,8 +112,11 @@ export default function Triage() {
       const failed: string[] = [];
       for (const filePath of paths) {
         try {
-          const logFile = await uploadLogFileCmd(id, filePath);
-          setPendingFiles((prev) => [...prev, { name: logFile.file_name, logFileId: logFile.id }]);
+          const isImage = IMAGE_FILE.test(filePath);
+          const saved = isImage
+            ? await uploadImageAttachmentCmd(id, filePath)
+            : await uploadLogFileCmd(id, filePath);
+          setPendingFiles((prev) => [...prev, { name: saved.file_name, id: saved.id, isImage }]);
         } catch (e) {
           failed.push(`${filePath.split(/[\\/]/).pop()}: ${String(e)}`);
         }
@@ -116,6 +124,18 @@ export default function Triage() {
       if (failed.length > 0) setError(`Attachment failed: ${failed.join("; ")}`);
     } catch (e) {
       setError(`Attachment failed: ${String(e)}`);
+    }
+  };
+
+  // Attached files are sent with the next message, so removing one deletes it.
+  const handleRemove = async (index: number) => {
+    const file = pendingFiles[index];
+    if (!file) return;
+    try {
+      await (file.isImage ? deleteImageAttachmentCmd(file.id) : deleteLogFileCmd(file.id));
+      setPendingFiles((prev) => prev.filter((f) => f.id !== file.id));
+    } catch (e) {
+      setError(`Could not remove ${file.name}: ${String(e)}`);
     }
   };
 
@@ -162,7 +182,7 @@ export default function Triage() {
       created_at: Date.now(),
     };
     addMessage(userMsg);
-    const logFileIds = pendingFiles.map((f) => f.logFileId);
+    const logFileIds = sentFiles.filter((f) => !f.isImage).map((f) => f.id);
     setPendingFiles([]);
 
     try {
@@ -272,6 +292,12 @@ export default function Triage() {
         </div>
       )}
 
+      {pendingFiles.some((f) => f.isImage) && (
+        <p className="px-4 py-1 text-xs text-muted-foreground">
+          Images are sent as they are: PII in a picture cannot be redacted.
+        </p>
+      )}
+
       <AttachmentProgress issueId={id ?? ""} active={isLoading} />
 
       <div className="flex-1 overflow-hidden">
@@ -282,7 +308,7 @@ export default function Triage() {
           placeholder="Describe the problem or answer the AI's question..."
           pendingFiles={pendingFiles}
           onAttach={handleAttach}
-          onRemoveFile={(i) => setPendingFiles((prev) => prev.filter((_, idx) => idx !== i))}
+          onRemoveFile={handleRemove}
         />
       </div>
     </div>

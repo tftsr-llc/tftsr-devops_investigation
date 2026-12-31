@@ -11,6 +11,25 @@ fn is_generic_genai_format(api_format: Option<&str>) -> bool {
     matches!(api_format, Some("generic-genai") | Some("custom_rest")) // custom_rest for backward compatibility
 }
 
+/// Messages as chat completions expects them.
+pub(crate) fn wire_messages(messages: &[Message]) -> Vec<serde_json::Value> {
+    messages
+        .iter()
+        .map(|m| {
+            let mut wire = serde_json::json!(m);
+            if !m.images.is_empty() {
+                let mut parts = vec![serde_json::json!({ "type": "text", "text": m.content })];
+                parts.extend(m.images.iter().map(|image| {
+                    let url = format!("data:{};base64,{}", image.media_type, image.data);
+                    serde_json::json!({ "type": "image_url", "image_url": { "url": url } })
+                }));
+                wire["content"] = serde_json::Value::from(parts);
+            }
+            wire
+        })
+        .collect()
+}
+
 /// The chat completions request body, shared with providers that speak the same
 /// protocol.
 pub(crate) fn build_chat_body(
@@ -21,7 +40,7 @@ pub(crate) fn build_chat_body(
     let model = config.model.trim_end_matches('.');
     let mut body = serde_json::json!({
         "model": model,
-        "messages": messages,
+        "messages": wire_messages(messages),
     });
 
     // Add max_tokens if provided, otherwise use default 4096
@@ -133,6 +152,11 @@ impl Provider for OpenAiProvider {
                 "gpt-4-turbo".to_string(),
             ],
         }
+    }
+
+    /// The single-prompt API has nowhere to put a picture.
+    async fn accepts_images(&self, config: &ProviderConfig) -> bool {
+        !is_generic_genai_format(config.api_format.as_deref())
     }
 
     async fn chat(
@@ -664,6 +688,7 @@ mod tests {
             content: content.into(),
             tool_call_id: None,
             tool_calls: None,
+            images: Vec::new(),
         }
     }
 

@@ -1669,3 +1669,8 @@ Matching rules: a command rule is ignored when the command has any other risk fl
 ## Events
 
 - `chat:attachment-progress` `{ issue_id, done, total }`: sent by `chat_message` while it reads a large attachment part by part.
+
+## Attachment storage
+
+- `save_dropped_file` `{ fileName, base64Content }`: stores a file chosen or dropped in the page under the app data folder and returns its path.
+- `delete_log_file` `{ logFileId }`: removes an attached log.

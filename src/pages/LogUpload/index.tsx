@@ -6,6 +6,7 @@ import { PiiDiffViewer } from "@/components/PiiDiffViewer";
 import { useSessionStore } from "@/stores/sessionStore";
 import {
   uploadLogFileCmd,
+  deleteLogFileCmd,
   detectPiiCmd,
   uploadImageAttachmentCmd,
   uploadPasteImageCmd,
@@ -17,6 +18,7 @@ import {
   type ImageAttachment,
 } from "@/lib/tauriCommands";
 import ImageGallery from "@/components/ImageGallery";
+import { storeFile } from "@/lib/storeFile";
 
 export default function LogUpload() {
   const { id } = useParams<{ id: string }>();
@@ -39,6 +41,13 @@ export default function LogUpload() {
     []
   );
 
+  const reportFailures = (results: PromiseSettledResult<unknown>[], names: string[]) => {
+    const failed = results.flatMap((r, i) =>
+      r.status === "rejected" ? [`${names[i]}: ${String(r.reason)}`] : []
+    );
+    if (failed.length > 0) setError(failed.join("; "));
+  };
+
   const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files) {
       const selected = Array.from(e.target.files);
@@ -46,8 +55,17 @@ export default function LogUpload() {
     }
   };
 
-  const removeFile = (index: number) => {
-    setFiles((prev) => prev.filter((_, i) => i !== index));
+  // An uploaded log is sent with the next message, so removing it deletes it.
+  const removeFile = async (index: number) => {
+    // Its id is not known until the upload finishes.
+    if (isUploading) return;
+    const uploaded = files[index]?.uploaded;
+    try {
+      if (uploaded) await deleteLogFileCmd(uploaded.id);
+      setFiles((prev) => prev.filter((_, i) => i !== index));
+    } catch (err) {
+      setError(String(err));
+    }
   };
 
   const handleUpload = async () => {
@@ -55,15 +73,21 @@ export default function LogUpload() {
     setIsUploading(true);
     setError(null);
     try {
-      const uploaded = await Promise.all(
+      // One failure must not lose track of the files that did upload: those are
+      // sent with the next message, so they have to stay visible and removable.
+      const results = await Promise.allSettled(
         files.map(async (entry) => {
           if (entry.uploaded) return entry;
-          void await entry.file.text();
-          const logFile = await uploadLogFileCmd(id, entry.file.name);
+          const logFile = await uploadLogFileCmd(id, await storeFile(entry.file));
           return { ...entry, uploaded: logFile };
         })
       );
-      setFiles(uploaded);
+      // Merge into the list as it is now: it may have changed while uploading.
+      const done = new Map(
+        results.flatMap((r) => (r.status === "fulfilled" ? [[r.value.file, r.value] as const] : []))
+      );
+      setFiles((current) => current.map((entry) => done.get(entry.file) ?? entry));
+      reportFailures(results, files.map((f) => f.file.name));
     } catch (err) {
       setError(String(err));
     } finally {
@@ -109,13 +133,12 @@ export default function LogUpload() {
     setIsUploading(true);
     setError(null);
     try {
-      const uploaded = await Promise.all(
-        imageFiles.map(async (file) => {
-          const result = await uploadImageAttachmentCmd(id, file.name);
-          return result;
-        })
+      const results = await Promise.allSettled(
+        imageFiles.map(async (file) => uploadImageAttachmentCmd(id, await storeFile(file)))
       );
+      const uploaded = results.flatMap((r) => (r.status === "fulfilled" ? [r.value] : []));
       setImages((prev) => [...prev, ...uploaded]);
+      reportFailures(results, imageFiles.map((f) => f.name));
     } catch (err) {
       setError(String(err));
     } finally {

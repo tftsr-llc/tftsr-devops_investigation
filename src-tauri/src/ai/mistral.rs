@@ -49,7 +49,7 @@ impl Provider for MistralProvider {
 
         let body = serde_json::json!({
             "model": config.model,
-            "messages": messages,
+            "messages": crate::ai::openai::wire_messages(&messages),
             "max_tokens": 4096,
         });
 

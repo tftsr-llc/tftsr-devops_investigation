@@ -33,6 +33,17 @@ pub struct Message {
     pub tool_call_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_calls: Option<Vec<ToolCall>>,
+    /// Pictures sent with this message. Each adapter puts them in its own
+    /// wire format, so they are never serialized as they are.
+    #[serde(default, skip_serializing)]
+    pub images: Vec<ImagePart>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImagePart {
+    pub media_type: String,
+    /// Base64.
+    pub data: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -178,5 +189,67 @@ mod stop_reason_tests {
             assert!(stopped_early(Some(reason)), "{reason}");
         }
         assert!(!stopped_early(None));
+    }
+}
+
+#[cfg(test)]
+mod image_wire_tests {
+    use super::{ImagePart, Message};
+
+    fn with_image() -> Message {
+        Message {
+            role: "user".into(),
+            content: "look".into(),
+            tool_call_id: None,
+            tool_calls: None,
+            images: vec![ImagePart {
+                media_type: "image/png".into(),
+                data: "QUJD".into(),
+            }],
+        }
+    }
+
+    fn without() -> Message {
+        Message {
+            images: Vec::new(),
+            ..with_image()
+        }
+    }
+
+    #[test]
+    fn openai_style_requests_carry_the_image() {
+        let wire = crate::ai::openai::wire_messages(&[with_image(), without()]);
+        assert_eq!(wire[0]["content"][0]["text"], "look");
+        assert_eq!(
+            wire[0]["content"][1]["image_url"]["url"],
+            "data:image/png;base64,QUJD"
+        );
+        assert_eq!(wire[1]["content"], "look");
+        assert!(wire[1].get("images").is_none());
+    }
+
+    #[test]
+    fn anthropic_gemini_and_ollama_requests_carry_the_image() {
+        let claude = crate::ai::anthropic::api_message(&with_image());
+        assert_eq!(claude["content"][0]["source"]["data"], "QUJD");
+        assert_eq!(claude["content"][1]["text"], "look");
+        assert_eq!(
+            crate::ai::anthropic::api_message(&without())["content"],
+            "look"
+        );
+        let gemini = crate::ai::gemini::message_parts(&with_image());
+        assert_eq!(gemini[1]["inline_data"]["data"], "QUJD");
+        assert_eq!(
+            crate::ai::ollama::api_message(&with_image())["images"][0],
+            "QUJD"
+        );
+    }
+
+    #[test]
+    fn image_bytes_do_not_count_as_prompt_text() {
+        let mut big = with_image();
+        big.images[0].data = "A".repeat(500_000);
+        let body = serde_json::json!({ "messages": [crate::ai::ollama::api_message(&big)] });
+        assert!(crate::ai::ollama::request_size(&body) < 10_000);
     }
 }

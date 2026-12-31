@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect } from "react";
-import { X, AlertTriangle, ExternalLink, Image as ImageIcon } from "lucide-react";
-import type { ImageAttachment } from "@/lib/tauriCommands";
+import { X, AlertTriangle, Image as ImageIcon } from "lucide-react";
+import { getImageAttachmentDataCmd, type ImageAttachment } from "@/lib/tauriCommands";
 
 interface ImageGalleryProps {
   images: ImageAttachment[];
@@ -12,6 +12,23 @@ export function ImageGallery({ images, onDelete, showWarning = true }: ImageGall
   const [selectedImage, setSelectedImage] = useState<ImageAttachment | null>(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const modalRef = useRef<HTMLDivElement>(null);
+
+  const [previews, setPreviews] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    let cancelled = false;
+    images.forEach((image) => {
+      getImageAttachmentDataCmd(image.id)
+        .then((url) => {
+          if (!cancelled) setPreviews((all) => ({ ...all, [image.id]: url }));
+        })
+        // The name under the picture still identifies it.
+        .catch(() => {});
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [images]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -26,30 +43,6 @@ export function ImageGallery({ images, onDelete, showWarning = true }: ImageGall
 
   if (images.length === 0) return null;
 
-  const base64ToDataUrl = (base64: string, mimeType: string): string => {
-    if (base64.startsWith("data:image/")) {
-      return base64;
-    }
-    return `data:${mimeType};base64,${base64}`;
-  };
-
-  const isWebSource = (image: ImageAttachment): boolean => {
-    return image.filePath.length > 0 &&
-           (image.filePath.startsWith("http://") ||
-            image.filePath.startsWith("https://"));
-  };
-
-  const getPreviewUrl = (attachment: ImageAttachment): string => {
-    if (attachment.filePath && attachment.filePath.length > 0) {
-      // Return web URLs as-is, don't prefix with file://
-      if (isWebSource(attachment)) {
-        return attachment.filePath;
-      }
-      return `file://${attachment.filePath}`;
-    }
-    return base64ToDataUrl(attachment.upload_hash, attachment.mime_type);
-  };
-
   return (
     <div className="space-y-4">
       {showWarning && (
@@ -57,15 +50,6 @@ export function ImageGallery({ images, onDelete, showWarning = true }: ImageGall
           <AlertTriangle className="w-5 h-5 flex-shrink-0" />
           <span className="text-sm">
             ⚠️ PII cannot be automatically redacted from images. Use at your own risk.
-          </span>
-        </div>
-      )}
-
-      {images.some(img => isWebSource(img)) && (
-        <div className="bg-red-100 border border-red-300 text-red-800 dark:bg-red-900/20 dark:border-red-700 dark:text-red-300 p-3 rounded-md flex items-center gap-2">
-          <ExternalLink className="w-5 h-5 flex-shrink-0" />
-          <span className="text-sm">
-            ⚠️ Some images appear to be from web sources. Ensure you have permission to share.
           </span>
         </div>
       )}
@@ -81,7 +65,7 @@ export function ImageGallery({ images, onDelete, showWarning = true }: ImageGall
               className="w-full aspect-video object-cover"
             >
               <img
-                src={getPreviewUrl(image)}
+                src={previews[image.id]}
                 alt={image.file_name}
                 className="w-full h-full object-cover transition-transform group-hover:scale-110"
                 loading="lazy"
@@ -141,7 +125,7 @@ export function ImageGallery({ images, onDelete, showWarning = true }: ImageGall
             </div>
             <div className="flex-1 overflow-auto bg-gray-900 flex items-center justify-center p-8">
               <img
-                src={getPreviewUrl(selectedImage)}
+                src={previews[selectedImage.id]}
                 alt={selectedImage.file_name}
                 className="max-w-full max-h-[60vh] object-contain"
               />
