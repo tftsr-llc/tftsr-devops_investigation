@@ -150,6 +150,7 @@ pub(crate) fn configure(builder: tauri::Builder<AppRuntime>) -> tauri::Builder<A
     // Initialize database
     let conn = db::connection::init_db(&data_dir).expect("Failed to initialize database");
     tracing::info!("Database initialized at {data_dir:?}");
+    collect::store::start_up(&conn, &data_dir);
 
     // Also purges decrypted kubeconfigs left behind by a previous run.
     if let Err(e) = shell::session_kubeconfig::init(&data_dir) {

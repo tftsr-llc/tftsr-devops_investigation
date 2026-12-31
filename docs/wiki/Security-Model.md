@@ -321,3 +321,5 @@ Distinct from the Tauri app's own secret storage (Stronghold/SQLCipher above)
 ## Evidence collection over SSH
 
 No credential is sent until the server's host key matches a fingerprint you confirmed or an entry in `~/.ssh/known_hosts`. A changed key is refused. The collector is checked by SHA-256 after upload and runs with a fixed `PATH`; its temporary directory is removed afterwards. Some artifacts run the target's own programs, and a compromised target can forge its results.
+
+Archives are stored encrypted (AES-256-GCM, in pieces) with a key separate from the one for tokens, and checked against their SHA-256 before use. The AI can read one only after you have downloaded a copy. Downloads, AI reads, host key confirmations and every collection attempt are audited.

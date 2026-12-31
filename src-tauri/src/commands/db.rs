@@ -300,39 +300,48 @@ pub async fn update_issue(
 pub async fn delete_issue(issue_id: String, state: State<'_, AppState>) -> Result<(), String> {
     let db = state.db.lock().map_err(|e| e.to_string())?;
 
+    // Evidence archives are files; their rows go with the issue, they do not.
+    let archives = crate::collect::store::issue_archives(&db, &state.app_data_dir, &issue_id)?;
+    let tx = db.unchecked_transaction().map_err(|e| e.to_string())?;
+
     // Delete related records (CASCADE should handle this, but be explicit)
-    db.execute("DELETE FROM ai_messages WHERE conversation_id IN (SELECT id FROM ai_conversations WHERE issue_id = ?1)", [&issue_id])
+    tx.execute("DELETE FROM ai_messages WHERE conversation_id IN (SELECT id FROM ai_conversations WHERE issue_id = ?1)", [&issue_id])
         .map_err(|e| e.to_string())?;
-    db.execute(
+    tx.execute(
         "DELETE FROM ai_conversations WHERE issue_id = ?1",
         [&issue_id],
     )
     .map_err(|e| e.to_string())?;
-    db.execute(
+    tx.execute(
         "DELETE FROM pii_spans WHERE log_file_id IN (SELECT id FROM log_files WHERE issue_id = ?1)",
         [&issue_id],
     )
     .map_err(|e| e.to_string())?;
-    db.execute("DELETE FROM log_files WHERE issue_id = ?1", [&issue_id])
+    tx.execute("DELETE FROM log_files WHERE issue_id = ?1", [&issue_id])
         .map_err(|e| e.to_string())?;
-    db.execute(
+    tx.execute(
         "DELETE FROM image_attachments WHERE issue_id = ?1",
         [&issue_id],
     )
     .map_err(|e| e.to_string())?;
-    db.execute(
+    tx.execute(
         "DELETE FROM resolution_steps WHERE issue_id = ?1",
         [&issue_id],
     )
     .map_err(|e| e.to_string())?;
-    db.execute(
+    tx.execute(
         "DELETE FROM timeline_events WHERE issue_id = ?1",
         [&issue_id],
     )
     .map_err(|e| e.to_string())?;
-    db.execute("DELETE FROM issues WHERE id = ?1", [&issue_id])
+    tx.execute("DELETE FROM issues WHERE id = ?1", [&issue_id])
         .map_err(|e| e.to_string())?;
 
+    tx.commit().map_err(|e| e.to_string())?;
+    // The issue is gone; start-up removes any file left without a record.
+    if let Err(e) = crate::collect::store::remove_archives(&archives) {
+        tracing::warn!("{e}");
+    }
     Ok(())
 }
 
