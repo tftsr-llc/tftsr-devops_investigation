@@ -46,6 +46,8 @@ export default function EvidenceTargets() {
 
   const attempt = async (action: () => Promise<void>) => {
     setError(null);
+    // Any other action disarms a pending delete.
+    setDeleting(null);
     setBusy(true);
     try {
       await action();
@@ -68,7 +70,8 @@ export default function EvidenceTargets() {
       await refresh();
     });
 
-  const edit = (t: EvidenceTarget) =>
+  const edit = (t: EvidenceTarget) => {
+    setDeleting(null);
     setForm({
       id: t.id,
       name: t.name,
@@ -82,6 +85,7 @@ export default function EvidenceTargets() {
       jump_target_id: t.jump_target_id,
       use_sudo: t.use_sudo,
     });
+  };
 
   const test = (row: string) =>
     attempt(async () => {
@@ -91,6 +95,7 @@ export default function EvidenceTargets() {
   const trust = (row: string, result: EvidenceConnectionTest) =>
     attempt(async () => {
       await confirmEvidenceHostKeyCmd(result.target_id, result.fingerprint ?? "");
+      await refresh();
       setTested({ row, result: await testEvidenceTargetCmd(row) });
     });
 

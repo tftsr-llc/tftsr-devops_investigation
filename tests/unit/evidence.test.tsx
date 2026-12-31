@@ -207,6 +207,30 @@ describe("EvidenceTargets safety", () => {
   });
 });
 
+describe("EvidenceTargets after trusting", () => {
+  it("offers to forget the key just trusted, and disarms an old delete", async () => {
+    replies.list_evidence_targets = [target];
+    replies.test_evidence_target = {
+      status: "unknown_host",
+      target_id: "t1",
+      fingerprint: "SHA256:abc",
+      message: "Unknown host",
+    };
+    vi.mocked(invoke).mockImplementation((async (cmd: string) => {
+      if (cmd === "confirm_evidence_host_key") {
+        replies.list_evidence_targets = [{ ...target, host_key: "SHA256:abc" }];
+      }
+      return replies[cmd];
+    }) as never);
+    render(<EvidenceTargets />);
+    fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
+    fireEvent.click(screen.getByRole("button", { name: "Test" }));
+    expect(screen.queryByRole("button", { name: "Confirm delete" })).toBeNull();
+    fireEvent.click(await screen.findByRole("button", { name: "Trust this key" }));
+    expect(await screen.findByRole("button", { name: "Forget saved key" })).toBeTruthy();
+  });
+});
+
 describe("EvidencePanel files", () => {
   it("labels what is shown and never leaves one file under another's error", async () => {
     replies.list_evidence_files = [
