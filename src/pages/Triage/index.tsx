@@ -15,7 +15,7 @@ import {
   addFiveWhyCmd,
   addTimelineEventCmd,
 } from "@/lib/tauriCommands";
-import { getDomainPrompt, detectDomain } from "@/lib/domainPrompts";
+import { getDomainPrompt, detectDomain, nextDomain } from "@/lib/domainPrompts";
 import { parseWhyResponse } from "@/lib/whyProgress";
 import type { TriageMessage } from "@/lib/tauriCommands";
 
@@ -163,8 +163,9 @@ export default function Triage() {
       const detectedDomain = detectDomain(messageContents);
 
       // Update active domain if it has changed
-      if (detectedDomain !== activeDomain && detectedDomain !== "general") {
-        setActiveDomain(detectedDomain);
+      const domain = nextDomain(activeDomain, detectedDomain);
+      if (domain !== activeDomain) {
+        setActiveDomain(domain);
       }
 
       // Use the active domain for the system prompt

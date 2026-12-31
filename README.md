@@ -22,7 +22,7 @@ Built with **Tauri 2** (Rust + WebView), **React 18**, **TypeScript**, and **SQL
 - **RCA + Post-Mortem Generation** — Auto-populated Markdown templates, exportable to `.md` and `.pdf`
 - **Ollama Management** — Hardware detection, model recommendations, pull/delete models in-app
 - **Audit Trail** — Every external data send logged with SHA-256 hash
-- **Domain System Prompts** — Pre-built expert context for 16 IT domains
+- **Domain System Prompts** — Pre-built expert context for 17 IT domains
 - **Integrations** — Confluence, ServiceNow, Azure DevOps
 
 ---
