@@ -79,6 +79,22 @@ pub fn agent_name_for_category(category: &str) -> &'static str {
     }
 }
 
+/// The agent for an issue, read from its stored category. An unreadable category
+/// is an error, so a forensic case never silently gets another agent.
+pub fn agent_name_for_issue(
+    conn: &rusqlite::Connection,
+    issue_id: &str,
+) -> Result<&'static str, String> {
+    let category: String = conn
+        .query_row(
+            "SELECT category FROM issues WHERE id = ?1",
+            [issue_id],
+            |row| row.get(0),
+        )
+        .map_err(|e| format!("Failed to read the issue category: {e}"))?;
+    Ok(agent_name_for_category(&category))
+}
+
 pub fn load_agent(name: &str) -> Option<Agent> {
     let registry = create_agent_registry();
     registry.get(name).cloned()
@@ -282,6 +298,39 @@ mod tests {
         for category in ["forensic", "linux"] {
             assert!(registry.has_agent(agent_name_for_category(category)));
         }
+    }
+
+    fn database_with_issue(category: &str) -> rusqlite::Connection {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::db::migrations::run_migrations(&conn).unwrap();
+        conn.execute(
+            "INSERT INTO issues (id, title, description, severity, status, category, source, \
+             created_at, updated_at, assigned_to, tags) \
+             VALUES ('i1', 't', '', 'P3', 'open', ?1, 'manual', '', '', '', '[]')",
+            [category],
+        )
+        .unwrap();
+        conn
+    }
+
+    #[test]
+    fn the_agent_follows_the_stored_issue_category() {
+        let conn = database_with_issue("forensic");
+        assert_eq!(
+            agent_name_for_issue(&conn, "i1").unwrap(),
+            "forensic-investigator"
+        );
+        let conn = database_with_issue("linux");
+        assert_eq!(
+            agent_name_for_issue(&conn, "i1").unwrap(),
+            "devops-incident-responder"
+        );
+    }
+
+    #[test]
+    fn an_unreadable_category_is_an_error_not_a_default() {
+        let conn = database_with_issue("forensic");
+        assert!(agent_name_for_issue(&conn, "missing").is_err());
     }
 
     #[test]

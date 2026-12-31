@@ -398,16 +398,11 @@ pub async fn chat_message(
 
     // Load agent system
     let agent_registry = create_agent_registry();
-    let category: String = {
+    let agent_name = {
         let db = state.db.lock().map_err(|e| e.to_string())?;
-        db.query_row(
-            "SELECT category FROM issues WHERE id = ?1",
-            [&issue_id],
-            |row| row.get(0),
-        )
-        .map_err(|e| format!("Failed to read the issue category: {e}"))?
+        crate::ai::agents::agent_name_for_issue(&db, &issue_id)?
     };
-    let agent = agent_registry.get(crate::ai::agents::agent_name_for_category(&category));
+    let agent = agent_registry.get(agent_name);
 
     // Tool execution configuration
     const MAX_TOOL_ITERATIONS: usize = 20;
