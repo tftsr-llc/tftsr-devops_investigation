@@ -262,6 +262,28 @@ pub fn confirm_host_key(conn: &Connection, id: &str, fingerprint: &str) -> Resul
     .map_err(|e| format!("Could not record the confirmation: {e}"))
 }
 
+/// Drop a pinned key, for a host that was rebuilt. The next test shows the new
+/// one for the user to check; `known_hosts` applies again meanwhile.
+pub fn forget_host_key(conn: &Connection, id: &str) -> Result<(), String> {
+    let updated = conn
+        .execute(
+            "UPDATE evidence_targets SET host_key = NULL WHERE id = ?1",
+            [id],
+        )
+        .map_err(db_error)?;
+    if updated == 0 {
+        return Err("That target no longer exists".into());
+    }
+    write_audit_event(
+        conn,
+        "evidence_host_key_forgotten",
+        "evidence_target",
+        id,
+        "",
+    )
+    .map_err(|e| format!("Could not record that: {e}"))
+}
+
 type Row = (
     String,
     u16,
@@ -1149,5 +1171,23 @@ mod tests {
         let behind = login(&conn, &inner_id).unwrap().target;
         assert_eq!(behind.config.password, None);
         assert_eq!(behind.host_key, None);
+    }
+
+    #[test]
+    fn a_saved_host_key_can_be_forgotten_and_that_is_audited() {
+        let conn = db();
+        let id = save_target(&conn, &input("web")).unwrap();
+        confirm_host_key(&conn, &id, "SHA256:abc").unwrap();
+        forget_host_key(&conn, &id).unwrap();
+        assert_eq!(login(&conn, &id).unwrap().target.host_key, None);
+        assert!(forget_host_key(&conn, "gone").is_err());
+        let last: String = conn
+            .query_row(
+                "SELECT action FROM audit_log ORDER BY rowid DESC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(last, "evidence_host_key_forgotten");
     }
 }

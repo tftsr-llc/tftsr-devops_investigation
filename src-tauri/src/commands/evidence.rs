@@ -170,6 +170,15 @@ pub async fn confirm_evidence_host_key(
 }
 
 #[tauri::command]
+pub async fn forget_evidence_host_key(
+    target_id: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    guard::require(&state, Entitlement::Agentic)?;
+    store::forget_host_key(&*lock(&state)?, &target_id)
+}
+
+#[tauri::command]
 pub async fn collect_evidence(
     issue_id: String,
     target_id: String,

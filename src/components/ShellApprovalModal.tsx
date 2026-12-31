@@ -4,6 +4,8 @@ import { Button } from '@/components/ui';
 import { Badge } from '@/components/ui';
 import { AlertTriangle, Shield, Terminal, X } from 'lucide-react';
 import { respondToShellApprovalCmd, type ShellAllowlistKind } from '@/lib/tauriCommands';
+import { useEntitlement } from '@/hooks/useEntitlement';
+import { ENTITLEMENTS } from '@/lib/entitlements';
 
 interface ShellApprovalRequest {
   approval_id: string;
@@ -26,6 +28,7 @@ export function ShellApprovalModal() {
   const shownId = useRef<string | null>(null);
   const [isResponding, setIsResponding] = useState(false);
   const [scope, setScope] = useState<ShellAllowlistKind>('exact');
+  const kubernetes = useEntitlement(ENTITLEMENTS.KUBERNETES);
 
   useEffect(() => {
     let unlisten: UnlistenFn;
@@ -83,7 +86,9 @@ export function ShellApprovalModal() {
   if (!request) return null;
 
   // Database and Proxmox approvals reuse this dialog but cannot be remembered.
-  const canRemember = request.can_remember !== false;
+  const isShell = request.can_remember !== false;
+  // A remembered command becomes a shell rule, which needs Kubernetes.
+  const canRemember = isShell && (kubernetes.entitled || kubernetes.loading);
   const rules = request.command_rules ?? [];
   const effectiveScope: ShellAllowlistKind = rules.length > 0 ? scope : 'exact';
 
@@ -118,9 +123,9 @@ export function ShellApprovalModal() {
               <Terminal className="h-4 w-4 text-slate-400" />
               <span className="text-slate-400">Command:</span>
             </div>
-            <code className="text-green-400">{request.command}</code>
+            <code className="text-green-400 whitespace-pre-wrap break-all">{request.command}</code>
           </div>
-          {request.can_remember !== false && (
+          {isShell && (
             <p className="text-xs text-muted-foreground">
               Cluster: <code>{request.kubeconfig_id ?? 'default'}</code> · Directory:{' '}
               <code>{request.working_dir ?? 'default'}</code>
@@ -162,10 +167,16 @@ export function ShellApprovalModal() {
           <div className="rounded-lg bg-muted p-3 text-sm text-muted-foreground">
             <div className="font-medium mb-1">Safety Controls:</div>
             <ul className="list-disc list-inside space-y-1 text-xs">
-              <li>Command execution is logged and auditable</li>
-              <li>30-second timeout protection</li>
-              <li>PII detection before execution</li>
-              <li>Output is captured for review</li>
+              {isShell ? (
+                <>
+                  <li>Command execution is logged and auditable</li>
+                  <li>30-second timeout protection</li>
+                  <li>PII detection before execution</li>
+                  <li>Output is captured for review</li>
+                </>
+              ) : (
+                <li>The action is logged and auditable</li>
+              )}
             </ul>
           </div>
         </div>
