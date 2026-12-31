@@ -4,6 +4,7 @@ import { CheckCircle, ChevronRight } from "lucide-react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { ChatWindow } from "@/components/ChatWindow";
 import { TriageProgress } from "@/components/TriageProgress";
+import { EvidencePanel } from "@/components/EvidencePanel";
 import { useSessionStore } from "@/stores/sessionStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import {
@@ -306,6 +307,8 @@ export default function Triage() {
       <div className="px-6 py-3 border-b">
         <TriageProgress currentLevel={Math.min(currentWhyLevel, 5)} />
       </div>
+
+      <EvidencePanel issueId={id ?? ""} />
 
       {error && (
         <div className="mx-6 mt-3 p-3 bg-destructive/10 border border-destructive/20 rounded-md text-sm text-destructive">

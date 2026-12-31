@@ -1685,6 +1685,7 @@ Saving and deleting targets, testing and collecting need the Agentic license; co
 | `list_evidence_targets`, `save_evidence_target`, `delete_evidence_target` | Saved targets. Secrets are never returned |
 | `test_evidence_target` | Connect and sign in; returns a fingerprint to confirm for an unknown host |
 | `confirm_evidence_host_key` | Pin that fingerprint |
+| `forget_evidence_host_key` | Drop a pinned key after a host is rebuilt |
 | `collect_evidence` | Collect from a target onto an issue |
 | `list_evidence` | An issue's collections |
 | `export_evidence` | Save the plain ZIP. The AI may read an archive only after this |

@@ -60,6 +60,7 @@ import Integrations from "@/pages/Settings/Integrations";
 import MCPServers from "@/pages/Settings/MCPServers";
 import Security from "@/pages/Settings/Security";
 import ShellExecution from "@/pages/Settings/ShellExecution";
+import EvidenceTargets from "@/pages/Settings/EvidenceTargets";
 import KubeconfigManager from "@/pages/Settings/KubeconfigManager";
 import { KubernetesPage } from "@/pages/Kubernetes/KubernetesPage";
 import { ShellApprovalModal } from "@/components/ShellApprovalModal";
@@ -181,6 +182,7 @@ const settingsNavItem: NavItem = {
     { id: "settings-kubeconfig", to: "/settings/kubeconfig", icon: FileCode, label: "Kubeconfig", entitlement: ENTITLEMENTS.KUBERNETES },
     { id: "settings-integrations", to: "/settings/integrations", icon: Link, label: "Integrations", entitlement: ENTITLEMENTS.INTEGRATIONS },
     { id: "settings-mcp", to: "/settings/mcp", icon: Plug, label: "MCP Servers", entitlement: ENTITLEMENTS.AGENTIC },
+    { id: "settings-evidence", to: "/settings/evidence", icon: HardDrive, label: "Evidence Targets", entitlement: ENTITLEMENTS.AGENTIC },
     { id: "settings-security", to: "/settings/security", icon: Shield, label: "Security" },
     { id: "settings-offload", to: "/settings/audit-offload", icon: Database, label: "Audit Offload", entitlement: ENTITLEMENTS.AUDIT_OFFLOAD },
     { id: "settings-jump-server", to: "/settings/jump-server", icon: Network, label: "Global Jump Server" },
@@ -362,6 +364,7 @@ export default function App() {
             <Route path="/team" element={<RequireEntitlement code={ENTITLEMENTS.TEAM_AUDIT}><TeamPage /></RequireEntitlement>} />
             <Route path="/settings/audit-offload" element={<RequireEntitlement code={ENTITLEMENTS.AUDIT_OFFLOAD}><AuditOffloadSettings /></RequireEntitlement>} />
             <Route path="/settings/jump-server" element={<JumpServerSettings />} />
+            <Route path="/settings/evidence" element={<RequireEntitlement code={ENTITLEMENTS.AGENTIC}><EvidenceTargets /></RequireEntitlement>} />
             <Route path="/settings/providers" element={<AIProviders />} />
             <Route path="/settings/ollama" element={<Ollama />} />
             <Route path="/settings/tiiny" element={<Tiiny />} />

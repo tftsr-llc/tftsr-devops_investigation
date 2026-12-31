@@ -531,6 +531,7 @@ pub(crate) fn configure(builder: tauri::Builder<AppRuntime>) -> tauri::Builder<A
             commands::evidence::delete_evidence_target,
             commands::evidence::test_evidence_target,
             commands::evidence::confirm_evidence_host_key,
+            commands::evidence::forget_evidence_host_key,
             commands::evidence::collect_evidence,
             commands::evidence::list_evidence,
             commands::evidence::export_evidence,
