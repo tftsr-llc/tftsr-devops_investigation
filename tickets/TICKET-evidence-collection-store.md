@@ -17,3 +17,4 @@ Third part of the collection backend: saved targets, running and recording a col
 - Commands, approval, AI tools and screens (next part).
 - Plain temporary copies and unfinished records left by a crash are cleared at start-up.
 - The AI's shell tool must refuse commands naming the evidence folder: a plain archive exists there while a collection, download or AI read is in progress (AI tools part).
+- Commands must refuse to collect if the evidence folder lock is not held (commands part).

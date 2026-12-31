@@ -460,12 +460,30 @@ pub fn recover(
         .map_err(|e| e.to_string())?;
     let alone = lock.try_lock().is_ok();
     if alone {
-        let tidied = tidy(conn, data_dir, &folder, key);
+        // A failure is reported but must not leave us running without a lock.
+        if let Err(e) = tidy(conn, data_dir, &folder, key) {
+            tracing::warn!("Could not tidy interrupted evidence collections: {e}");
+        }
         lock.unlock().map_err(|e| e.to_string())?;
-        tidied?;
     }
     lock.lock_shared().map_err(|e| e.to_string())?;
     Ok(lock)
+}
+
+/// Held for the life of the process: the app's setup returns before it runs.
+static HELD: Mutex<Vec<std::fs::File>> = Mutex::new(Vec::new());
+
+pub fn start_up(conn: &Connection, data_dir: &Path) {
+    // Without the key nothing can be adopted; such files are simply kept.
+    let key = crate::integrations::auth::evidence_key().unwrap_or_default();
+    match recover(conn, data_dir, &key) {
+        Ok(lock) => {
+            if let Ok(mut held) = HELD.lock() {
+                held.push(lock);
+            }
+        }
+        Err(e) => tracing::warn!("Could not lock the evidence folder: {e}"),
+    }
 }
 
 fn tidy(conn: &Connection, data_dir: &Path, folder: &Path, key: &[u8; 32]) -> Result<(), String> {
@@ -990,5 +1008,25 @@ mod tests {
         std::fs::write(&file, b"x").unwrap();
         assert!(remove_archives(&[stuck, file.clone()]).is_err());
         assert!(!file.exists());
+    }
+
+    #[test]
+    fn the_lock_taken_at_start_up_outlives_the_call() {
+        let conn = db();
+        let dir = tempfile::tempdir().unwrap();
+        start_up(&conn, dir.path());
+        let other = std::fs::File::open(dir.path().join("evidence").join(LOCK_FILE)).unwrap();
+        assert!(other.try_lock().is_err());
+    }
+
+    #[test]
+    fn a_failed_tidy_still_leaves_this_instance_locked() {
+        let conn = db();
+        let dir = tempfile::tempdir().unwrap();
+        conn.execute_batch("DROP TABLE evidence_collections")
+            .unwrap();
+        let _lock = recover(&conn, dir.path(), &KEY).unwrap();
+        let other = std::fs::File::open(dir.path().join("evidence").join(LOCK_FILE)).unwrap();
+        assert!(other.try_lock().is_err());
     }
 }
