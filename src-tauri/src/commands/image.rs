@@ -36,12 +36,37 @@ fn validate_image_file_path(file_path: &str) -> Result<std::path::PathBuf, Strin
     Ok(canonical)
 }
 
+/// The image type by content. `infer` has no SVG matcher, so it is read as text.
+pub(crate) fn detect_image_type(content: &[u8]) -> Option<&'static str> {
+    if let Some(kind) = infer::get(content) {
+        if kind.mime_type().starts_with("image/") {
+            return Some(kind.mime_type());
+        }
+    }
+    let text = std::str::from_utf8(content)
+        .ok()?
+        .trim_start_matches('\u{feff}');
+    let text = text.trim_start();
+    let is_svg = text.starts_with("<svg") || (text.starts_with("<?xml") && text.contains("<svg"));
+    is_svg.then_some("image/svg+xml")
+}
+
 fn is_supported_image_format(mime_type: &str) -> bool {
     SUPPORTED_IMAGE_MIME_TYPES.contains(&mime_type)
 }
 
 #[tauri::command]
 pub async fn upload_image_attachment(
+    issue_id: String,
+    file_path: String,
+    state: State<'_, AppState>,
+) -> Result<ImageAttachment, String> {
+    let data_dir = state.app_data_dir.clone();
+    let result = store_image_file(issue_id, file_path.clone(), state).await;
+    crate::commands::analysis::remove_on_error(&data_dir, &file_path, result)
+}
+
+async fn store_image_file(
     issue_id: String,
     file_path: String,
     state: State<'_, AppState>,
@@ -56,9 +81,9 @@ pub async fn upload_image_attachment(
         .unwrap_or("unknown")
         .to_string();
     let file_size = content.len() as i64;
-    let mime_type: String = infer::get(&content)
-        .map(|m| m.mime_type().to_string())
-        .unwrap_or_else(|| "image/png".to_string());
+    let mime_type: String = detect_image_type(&content)
+        .ok_or("That file is not a supported image")?
+        .to_string();
 
     if !is_supported_image_format(mime_type.as_str()) {
         return Err(format!(
@@ -120,6 +145,9 @@ pub async fn upload_image_attachment(
         tracing::warn!(error = %err, "failed to write upload_image_attachment audit entry");
     }
 
+    drop(db);
+    crate::commands::analysis::remove_app_copy(&state.app_data_dir, &attachment.file_path);
+
     Ok(attachment)
 }
 
@@ -149,9 +177,9 @@ pub async fn upload_image_attachment_by_content(
     let content_hash = format!("{:x}", sha2::Sha256::digest(&decoded));
     let file_size = decoded.len() as i64;
 
-    let mime_type: String = infer::get(&decoded)
-        .map(|m| m.mime_type().to_string())
-        .unwrap_or_else(|| "image/png".to_string());
+    let mime_type: String = detect_image_type(&decoded)
+        .ok_or("That file is not a supported image")?
+        .to_string();
 
     if !is_supported_image_format(mime_type.as_str()) {
         return Err(format!(
@@ -245,6 +273,12 @@ pub async fn upload_paste_image(
 
     let content_hash = format!("{:x}", sha2::Sha256::digest(&decoded));
     let file_size = decoded.len() as i64;
+    // What the clipboard claims is not trusted.
+    let _ = mime_type;
+    let mime_type = detect_image_type(&decoded)
+        .ok_or("That is not a supported image")?
+        .to_string();
+
     let file_name = format!("pasted-image-{}.png", uuid::Uuid::now_v7());
 
     if !is_supported_image_format(mime_type.as_str()) {
@@ -698,5 +732,28 @@ mod tests {
         let result = format!("data:{};base64,{b64}", "image/png");
         assert!(result.starts_with("data:image/png;base64,"));
         assert!(!result.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod image_type_tests {
+    use super::detect_image_type;
+
+    #[test]
+    fn the_type_comes_from_the_content_and_unknown_content_is_refused() {
+        assert_eq!(
+            detect_image_type(b"\x89PNG\r\n\x1a\n0000"),
+            Some("image/png")
+        );
+        assert_eq!(
+            detect_image_type(b"  <svg xmlns='x'/>"),
+            Some("image/svg+xml")
+        );
+        assert_eq!(
+            detect_image_type(b"<?xml version='1.0'?>\n<svg/>"),
+            Some("image/svg+xml")
+        );
+        assert_eq!(detect_image_type(b"<?xml version='1.0'?><log/>"), None);
+        assert_eq!(detect_image_type(b"just text"), None);
     }
 }

@@ -11,6 +11,43 @@ static AUTO_START_ATTEMPTED: AtomicBool = AtomicBool::new(false);
 
 pub struct OllamaProvider;
 
+pub(crate) fn api_message(m: &Message) -> serde_json::Value {
+    let mut msg = serde_json::json!({
+        "role": m.role,
+        "content": m.content,
+    });
+    if let Some(ref tool_calls) = m.tool_calls {
+        msg["tool_calls"] = serde_json::json!(tool_calls);
+    }
+    if let Some(ref tool_call_id) = m.tool_call_id {
+        msg["tool_call_id"] = serde_json::json!(tool_call_id);
+    }
+    if !m.images.is_empty() {
+        msg["images"] = m
+            .images
+            .iter()
+            .map(|image| image.data.clone())
+            .collect::<Vec<_>>()
+            .into();
+    }
+    msg
+}
+
+/// Roughly what one picture takes of the window, in bytes of text.
+const BYTES_PER_IMAGE: usize = 3_200;
+
+/// The size of a request for sizing the window: pictures count by number, not
+/// by the length of their encoding.
+pub(crate) fn request_size(body: &serde_json::Value) -> usize {
+    let images = body["messages"].as_array().into_iter().flatten();
+    let (count, encoded) = images
+        .flat_map(|m| m["images"].as_array().into_iter().flatten())
+        .fold((0, 0), |(count, bytes), image| {
+            (count + 1, bytes + image.as_str().map_or(0, str::len))
+        });
+    body.to_string().len().saturating_sub(encoded) + count * BYTES_PER_IMAGE
+}
+
 #[async_trait]
 impl Provider for OllamaProvider {
     fn name(&self) -> &str {
@@ -29,6 +66,28 @@ impl Provider for OllamaProvider {
                 "gemma2:9b".to_string(),
             ],
         }
+    }
+
+    /// Models without vision ignore pictures without saying so.
+    async fn accepts_images(&self, config: &ProviderConfig) -> bool {
+        let base_url = if config.api_url.is_empty() {
+            "http://localhost:11434"
+        } else {
+            config.api_url.trim_end_matches('/')
+        };
+        let details = reqwest::Client::new()
+            .post(format!("{base_url}/api/show"))
+            .timeout(std::time::Duration::from_secs(10))
+            .json(&serde_json::json!({ "model": config.model }))
+            .send()
+            .await;
+        let Ok(reply) = details else { return true };
+        let Ok(details) = reply.json::<serde_json::Value>().await else {
+            return true;
+        };
+        details["capabilities"]
+            .as_array()
+            .is_none_or(|all| all.iter().any(|c| c == "vision"))
     }
 
     async fn chat(
@@ -115,27 +174,7 @@ impl Provider for OllamaProvider {
         let url = format!("{base_url}/api/chat");
 
         // Ollama expects {model, messages: [{role, content, tool_calls?, tool_call_id?}], stream: false}
-        let api_messages: Vec<serde_json::Value> = messages
-            .iter()
-            .map(|m| {
-                let mut msg = serde_json::json!({
-                    "role": m.role,
-                    "content": m.content,
-                });
-
-                // Include tool_calls if present (for assistant messages with tool requests)
-                if let Some(ref tool_calls) = m.tool_calls {
-                    msg["tool_calls"] = serde_json::json!(tool_calls);
-                }
-
-                // Include tool_call_id if present (for tool result messages)
-                if let Some(ref tool_call_id) = m.tool_call_id {
-                    msg["tool_call_id"] = serde_json::json!(tool_call_id);
-                }
-
-                msg
-            })
-            .collect();
+        let api_messages: Vec<serde_json::Value> = messages.iter().map(api_message).collect();
 
         let mut body = serde_json::json!({
             "model": config.model,
@@ -162,7 +201,7 @@ impl Provider for OllamaProvider {
         }
 
         // Ollama silently drops what does not fit its window, so size it to the request.
-        let request_bytes = body.to_string().len();
+        let request_bytes = request_size(&body);
         let details: Option<serde_json::Value> = match client
             .post(format!("{base_url}/api/show"))
             .json(&serde_json::json!({ "model": config.model }))

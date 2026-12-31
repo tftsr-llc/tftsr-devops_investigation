@@ -274,6 +274,7 @@ mod tests {
             content: content.into(),
             tool_call_id: None,
             tool_calls: None,
+            images: Vec::new(),
         }
     }
 

@@ -7,6 +7,33 @@ use crate::state::ProviderConfig;
 
 pub struct AnthropicProvider;
 
+pub(crate) fn api_message(m: &Message) -> serde_json::Value {
+    let role = if m.role == "assistant" {
+        "assistant"
+    } else {
+        "user"
+    };
+    if m.images.is_empty() {
+        return serde_json::json!({ "role": role, "content": m.content });
+    }
+    let mut blocks: Vec<serde_json::Value> = m
+        .images
+        .iter()
+        .map(|image| {
+            serde_json::json!({
+                "type": "image",
+                "source": {
+                    "type": "base64",
+                    "media_type": image.media_type,
+                    "data": image.data,
+                },
+            })
+        })
+        .collect();
+    blocks.push(serde_json::json!({ "type": "text", "text": m.content }));
+    serde_json::json!({ "role": role, "content": blocks })
+}
+
 #[async_trait]
 impl Provider for AnthropicProvider {
     fn name(&self) -> &str {
@@ -61,15 +88,8 @@ impl Provider for AnthropicProvider {
         };
 
         // Build Anthropic messages format
-        let api_messages: Vec<serde_json::Value> = chat_messages
-            .iter()
-            .map(|m| {
-                serde_json::json!({
-                    "role": if m.role == "assistant" { "assistant" } else { "user" },
-                    "content": m.content,
-                })
-            })
-            .collect();
+        let api_messages: Vec<serde_json::Value> =
+            chat_messages.iter().map(|m| api_message(m)).collect();
 
         let mut body = serde_json::json!({
             "model": config.model,

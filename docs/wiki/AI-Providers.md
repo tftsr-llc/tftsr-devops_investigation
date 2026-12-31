@@ -220,7 +220,9 @@ An attachment is never shortened.
 - A reply that stops early (output limit, content filter, refusal) is not accepted as notes: the part is read again in smaller pieces, then fails. A cut-off final answer says so. A custom API that reports no stop reason cannot be checked.
 - Rate limits, timeouts and server errors are retried up to three times.
 - Anthropic, Gemini and Mistral are not offered `read_attachment`: for large files they answer from the notes only.
-- Images are not sent to any model.
+- PNG, JPEG, GIF and WebP images on an issue go with every message. **PII in a picture cannot be redacted.** SVG is read as text. BMP, the custom single-prompt API and Ollama models without vision cannot take pictures; the message says which images were left out.
+- Images go with every message, including after you switch providers. If a provider refuses them, the message is sent without them and says so. A text-only model that silently ignores images cannot be detected.
+- Logs added on Log Upload are picked up by the next chat message. Removing an attached file deletes it.
 - For Ollama, TRCAA sets `num_ctx` to fit each request, because Ollama otherwise drops overflow silently.
 - A packet capture or PDF page that cannot be read in full is refused or named, not left out.
 

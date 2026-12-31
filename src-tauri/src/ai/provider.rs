@@ -17,6 +17,11 @@ pub trait Provider: Send + Sync {
         tools: Option<Vec<Tool>>,
     ) -> anyhow::Result<ChatResponse>;
 
+    /// Whether pictures sent with a message reach the model.
+    async fn accepts_images(&self, _config: &ProviderConfig) -> bool {
+        true
+    }
+
     /// Whether `chat` passes tools on to the model.
     fn supports_tools(&self) -> bool {
         true

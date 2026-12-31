@@ -298,6 +298,131 @@ fn extract_pcap_text(path: &Path) -> Result<String, String> {
         })
 }
 
+/// Customer logs: readable by this user only.
+pub(crate) fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        builder.mode(0o700);
+    }
+    builder.create(dir)
+}
+
+/// Store a file the user dropped or picked in the page, which has no path of its
+/// own. Only the base name of `name` is used.
+fn write_dropped_file(root: &Path, name: &str, base64_content: &str) -> Result<PathBuf, String> {
+    use base64::Engine as _;
+    let base = Path::new(name)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| !n.is_empty() && n.len() <= 200 && !n.chars().any(char::is_control))
+        .ok_or("That file name cannot be used")?;
+    // The data URL prefix a browser adds is not part of the content.
+    let encoded = base64_content.rsplit(',').next().unwrap_or_default();
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .map_err(|_| "Failed to decode the file")?;
+    if bytes.len() as u64 > MAX_LOG_FILE_BYTES {
+        return Err(format!(
+            "File exceeds maximum supported size ({} MB)",
+            MAX_LOG_FILE_BYTES / 1024 / 1024
+        ));
+    }
+    let dir = root.join(uuid::Uuid::now_v7().to_string());
+    create_private_dir(&dir).map_err(|e| format!("Failed to store the file: {e}"))?;
+    let path = dir.join(base);
+    std::fs::write(&path, bytes).map_err(|e| format!("Failed to store the file: {e}"))?;
+    Ok(path)
+}
+
+/// Nothing refers to a copy whose upload failed, so it goes at once.
+pub(crate) fn remove_on_error<T>(
+    app_data_dir: &Path,
+    path: &str,
+    result: Result<T, String>,
+) -> Result<T, String> {
+    if result.is_err() {
+        remove_app_copy(app_data_dir, path);
+    }
+    result
+}
+
+/// Remove a stored copy this app made, with the files derived from it. A path
+/// anywhere else is the user's own file and is left alone.
+pub(crate) fn remove_app_copy(app_data_dir: &Path, path: &str) {
+    let Some(parent) = Path::new(path).parent() else {
+        return;
+    };
+    let Ok(parent) = parent.canonicalize() else {
+        return;
+    };
+    for store in ["uploads", "web-files"] {
+        let Ok(store) = app_data_dir.join(store).canonicalize() else {
+            continue;
+        };
+        // Each stored file has a folder of its own, directly under the store.
+        let made_here = parent
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| uuid::Uuid::parse_str(n).is_ok());
+        if made_here && parent.parent() == Some(store.as_path()) {
+            if let Err(e) = std::fs::remove_dir_all(&parent) {
+                warn!(error = %e, "failed to remove a stored attachment copy");
+            }
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn save_dropped_file(
+    file_name: String,
+    base64_content: String,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let root = state.app_data_dir.join("uploads");
+    write_dropped_file(&root, &file_name, &base64_content)
+        .map(|path| path.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+pub async fn delete_log_file(
+    log_file_id: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let path: String = {
+        let mut db = state.db.lock().map_err(|e| e.to_string())?;
+        let path = db
+            .query_row(
+                "SELECT file_path FROM log_files WHERE id = ?1",
+                [&log_file_id],
+                |row| row.get(0),
+            )
+            .map_err(|_| "Log file not found".to_string())?;
+        let tx = db.transaction().map_err(|e| e.to_string())?;
+        tx.execute(
+            "DELETE FROM pii_spans WHERE log_file_id = ?1",
+            [&log_file_id],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.execute("DELETE FROM log_files WHERE id = ?1", [&log_file_id])
+            .map_err(|e| e.to_string())?;
+        crate::audit::log::write_audit_event(
+            &tx,
+            "delete_log_file",
+            "log_file",
+            &log_file_id,
+            "{}",
+        )
+        .map_err(|e| format!("Audit log failed: {e}"))?;
+        tx.commit().map_err(|e| e.to_string())?;
+        path
+    };
+    remove_app_copy(&state.app_data_dir, &path);
+    Ok(())
+}
+
 fn validate_log_file_path(file_path: &str) -> Result<PathBuf, String> {
     let path = Path::new(file_path);
     let canonical = std::fs::canonicalize(path).map_err(|_| "Unable to access selected file")?;
@@ -319,6 +444,16 @@ fn validate_log_file_path(file_path: &str) -> Result<PathBuf, String> {
 
 #[tauri::command]
 pub async fn upload_log_file(
+    issue_id: String,
+    file_path: String,
+    state: State<'_, AppState>,
+) -> Result<LogFile, String> {
+    let data_dir = state.app_data_dir.clone();
+    let result = store_log_file(issue_id, file_path.clone(), state).await;
+    remove_on_error(&data_dir, &file_path, result)
+}
+
+async fn store_log_file(
     issue_id: String,
     file_path: String,
     state: State<'_, AppState>,
@@ -768,6 +903,51 @@ pub async fn list_all_log_files(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_copies_the_app_made_are_removed_with_their_attachment() {
+        let data = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let theirs = other.path().join("mine.log");
+        std::fs::write(&theirs, "x").unwrap();
+        let copy = write_dropped_file(&data.path().join("uploads"), "a.pdf", "aGk=").unwrap();
+        let extracted = copy.with_extension("extracted.txt");
+        std::fs::write(&extracted, "hi").unwrap();
+        // A folder the app did not make, even inside the store.
+        let named = data.path().join("uploads/project");
+        std::fs::create_dir_all(&named).unwrap();
+        std::fs::write(named.join("keep.log"), "x").unwrap();
+        remove_app_copy(data.path(), &named.join("keep.log").to_string_lossy());
+        assert!(named.join("keep.log").exists());
+
+        let failed = write_dropped_file(&data.path().join("uploads"), "b.xlsx", "aGk=").unwrap();
+        let result: Result<(), String> = remove_on_error(
+            data.path(),
+            &failed.to_string_lossy(),
+            Err("unsupported".into()),
+        );
+        assert!(result.is_err() && !failed.exists());
+        let kept = write_dropped_file(&data.path().join("uploads"), "c.log", "aGk=").unwrap();
+        remove_on_error(data.path(), &kept.to_string_lossy(), Ok(())).unwrap();
+        assert!(kept.exists());
+
+        remove_app_copy(data.path(), &theirs.to_string_lossy());
+        remove_app_copy(data.path(), &extracted.to_string_lossy());
+        assert!(theirs.exists());
+        assert!(!copy.exists() && !extracted.exists());
+        assert!(data.path().join("uploads").exists());
+    }
+
+    #[test]
+    fn a_dropped_file_is_stored_under_its_own_name_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_dropped_file(dir.path(), "../../etc/app.log", "aGk=").unwrap();
+        assert!(path.starts_with(dir.path()));
+        assert_eq!(path.file_name().unwrap(), "app.log");
+        assert_eq!(std::fs::read(&path).unwrap(), b"hi");
+        assert!(write_dropped_file(dir.path(), "..", "aGk=").is_err());
+        assert!(write_dropped_file(dir.path(), "a.log", "!!").is_err());
+    }
+
     #[test]
     fn readable_text_survives_an_undecodable_run_on_the_same_page() {
         let text = join_pdf_pages(vec![(

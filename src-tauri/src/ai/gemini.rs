@@ -17,6 +17,16 @@ fn gemini_base_url(config: &ProviderConfig) -> String {
     }
 }
 
+pub(crate) fn message_parts(message: &Message) -> Vec<serde_json::Value> {
+    let mut parts = vec![serde_json::json!({ "text": message.content })];
+    parts.extend(message.images.iter().map(|image| {
+        serde_json::json!({
+            "inline_data": { "mime_type": image.media_type, "data": image.data }
+        })
+    }));
+    parts
+}
+
 #[async_trait]
 impl Provider for GeminiProvider {
     fn name(&self) -> &str {
@@ -73,7 +83,7 @@ impl Provider for GeminiProvider {
                     // "user" and anything else maps to "user"
                     contents.push(serde_json::json!({
                         "role": "user",
-                        "parts": [{"text": msg.content}],
+                        "parts": message_parts(msg),
                     }));
                 }
             }

@@ -159,7 +159,7 @@ export interface ImageAttachment {
   id: string;
   issue_id: string;
   file_name: string;
-  filePath: string;
+  file_path: string;
   file_size: number;
   mime_type: string;
   upload_hash: string;
@@ -308,6 +308,9 @@ export const listProviderModelsCmd = (providerConfig: ProviderConfig) =>
 
 export const uploadLogFileCmd = (issueId: string, filePath: string) =>
   invoke<LogFile>("upload_log_file", { issueId, filePath });
+
+export const deleteLogFileCmd = (logFileId: string) =>
+  invoke<void>("delete_log_file", { logFileId });
 
 export const uploadLogFileByContentCmd = (issueId: string, fileName: string, content: string) =>
   invoke<LogFile>("upload_log_file_by_content", { issueId, fileName, content });

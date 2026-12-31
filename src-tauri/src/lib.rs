@@ -314,6 +314,8 @@ pub(crate) fn configure(builder: tauri::Builder<AppRuntime>) -> tauri::Builder<A
             commands::table_browser::delete_table_row,
             // Analysis / PII
             commands::analysis::upload_log_file,
+            commands::analysis::save_dropped_file,
+            commands::analysis::delete_log_file,
             commands::analysis::upload_log_file_by_content,
             commands::analysis::detect_pii,
             commands::analysis::scan_text_for_pii,
