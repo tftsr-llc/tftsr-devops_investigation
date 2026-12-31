@@ -61,7 +61,7 @@ const SAFE_TEXT_EXTENSIONS: &[&str] = &[
 const SAFE_BINARY_EXTENSIONS: &[&str] =
     &["pdf", "docx", "doc", "xlsx", "xls", "pcap", "pcapng", "cap"];
 
-fn compress_text(text: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn compress_text(text: &str) -> Result<Vec<u8>, String> {
     let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
     encoder
         .write_all(text.as_bytes())
@@ -74,7 +74,7 @@ fn compress_text(text: &str) -> Result<Vec<u8>, String> {
 /// 100 MB cap — prevents decompression-bomb attacks on crafted DB entries.
 const MAX_DECOMPRESSED_BYTES: u64 = 100 * 1024 * 1024;
 
-fn decompress_text(bytes: &[u8]) -> Result<String, String> {
+pub(crate) fn decompress_text(bytes: &[u8]) -> Result<String, String> {
     let decoder = GzDecoder::new(bytes);
     let mut limited = decoder.take(MAX_DECOMPRESSED_BYTES + 1);
     let mut s = String::new();
@@ -117,59 +117,108 @@ pub fn extract_text_content(path: &Path) -> Result<String, String> {
     }
 }
 
+/// What lopdf puts in place of text it cannot decode.
+const UNDECODED: &str = "?Identity-H Unimplemented?";
+
+fn without_markers(text: &str) -> String {
+    text.replace(UNDECODED, "")
+}
+
+/// Unreadable pages are named, so the text never passes for the whole document.
+fn join_pdf_pages(pages: Vec<(u32, Option<String>)>) -> String {
+    pages
+        .into_iter()
+        .map(|(number, text)| match text {
+            Some(text) if without_markers(&text).trim().is_empty() => {
+                if text.contains(UNDECODED) {
+                    format!("[PDF page {number} could not be read]\n")
+                } else {
+                    format!("[PDF page {number} has no readable text]\n")
+                }
+            }
+            Some(text) if text.contains(UNDECODED) => format!(
+                "{}\n[PDF page {number} is partly unreadable]\n",
+                text.replace(UNDECODED, "[unreadable text]")
+            ),
+            Some(text) => format!("{text}\n"),
+            None => format!("[PDF page {number} could not be read]\n"),
+        })
+        .collect()
+}
+
 fn extract_pdf_text(path: &Path) -> Result<String, String> {
     let doc = lopdf::Document::load(path).map_err(|e| format!("Failed to parse PDF: {e}"))?;
-    let mut text = String::new();
     let mut pages: Vec<u32> = doc.get_pages().keys().copied().collect();
     pages.sort_unstable();
-    for page_num in pages {
-        if let Ok(content) = doc.extract_text(&[page_num]) {
-            text.push_str(&content);
-            text.push('\n');
-        }
-    }
-    if text.trim().is_empty() {
+    let pages: Vec<(u32, Option<String>)> = pages
+        .into_iter()
+        .map(|number| (number, doc.extract_text(&[number]).ok()))
+        .collect();
+    let readable = pages.iter().any(|(_, text)| {
+        text.as_ref()
+            .is_some_and(|t| !without_markers(t).trim().is_empty())
+    });
+    let text = join_pdf_pages(pages);
+    if !readable {
         return Err("PDF contains no extractable text (may be a scanned image)".to_string());
     }
     Ok(text)
 }
 
-fn extract_docx_text(path: &Path) -> Result<String, String> {
-    use std::io::Read as _;
-    let file = std::fs::File::open(path).map_err(|e| format!("Failed to open file: {e}"))?;
-    let mut archive =
-        zip::ZipArchive::new(file).map_err(|e| format!("Failed to open as ZIP/DOCX: {e}"))?;
-    let mut xml_content = String::new();
-    {
-        // Safety: only one hardcoded entry is ever accessed; no arbitrary path extraction is
-        // performed, so zip-slip path traversal attacks cannot apply here.
-        let mut doc_xml = archive
-            .by_name("word/document.xml")
-            .map_err(|_| "Not a valid DOCX: missing word/document.xml".to_string())?;
-        doc_xml
-            .read_to_string(&mut xml_content)
-            .map_err(|e| format!("Failed to read document.xml: {e}"))?;
-    }
-    let mut text = String::new();
-    let mut reader = quick_xml::Reader::from_str(&xml_content);
+fn append_xml_text(xml: &str, text: &mut String) -> Result<(), String> {
+    let mut reader = quick_xml::Reader::from_str(xml);
     reader.config_mut().trim_text(true);
     let mut buf = Vec::new();
     loop {
         match reader.read_event_into(&mut buf) {
             Ok(quick_xml::events::Event::Text(e)) => {
-                if let Ok(s) = e.unescape() {
-                    let trimmed = s.trim().to_string();
-                    if !trimmed.is_empty() {
-                        text.push_str(&trimmed);
-                        text.push(' ');
-                    }
+                let s = e.unescape().map_err(|e| format!("XML text error: {e}"))?;
+                if !s.trim().is_empty() {
+                    text.push_str(s.trim());
+                    text.push(' ');
                 }
             }
-            Ok(quick_xml::events::Event::Eof) => break,
+            Ok(quick_xml::events::Event::Eof) => return Ok(()),
             Err(e) => return Err(format!("XML parse error: {e}")),
             _ => {}
         }
         buf.clear();
+    }
+}
+
+fn extract_docx_text(path: &Path) -> Result<String, String> {
+    let file = std::fs::File::open(path).map_err(|e| format!("Failed to open file: {e}"))?;
+    let mut archive =
+        zip::ZipArchive::new(file).map_err(|e| format!("Failed to open as ZIP/DOCX: {e}"))?;
+    // Only entries under word/ are read into memory; nothing is extracted by name.
+    let mut extra: Vec<String> = archive
+        .file_names()
+        .filter(|name| {
+            [
+                "word/header",
+                "word/footer",
+                "word/footnotes",
+                "word/endnotes",
+                "word/comments",
+            ]
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
+                && name.ends_with(".xml")
+        })
+        .map(String::from)
+        .collect();
+    extra.sort_unstable();
+    let mut text = String::new();
+    let mut remaining = MAX_DECOMPRESSED_BYTES;
+    for name in std::iter::once("word/document.xml".to_string()).chain(extra) {
+        let entry = archive
+            .by_name(&name)
+            .map_err(|_| format!("Not a valid DOCX: missing {name}"))?;
+        let xml = read_bytes(entry, remaining)
+            .and_then(|bytes| String::from_utf8(bytes).map_err(|e| e.to_string()))
+            .map_err(|e| format!("{name}: {e}"))?;
+        remaining -= (xml.len() as u64).min(remaining);
+        append_xml_text(&xml, &mut text)?;
     }
     if text.trim().is_empty() {
         return Err("DOCX contains no extractable text".to_string());
@@ -177,79 +226,76 @@ fn extract_docx_text(path: &Path) -> Result<String, String> {
     Ok(text)
 }
 
-fn extract_pcap_text(path: &Path) -> Result<String, String> {
-    // Try to use tshark (Wireshark CLI) to extract packet data
-    // Limit to first 1000 packets and disable name resolution to prevent OOM and stalls
-    let output = std::process::Command::new("tshark")
-        .arg("-r")
-        .arg(path)
-        .arg("-n") // Disable name resolution
-        .arg("-c")
-        .arg("1000") // Limit to first 1000 packets
-        .arg("-V") // Verbose packet dissection
-        .output();
+/// Every packet: no count limit.
+fn capture_args(tool: &str, path: &Path) -> Vec<std::ffi::OsString> {
+    let mut args: Vec<std::ffi::OsString> = vec!["-r".into(), path.into(), "-n".into()];
+    // tshark: full dissection. tcpdump: payload in ASCII.
+    args.push(if tool == "tshark" { "-V" } else { "-A" }.into());
+    args
+}
 
-    match output {
-        Ok(result) if result.status.success() => {
-            let text = String::from_utf8_lossy(&result.stdout).to_string();
+fn read_whole(reader: impl std::io::Read, limit: u64) -> Result<String, String> {
+    read_bytes(reader, limit).map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// All of `reader`, or an error if it holds more than `limit` bytes.
+fn read_bytes(reader: impl std::io::Read, limit: u64) -> Result<Vec<u8>, String> {
+    use std::io::Read as _;
+    let mut bytes = Vec::new();
+    reader
+        .take(limit + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("Failed to read the file text: {e}"))?;
+    if bytes.len() as u64 > limit {
+        return Err(format!(
+            "The text is larger than {} MB. Split the file (editcap splits captures) and \
+             attach the pieces.",
+            limit / 1024 / 1024
+        ));
+    }
+    Ok(bytes)
+}
+
+/// `None` when the tool is not installed.
+fn run_capture_tool(tool: &str, path: &Path) -> Option<Result<String, String>> {
+    use std::process::Stdio;
+    let mut child = std::process::Command::new(tool)
+        .args(capture_args(tool, path))
+        .stdout(Stdio::piped())
+        // Not read while stdout is, so a pipe could fill and stall the tool.
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let Some(stdout) = child.stdout.take() else {
+        return Some(Err(format!("Failed to read the output of {tool}")));
+    };
+    let text = read_whole(stdout, MAX_DECOMPRESSED_BYTES);
+    if text.is_err() {
+        let _ = child.kill();
+    }
+    let status = child.wait();
+    Some(text.and_then(|text| match status {
+        Ok(status) if status.success() => {
             if text.trim().is_empty() {
-                return Err("PCAP file contains no packets or is empty".to_string());
-            }
-            // Truncate to 1MB to prevent memory issues with verbose output
-            const MAX_PCAP_TEXT: usize = 1024 * 1024;
-            if text.len() > MAX_PCAP_TEXT {
-                Ok(format!(
-                    "{}... (truncated from {} bytes)",
-                    &text[..MAX_PCAP_TEXT],
-                    text.len()
-                ))
+                Err("PCAP file contains no packets or is empty".to_string())
             } else {
                 Ok(text)
             }
         }
-        Ok(result) => {
-            let stderr = String::from_utf8_lossy(&result.stderr);
-            Err(format!("tshark failed to process PCAP: {stderr}"))
-        }
-        Err(_) => {
-            // tshark not installed - try tcpdump as fallback
-            let tcpdump_output = std::process::Command::new("tcpdump")
-                .arg("-n") // Don't resolve addresses
-                .arg("-c")
-                .arg("1000") // Limit to first 1000 packets
-                .arg("-r")
-                .arg(path)
-                .arg("-A") // Print packet payload in ASCII
-                .output();
+        _ => Err(format!("{tool} could not process the whole capture")),
+    }))
+}
 
-            match tcpdump_output {
-                Ok(result) if result.status.success() => {
-                    let text = String::from_utf8_lossy(&result.stdout).to_string();
-                    if text.trim().is_empty() {
-                        return Err("PCAP file contains no packets or is empty".to_string());
-                    }
-                    // Truncate to 1MB to prevent memory issues with verbose output
-                    const MAX_PCAP_TEXT: usize = 1024 * 1024;
-                    if text.len() > MAX_PCAP_TEXT {
-                        Ok(format!(
-                            "{}... (truncated from {} bytes)",
-                            &text[..MAX_PCAP_TEXT],
-                            text.len()
-                        ))
-                    } else {
-                        Ok(text)
-                    }
-                }
-                Ok(result) => {
-                    let stderr = String::from_utf8_lossy(&result.stderr);
-                    Err(format!("tcpdump failed to process PCAP: {stderr}"))
-                }
-                Err(_) => Err(
-                    "Neither tshark nor tcpdump is installed. Install Wireshark or tcpdump to analyze packet captures.".to_string()
-                ),
-            }
-        }
-    }
+fn extract_pcap_text(path: &Path) -> Result<String, String> {
+    run_capture_tool("tshark", path)
+        .or_else(|| run_capture_tool("tcpdump", path))
+        .unwrap_or_else(|| {
+            Err(
+                "Neither tshark nor tcpdump is installed. Install Wireshark or tcpdump to \
+                 analyze packet captures."
+                    .to_string(),
+            )
+        })
 }
 
 fn validate_log_file_path(file_path: &str) -> Result<PathBuf, String> {
@@ -722,6 +768,81 @@ pub async fn list_all_log_files(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn readable_text_survives_an_undecodable_run_on_the_same_page() {
+        let text = join_pdf_pages(vec![(
+            1,
+            Some("keep me ?Identity-H Unimplemented? too".into()),
+        )]);
+        assert!(text.contains("keep me [unreadable text] too"), "{text}");
+    }
+
+    #[test]
+    fn a_docx_that_is_not_utf8_is_refused() {
+        use std::io::Write as _;
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let mut zip = zip::ZipWriter::new(file.reopen().unwrap());
+        zip.start_file("word/document.xml", zip::write::FileOptions::default())
+            .unwrap();
+        zip.write_all(b"<w:t>a\xff</w:t>").unwrap();
+        zip.finish().unwrap();
+        assert!(extract_docx_text(file.path()).is_err());
+    }
+
+    #[test]
+    fn pdf_pages_without_readable_text_are_named() {
+        let text = join_pdf_pages(vec![
+            (1, Some("ok".into())),
+            (2, Some(" \n".into())),
+            (3, Some("?Identity-H Unimplemented?\n".into())),
+        ]);
+        assert!(text.contains("page 2 has no readable text"), "{text}");
+        assert!(text.contains("page 3 could not be read"), "{text}");
+        assert!(!text.contains("Unimplemented"));
+    }
+
+    #[test]
+    fn docx_headers_footers_and_notes_are_read_too() {
+        use std::io::Write as _;
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let mut zip = zip::ZipWriter::new(file.reopen().unwrap());
+        for (name, words) in [
+            ("word/document.xml", "body"),
+            ("word/header1.xml", "head"),
+            ("word/footnotes.xml", "note"),
+        ] {
+            zip.start_file(name, zip::write::FileOptions::default())
+                .unwrap();
+            write!(zip, "<w:t>{words}</w:t>").unwrap();
+        }
+        zip.finish().unwrap();
+        let text = extract_docx_text(file.path()).unwrap();
+        for words in ["body", "head", "note"] {
+            assert!(text.contains(words), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_packet_capture_is_read_to_the_last_packet() {
+        for tool in ["tshark", "tcpdump"] {
+            let args = capture_args(tool, std::path::Path::new("a.pcap"));
+            assert!(!args.iter().any(|a| a == "-c"), "{tool} limits packets");
+        }
+    }
+
+    #[test]
+    fn capture_text_that_is_too_large_is_refused_not_cut() {
+        assert_eq!(read_whole(&b"abc"[..], 3).unwrap(), "abc");
+        assert!(read_whole(&b"abcd"[..], 3).is_err());
+    }
+
+    #[test]
+    fn a_pdf_page_that_cannot_be_read_is_named_in_the_text() {
+        let text = join_pdf_pages(vec![(1, Some("one".into())), (2, None)]);
+        assert!(text.contains("one"));
+        assert!(text.contains("page 2 could not be read"), "{text}");
+    }
+
     use super::*;
 
     #[test]

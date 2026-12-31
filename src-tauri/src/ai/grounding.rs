@@ -60,7 +60,7 @@ pub fn live_lookup_nudge(tool_names: &[String]) -> String {
 pub fn counts_as_live_lookup(tool_name: &str) -> bool {
     !matches!(
         tool_name,
-        "modify_proxmox" | "add_ado_comment" | "find_kubeconfig"
+        "modify_proxmox" | "add_ado_comment" | "find_kubeconfig" | "read_attachment"
     )
 }
 
