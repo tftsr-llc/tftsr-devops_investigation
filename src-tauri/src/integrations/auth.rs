@@ -273,6 +273,12 @@ fn derive_aes_key() -> Result<[u8; 32], String> {
     Ok(key_bytes)
 }
 
+/// The key for evidence archives, separate from the one for tokens.
+pub(crate) fn evidence_key() -> Result<[u8; 32], String> {
+    let material = get_encryption_key_material()?;
+    Ok(Sha256::digest(format!("trcaa-evidence\0{material}").as_bytes()).into())
+}
+
 /// Returns the persistent encryption key material as a hex string.
 /// Usable by other modules (e.g. `secure_storage`) that need the same key.
 pub fn get_encryption_key_material_hex() -> Result<String, String> {

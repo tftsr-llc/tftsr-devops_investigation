@@ -5,4 +5,7 @@ pub mod artifacts;
 pub mod binaries;
 pub mod results;
 pub mod runner;
+pub mod seal;
+pub mod service;
 pub mod ssh;
+pub mod store;
