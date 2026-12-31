@@ -13,6 +13,7 @@ pub mod audit;
 pub mod audit_offload;
 
 pub mod cli;
+pub mod collect;
 pub mod commands;
 pub mod db;
 pub mod db_drivers;
@@ -149,6 +150,7 @@ pub(crate) fn configure(builder: tauri::Builder<AppRuntime>) -> tauri::Builder<A
     // Initialize database
     let conn = db::connection::init_db(&data_dir).expect("Failed to initialize database");
     tracing::info!("Database initialized at {data_dir:?}");
+    collect::store::start_up(&conn, &data_dir);
 
     // Also purges decrypted kubeconfigs left behind by a previous run.
     if let Err(e) = shell::session_kubeconfig::init(&data_dir) {
@@ -314,6 +316,8 @@ pub(crate) fn configure(builder: tauri::Builder<AppRuntime>) -> tauri::Builder<A
             commands::table_browser::delete_table_row,
             // Analysis / PII
             commands::analysis::upload_log_file,
+            commands::analysis::save_dropped_file,
+            commands::analysis::delete_log_file,
             commands::analysis::upload_log_file_by_content,
             commands::analysis::detect_pii,
             commands::analysis::scan_text_for_pii,
@@ -521,6 +525,18 @@ pub(crate) fn configure(builder: tauri::Builder<AppRuntime>) -> tauri::Builder<A
             commands::shell::set_kubeconfig_verify_certificates,
             commands::shell::sync_kubeconfigs,
             commands::shell::respond_to_shell_approval,
+            // Forensic evidence
+            commands::evidence::list_evidence_targets,
+            commands::evidence::save_evidence_target,
+            commands::evidence::delete_evidence_target,
+            commands::evidence::test_evidence_target,
+            commands::evidence::confirm_evidence_host_key,
+            commands::evidence::forget_evidence_host_key,
+            commands::evidence::collect_evidence,
+            commands::evidence::list_evidence,
+            commands::evidence::export_evidence,
+            commands::evidence::list_evidence_files,
+            commands::evidence::read_evidence_file,
             commands::shell::list_shell_allowlist,
             commands::shell::add_shell_allowlist_entry,
             commands::shell::remove_shell_allowlist_entry,

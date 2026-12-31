@@ -26,6 +26,10 @@ impl Provider for MistralProvider {
         }
     }
 
+    fn supports_tools(&self) -> bool {
+        false
+    }
+
     async fn chat(
         &self,
         messages: Vec<Message>,
@@ -45,7 +49,7 @@ impl Provider for MistralProvider {
 
         let body = serde_json::json!({
             "model": config.model,
-            "messages": messages,
+            "messages": crate::ai::openai::wire_messages(&messages),
             "max_tokens": 4096,
         });
 
@@ -86,6 +90,7 @@ impl Provider for MistralProvider {
             usage,
             user_message: None,
             tool_calls: None,
+            cut_off: crate::ai::stopped_early(json["choices"][0]["finish_reason"].as_str()),
         })
     }
 

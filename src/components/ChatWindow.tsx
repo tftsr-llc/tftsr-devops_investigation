@@ -21,7 +21,8 @@ export function ChatWindow({ messages, onSend, isLoading, placeholder, pendingFi
   }, [messages]);
 
   const handleSend = async () => {
-    if (!input.trim() || isLoading) return;
+    // An attachment can be sent on its own.
+    if ((!input.trim() && !pendingFiles?.length) || isLoading) return;
     const msg = input;
     setInput("");
     await onSend(msg);

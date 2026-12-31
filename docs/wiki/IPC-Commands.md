@@ -1665,3 +1665,29 @@ Adds a rule from Settings (it applies anywhere). Refused: Tier 3 commands (case,
 Removes a saved or session rule.
 
 Matching rules: a command rule is ignored when the command has any other risk flag, any quoting or escaping in the covered part, or changes the kubectl server or identity (`--server`, `--kubeconfig`, `--context`, `--token`, `--as`, ...) or the systemctl target (`-H`, `--root`, ...), or uses a widening flag (`--all`, `-A`, `-l`, `-f`, `--force`, ...), a combined short flag, or a critical systemd unit (`sshd`, `*.target`, ...). A rule made from the approval dialog is bound to the kubeconfig (and, for exact rules, the working directory) it was approved in. A compound command runs without a prompt only if every part that needs approval is covered. Adds, removals and uses are written to the audit log with secret values masked.
+
+## Events
+
+- `chat:attachment-progress` `{ issue_id, done, total }`: sent by `chat_message` while it reads a large attachment part by part.
+
+## Attachment storage
+
+- `save_dropped_file` `{ fileName, base64Content }`: stores a file chosen or dropped in the page under the app data folder and returns its path.
+- `delete_log_file` `{ logFileId }`: removes an attached log.
+- `upload_log_file` keeps the log's text under the app data folder; nothing is written beside the source file.
+
+## Forensic evidence (`commands/evidence.rs`)
+
+Saving and deleting targets, testing and collecting need the Agentic license; collecting also needs your approval each time. Listing, viewing and downloading do not.
+
+| Command | Purpose |
+|---|---|
+| `list_evidence_targets`, `save_evidence_target`, `delete_evidence_target` | Saved targets. Secrets are never returned |
+| `test_evidence_target` | Connect and sign in; returns a fingerprint to confirm for an unknown host |
+| `confirm_evidence_host_key` | Pin that fingerprint |
+| `forget_evidence_host_key` | Drop a pinned key after a host is rebuilt |
+| `collect_evidence` | Collect from a target onto an issue |
+| `list_evidence` | An issue's collections |
+| `export_evidence` | Save the plain ZIP. The AI may read an archive only after this |
+| `list_evidence_files`, `read_evidence_file` | View an archive in the app (one file up to 2 MiB) |
+

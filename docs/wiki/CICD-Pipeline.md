@@ -175,8 +175,30 @@ Jobs (run in parallel after autotag):
                          → cargo tauri build (aarch64-apple-darwin) — runs on local Mac
                          → {.dmg} uploaded to Gitea release
                          → existing same-name assets are deleted before upload (rerun-safe)
-                         → unsigned; after install run: xattr -cr /Applications/TRCAA.app
+                         → signed with Developer ID and notarized (scripts/macos-sign.sh)
 ```
+
+### macOS signing and notarization
+
+Both release workflows run `scripts/macos-sign.sh`, which signs the app with the
+hardened runtime, notarizes and staples it, then does the same for the DMG. Any
+failure fails the job and leaves no DMG to upload. Tests:
+`sh scripts/test-macos-sign.sh`.
+
+The certificate and notary key live in the login keychain of the macOS runner,
+not in CI secrets. Their source is the Vault KV secret `tftsr/Apple`. To set up a
+new runner or replace the certificate, as the runner's user:
+
+1. Write the `DEVELOPER_ID_APP_P12_B64` value, base64-decoded, to a `.p12` file
+   and the `ASC_KEY_P8_B64` value to a `.p8` file.
+2. `security import <file>.p12 -k ~/Library/Keychains/login.keychain-db -x -T /usr/bin/codesign`
+   (it prompts for the password; `-x` stops the key being exported again)
+3. `xcrun notarytool store-credentials trcaa-notary --key <file>.p8 --key-id <ASC_KEY_ID> --issuer <ASC_ISSUER_ID>`
+4. Delete both files. If `codesign` asks for keychain access, choose **Always Allow**.
+
+The runner user must stay logged in so the keychain is unlocked. The current
+certificate expires on 2027-11-13. After replacing it, update
+`APPLE_SIGNING_IDENTITY` in both workflows if the name changed.
 
 **Per-step agent routing (Woodpecker 2.x labels):**
 
@@ -253,6 +275,14 @@ From the arm64 agent (local machine), use the internal Gitea API URL (`${GITEA_U
 
 ---
 
+## Velociraptor Collectors
+
+`scripts/download-velociraptor.sh` fetches the pinned Velociraptor release for five targets (macOS x86_64 and arm64, Linux x86_64 and arm64, Windows x86_64), about 140 MB, and checks each against a SHA-256 in the script. It runs before every `tauri build` in both release workflows and in its own stage of `docker/tiiny/Dockerfile`. A mismatch fails the build.
+
+The files go to `src-tauri/resources/velociraptor/`, which Tauri bundles. The folder also holds Velociraptor's AGPL license and source link, so it exists even when the binaries have not been downloaded. The web image puts them in `/usr/share/trcaa/velociraptor` (`TRCAA_VELOCIRAPTOR_DIR`).
+
+---
+
 ## Multi-File Pipeline Support (Woodpecker 2.x)
 
 Woodpecker 2.x supports multiple pipeline files in the `.woodpecker/` directory.
@@ -277,6 +307,30 @@ activated via the UI. No manual JWT-signed webhook setup required.
 1. Log in at `http://gitea.tftsr.com:8085` via Gitea OAuth2
 2. Add repo `sarman/tftsr-devops_investigation`
 3. Woodpecker creates webhook in Gitea automatically
+
+---
+
+## GitHub Sync (`.gitea/workflows/sync-github.yml`)
+
+One-way mirror from Gitea to `github.com/tftsr-llc/tftsr-devops_investigation`,
+implemented in `scripts/sync-github.sh` (tests: `scripts/test-sync-github.sh`).
+
+| Synced | Behaviour |
+|---|---|
+| `beta`, `master`, `v*` tags on them | Never forced. A diverged GitHub ref fails the run and nothing is updated. |
+| `src-tauri/src/licensing/`, `docs/wiki/Licensing.md` (and the `Licensing.md` wiki page) | Removed from all history before the push, so the GitHub copy does not build and its later commit hashes differ from Gitea's. |
+| Wiki | Mirrored with force. Edits made on the GitHub wiki are overwritten. |
+
+Runs on every push to `beta` or `master`, hourly (to catch release tags,
+`[skip ci]` commits and the wiki update), and on manual dispatch.
+
+GitHub-side requirements:
+
+- `GH_SYNC_TOKEN` Gitea secret with Contents read/write on the GitHub repository.
+- The token's identity must be allowed to bypass the rulesets on `beta` and
+  `master`, which otherwise reject direct pushes.
+- The wiki needs one page created in the GitHub UI before it can be pushed to.
+- Do not merge pull requests on GitHub: the branches would diverge.
 
 ---
 

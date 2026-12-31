@@ -26,6 +26,14 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     cargo build --manifest-path src-tauri/Cargo.toml --release --locked --features web --bin trcaa \
     && cp src-tauri/target/release/trcaa /trcaa-web
 
+# Collectors for every target system, whatever this image itself runs on.
+FROM debian:bookworm-slim AS velociraptor
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/*
+COPY scripts/download-velociraptor.sh /download-velociraptor.sh
+COPY src-tauri/resources/velociraptor /velociraptor
+RUN bash /download-velociraptor.sh /velociraptor
+
 FROM debian:bookworm-slim
 # The image is arm64 only, so one pinned checksum is enough.
 ARG KUBECTL_VERSION=v1.30.0
@@ -40,7 +48,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY --from=server /trcaa-web /usr/local/bin/trcaa-web
 COPY --from=ui /src/dist-web /usr/share/trcaa/web
 COPY LICENSE /usr/share/doc/trcaa/LICENSE
-ENV HOME=/data TRCAA_DATA_DIR=/data TRCAA_WEB_HOST=0.0.0.0 TRCAA_WEB_PORT=8080 TRCAA_WEB_DIST=/usr/share/trcaa/web
+COPY --from=velociraptor /velociraptor /usr/share/trcaa/velociraptor
+ENV HOME=/data TRCAA_DATA_DIR=/data TRCAA_WEB_HOST=0.0.0.0 TRCAA_WEB_PORT=8080 TRCAA_WEB_DIST=/usr/share/trcaa/web TRCAA_VELOCIRAPTOR_DIR=/usr/share/trcaa/velociraptor
 USER trcaa
 VOLUME /data
 EXPOSE 8080

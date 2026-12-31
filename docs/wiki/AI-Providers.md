@@ -208,6 +208,26 @@ refused. Custom endpoint paths and auth headers are ignored for this provider.
 
 ---
 
+## Attachments
+
+An attachment is never shortened.
+
+- Up to 24,000 bytes in total, the files go into the message whole.
+- Larger files are read part by part, one request per part, and the question is answered from notes on every part. A part that cannot be read fails the whole message, so a partial reading never looks complete. Triage shows "Reading attachments: part N of M".
+- With tool calling, the model can read any part again, as written, with `read_attachment`.
+- Text is redacted according to your PII settings before it is sent. A file reviewed on Log Upload is sent as reviewed: what you chose to keep is not redacted again.
+- A large log means many requests: a 1 MB file is about 44 parts. With a paid provider this costs accordingly.
+- A reply that stops early (output limit, content filter, refusal) is not accepted as notes: the part is read again in smaller pieces, then fails. A cut-off final answer says so. A custom API that reports no stop reason cannot be checked.
+- Rate limits, timeouts and server errors are retried up to three times.
+- Anthropic, Gemini and Mistral are not offered `read_attachment`: for large files they answer from the notes only.
+- PNG, JPEG, GIF and WebP images on an issue go with every message. **PII in a picture cannot be redacted.** SVG is read as text. BMP, the custom single-prompt API and Ollama models without vision cannot take pictures; the message says which images were left out.
+- Images go with every message, including after you switch providers. If a provider refuses them, the message is sent without them and says so. A text-only model that silently ignores images cannot be detected.
+- Logs added on Log Upload are picked up by the next chat message. Removing an attached file deletes it.
+- For Ollama, TRCAA sets `num_ctx` to fit each request, because Ollama otherwise drops overflow silently.
+- A packet capture or PDF page that cannot be read in full is refused or named, not left out.
+
+---
+
 ## Domain System Prompts
 
 Each triage conversation is pre-loaded with a domain-specific expert system prompt from `src/lib/domainPrompts.ts`.
@@ -222,6 +242,7 @@ Each triage conversation is pre-loaded with a domain-specific expert system prom
 | **Virtualization** | vMotion, storage (VMFS), HA, snapshots; KVM/QEMU |
 | **Hardware** | RAID, SMART data, ECC memory errors, thermal, BIOS/firmware |
 | **Observability** | Prometheus/Grafana, ELK/OpenSearch, tracing, SLO/SLI burn rates |
+| **Forensic** | Evidence integrity, timelines, persistence, intrusion indicators (uses the `forensic-investigator` agent) |
 
 The domain prompt is injected as the first `system` role message in every new conversation.
 

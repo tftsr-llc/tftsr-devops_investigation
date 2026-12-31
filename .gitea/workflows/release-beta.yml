@@ -16,6 +16,7 @@ concurrency:
 
 jobs:
   autotag:
+    if: github.ref == 'refs/heads/beta'
     runs-on: linux-amd64
     container:
       image: alpine:latest
@@ -292,6 +293,7 @@ jobs:
           APPIMAGE_EXTRACT_AND_RUN: "1"
         run: |
           npm ci --legacy-peer-deps
+          bash scripts/download-velociraptor.sh
           CI=true npx tauri build --target x86_64-unknown-linux-gnu
       - name: Show sccache stats
         if: always()
@@ -459,6 +461,7 @@ jobs:
           OPENSSL_STATIC: "1"
         run: |
           npm ci --legacy-peer-deps
+          bash scripts/download-velociraptor.sh
           CI=true npx tauri build --target x86_64-pc-windows-gnu
       - name: Show sccache stats
         if: always()
@@ -573,6 +576,8 @@ jobs:
       - name: Build
         env:
           MACOSX_DEPLOYMENT_TARGET: "11.0"
+          # Certificate and notary key live in the runner Mac's keychain, not in CI.
+          APPLE_SIGNING_IDENTITY: "Developer ID Application: SHAUN DALE ARMAN (KQ8PKNYTSU)"
           # Force fully static OpenSSL linking. Cargo.toml already requests
           # openssl-sys's "vendored" feature (and rusqlite/ssh2's vendored
           # variants), but with an explicit `--target aarch64-apple-darwin`
@@ -617,6 +622,9 @@ jobs:
         run: |
           npm ci --legacy-peer-deps
           rustup target add aarch64-apple-darwin
+          bash scripts/download-velociraptor.sh
+          # The cached target folder must not contribute an old .app or .dmg.
+          rm -rf src-tauri/target/aarch64-apple-darwin/release/bundle
           CI=true npx tauri build --target aarch64-apple-darwin --bundles app
           APP=$(find src-tauri/target/aarch64-apple-darwin/release/bundle/macos -maxdepth 1 -type d -name "*.app" | head -n 1)
           if [ -z "$APP" ]; then
@@ -635,10 +643,8 @@ jobs:
             echo "$BAD_DEPS"
             exit 1
           fi
-          codesign --deep --force --sign - "$APP"
-          mkdir -p src-tauri/target/aarch64-apple-darwin/release/bundle/dmg
           DMG=src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/${APP_NAME}.dmg
-          hdiutil create -volname "$APP_NAME" -srcfolder "$APP" -ov -format UDZO "$DMG"
+          sh scripts/macos-sign.sh "$APP" "$DMG"
       - name: Upload artifacts
         env:
           RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
@@ -867,6 +873,7 @@ jobs:
           set +m
           trap 'kill -- -"$SAMPLER_PID" 2>/dev/null || kill "$SAMPLER_PID" 2>/dev/null || true' EXIT
           npm ci --legacy-peer-deps
+          bash scripts/download-velociraptor.sh
           CI=true npx tauri build --target aarch64-unknown-linux-gnu --bundles deb,rpm
       - name: Show sccache stats
         if: always()

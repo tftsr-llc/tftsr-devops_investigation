@@ -38,7 +38,11 @@ export default defineConfig(async ({ mode }) => ({
     alias: {
       // Ahead of "@", which would otherwise claim it.
       ...(mode === "web"
-        ? { "@/pages/Settings/Tiiny": path.resolve(__dirname, "./src/web/TiinyPage.tsx") }
+        ? {
+            "@/pages/Settings/Tiiny": path.resolve(__dirname, "./src/web/TiinyPage.tsx"),
+            "@/lib/storeFile": path.resolve(__dirname, "./src/web/storeFile.ts"),
+            "@/lib/fileDrop": path.resolve(__dirname, "./src/web/fileDrop.ts"),
+          }
         : {}),
       "@": path.resolve(__dirname, "./src"),
       ...(mode === "web"

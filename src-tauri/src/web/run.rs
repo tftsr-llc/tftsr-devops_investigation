@@ -78,6 +78,7 @@ pub fn run() -> Result<(), String> {
         };
         let ctx = Arc::new(Ctx::new(window, auth, files, dist, gateway));
         let address = SocketAddr::new(host, port);
+        tauri::async_runtime::spawn(ctx.clone().expire_evidence_copies());
         tauri::async_runtime::spawn(async move {
             match warp::serve(routes(ctx)).try_bind_ephemeral(address) {
                 Ok((bound, server)) => {

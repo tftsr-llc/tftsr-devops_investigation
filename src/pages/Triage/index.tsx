@@ -4,6 +4,7 @@ import { CheckCircle, ChevronRight } from "lucide-react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { ChatWindow } from "@/components/ChatWindow";
 import { TriageProgress } from "@/components/TriageProgress";
+import { EvidencePanel } from "@/components/EvidencePanel";
 import { useSessionStore } from "@/stores/sessionStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import {
@@ -11,11 +12,16 @@ import {
   getIssueCmd,
   getIssueMessagesCmd,
   uploadLogFileCmd,
+  uploadImageAttachmentCmd,
+  listImageAttachmentsCmd,
+  deleteImageAttachmentCmd,
+  deleteLogFileCmd,
   updateIssueCmd,
   addFiveWhyCmd,
   addTimelineEventCmd,
 } from "@/lib/tauriCommands";
-import { getDomainPrompt, detectDomain } from "@/lib/domainPrompts";
+import { AttachmentProgress } from "@/components/AttachmentProgress";
+import { getDomainPrompt, detectDomain, nextDomain } from "@/lib/domainPrompts";
 import { parseWhyResponse } from "@/lib/whyProgress";
 import type { TriageMessage } from "@/lib/tauriCommands";
 
@@ -35,7 +41,10 @@ function isCloseIntent(message: string): boolean {
   return CLOSE_PATTERNS.some((p) => lower.includes(p));
 }
 
-type PendingFile = { name: string; logFileId: string };
+/** `seeded`: added before this visit, not attached here. */
+type PendingFile = { name: string; id: string; isImage: boolean; seeded?: boolean };
+
+const IMAGE_FILE = /\.(png|jpe?g|gif|bmp|webp)$/i;
 
 export default function Triage() {
   const { id } = useParams<{ id: string }>();
@@ -86,6 +95,23 @@ export default function Triage() {
             created_at: Date.now(),
           });
         }
+
+        // Offer what was added elsewhere (Log Upload) and not sent yet, so it can
+        // be sent without typing. The backend picks logs the same way.
+        const lastSent = pastMessages
+          .filter((m) => m.role === "user")
+          .reduce((latest, m) => (m.created_at > latest ? m.created_at : latest), "");
+        return listImageAttachmentsCmd(id).then((images) => {
+          const unsent = (items: { id: string; file_name: string; uploaded_at: string }[], isImage: boolean) =>
+            items
+              .filter((f) => f.uploaded_at >= lastSent)
+              .map((f) => ({ id: f.id, name: f.file_name, isImage, seeded: true }));
+          setPendingFiles((added) => [
+            ...unsent(detail.log_files ?? [], false),
+            ...unsent(images, true),
+            ...added,
+          ]);
+        });
       })
       .catch((e) => setError(String(e)));
   }, [id, addMessage, setActiveDomain, startSession, setWhyLevel]);
@@ -103,21 +129,44 @@ export default function Triage() {
       });
       if (!selected) return;
       const paths = Array.isArray(selected) ? selected : [selected];
+      const failed: string[] = [];
       for (const filePath of paths) {
-        const logFile = await uploadLogFileCmd(id, filePath);
-        setPendingFiles((prev) => [...prev, { name: logFile.file_name, logFileId: logFile.id }]);
+        try {
+          const isImage = IMAGE_FILE.test(filePath);
+          const saved = isImage
+            ? await uploadImageAttachmentCmd(id, filePath)
+            : await uploadLogFileCmd(id, filePath);
+          setPendingFiles((prev) => [...prev, { name: saved.file_name, id: saved.id, isImage }]);
+        } catch (e) {
+          failed.push(`${filePath.split(/[\\/]/).pop()}: ${String(e)}`);
+        }
       }
+      if (failed.length > 0) setError(`Attachment failed: ${failed.join("; ")}`);
     } catch (e) {
       setError(`Attachment failed: ${String(e)}`);
     }
   };
 
-  const handleSend = async (message: string) => {
+  // Attached files are sent with the next message, so removing one deletes it.
+  const handleRemove = async (index: number) => {
+    const file = pendingFiles[index];
+    if (!file) return;
+    try {
+      await (file.isImage ? deleteImageAttachmentCmd(file.id) : deleteLogFileCmd(file.id));
+      setPendingFiles((prev) => prev.filter((f) => f.id !== file.id));
+    } catch (e) {
+      setError(`Could not remove ${file.name}: ${String(e)}`);
+    }
+  };
+
+  const handleSend = async (typed: string) => {
+    const message =
+      typed.trim() || pendingFiles.length === 0 ? typed : "Please review the attached files.";
     if (!id) return;
 
     // Close intent: works regardless of whether issue is fully loaded in session.
     // Save the user's reason as a resolution step so the Resolution page is never empty.
-    if (isCloseIntent(message) && pendingFiles.length === 0) {
+    if (isCloseIntent(message) && pendingFiles.every((f) => f.seeded)) {
       try {
         await addFiveWhyCmd(id, 1, "Resolution", message, "Self-resolved by user");
         await updateIssueCmd(id, { status: "resolved" });
@@ -139,7 +188,8 @@ export default function Triage() {
     setIsLoading(true);
     setError(null);
 
-    const fileNames = pendingFiles.map((f) => f.name);
+    const sentFiles = pendingFiles;
+    const fileNames = sentFiles.map((f) => f.name);
     const displayContent =
       pendingFiles.length > 0
         ? `${message}${message ? "\n" : ""}📎 ${fileNames.join(", ")}`
@@ -154,7 +204,7 @@ export default function Triage() {
       created_at: Date.now(),
     };
     addMessage(userMsg);
-    const logFileIds = pendingFiles.map((f) => f.logFileId);
+    const logFileIds = sentFiles.filter((f) => !f.isImage).map((f) => f.id);
     setPendingFiles([]);
 
     try {
@@ -163,8 +213,9 @@ export default function Triage() {
       const detectedDomain = detectDomain(messageContents);
 
       // Update active domain if it has changed
-      if (detectedDomain !== activeDomain && detectedDomain !== "general") {
-        setActiveDomain(detectedDomain);
+      const domain = nextDomain(activeDomain, detectedDomain);
+      if (domain !== activeDomain) {
+        setActiveDomain(domain);
       }
 
       // Use the active domain for the system prompt
@@ -223,6 +274,8 @@ export default function Triage() {
       })();
       if (progress.level !== currentWhyLevel) setWhyLevel(progress.level);
     } catch (e) {
+      // Keep the files attached, so a retry is not sent without them.
+      setPendingFiles((added) => [...sentFiles, ...added]);
       setError(String(e));
     } finally {
       setIsLoading(false);
@@ -255,11 +308,21 @@ export default function Triage() {
         <TriageProgress currentLevel={Math.min(currentWhyLevel, 5)} />
       </div>
 
+      <EvidencePanel issueId={id ?? ""} />
+
       {error && (
         <div className="mx-6 mt-3 p-3 bg-destructive/10 border border-destructive/20 rounded-md text-sm text-destructive">
           {error}
         </div>
       )}
+
+      {pendingFiles.some((f) => f.isImage) && (
+        <p className="px-4 py-1 text-xs text-muted-foreground">
+          Images are sent as they are: PII in a picture cannot be redacted.
+        </p>
+      )}
+
+      <AttachmentProgress issueId={id ?? ""} active={isLoading} />
 
       <div className="flex-1 overflow-hidden">
         <ChatWindow
@@ -269,7 +332,7 @@ export default function Triage() {
           placeholder="Describe the problem or answer the AI's question..."
           pendingFiles={pendingFiles}
           onAttach={handleAttach}
-          onRemoveFile={(i) => setPendingFiles((prev) => prev.filter((_, idx) => idx !== i))}
+          onRemoveFile={handleRemove}
         />
       </div>
     </div>

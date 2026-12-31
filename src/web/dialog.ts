@@ -23,7 +23,7 @@ function pickFiles(options: OpenOptions): Promise<File[]> {
   });
 }
 
-const upload = async (file: File): Promise<string> =>
+export const uploadFile = async (file: File): Promise<string> =>
   (await api(`upload?name=${encodeURIComponent(file.name)}`, {
     method: "POST",
     body: file,
@@ -35,7 +35,7 @@ export async function open(options: OpenOptions = {}): Promise<string | string[]
   if (options.directory) return window.prompt("Folder path inside the TRCAA container");
   const files = await pickFiles(options);
   if (files.length === 0) return null;
-  const paths = await Promise.all(files.map(upload));
+  const paths = await Promise.all(files.map(uploadFile));
   return options.multiple ? paths : paths[0];
 }
 

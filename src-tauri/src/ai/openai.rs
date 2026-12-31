@@ -11,6 +11,25 @@ fn is_generic_genai_format(api_format: Option<&str>) -> bool {
     matches!(api_format, Some("generic-genai") | Some("custom_rest")) // custom_rest for backward compatibility
 }
 
+/// Messages as chat completions expects them.
+pub(crate) fn wire_messages(messages: &[Message]) -> Vec<serde_json::Value> {
+    messages
+        .iter()
+        .map(|m| {
+            let mut wire = serde_json::json!(m);
+            if !m.images.is_empty() {
+                let mut parts = vec![serde_json::json!({ "type": "text", "text": m.content })];
+                parts.extend(m.images.iter().map(|image| {
+                    let url = format!("data:{};base64,{}", image.media_type, image.data);
+                    serde_json::json!({ "type": "image_url", "image_url": { "url": url } })
+                }));
+                wire["content"] = serde_json::Value::from(parts);
+            }
+            wire
+        })
+        .collect()
+}
+
 /// The chat completions request body, shared with providers that speak the same
 /// protocol.
 pub(crate) fn build_chat_body(
@@ -21,7 +40,7 @@ pub(crate) fn build_chat_body(
     let model = config.model.trim_end_matches('.');
     let mut body = serde_json::json!({
         "model": model,
-        "messages": messages,
+        "messages": wire_messages(messages),
     });
 
     // Add max_tokens if provided, otherwise use default 4096
@@ -51,6 +70,31 @@ pub(crate) fn build_chat_body(
         body["tool_choice"] = serde_json::Value::from("auto");
     }
     body
+}
+
+/// This API takes one prompt, so every message it has not already seen goes in
+/// it. With a session, the server holds everything up to the last finished reply.
+fn genai_prompt(messages: &[Message], has_session: bool) -> String {
+    let start = if has_session {
+        messages
+            .iter()
+            .rposition(|m| m.role == "assistant" && m.tool_calls.is_none())
+            .map_or(0, |i| i + 1)
+    } else {
+        0
+    };
+    let unsent: Vec<&Message> = messages[start..]
+        .iter()
+        .filter(|m| m.role != "system")
+        .collect();
+    if let [only] = unsent.as_slice() {
+        return only.content.clone();
+    }
+    unsent
+        .iter()
+        .map(|m| format!("[{}]\n{}", m.role, m.content))
+        .collect::<Vec<_>>()
+        .join("\n\n")
 }
 
 /// Read the first choice of a chat completions response.
@@ -88,6 +132,7 @@ pub(crate) fn parse_chat_response(json: &serde_json::Value, model: &str) -> Chat
         usage,
         user_message: None,
         tool_calls,
+        cut_off: crate::ai::stopped_early(json["choices"][0]["finish_reason"].as_str()),
     }
 }
 
@@ -107,6 +152,11 @@ impl Provider for OpenAiProvider {
                 "gpt-4-turbo".to_string(),
             ],
         }
+    }
+
+    /// The single-prompt API has nowhere to put a picture.
+    async fn accepts_images(&self, config: &ProviderConfig) -> bool {
+        !is_generic_genai_format(config.api_format.as_deref())
     }
 
     async fn chat(
@@ -301,13 +351,10 @@ impl OpenAiProvider {
             Some(system_messages.join("\n\n"))
         };
 
-        // Get last user message as prompt
-        let prompt = messages
-            .iter()
-            .rev()
-            .find(|m| m.role == "user")
-            .map(|m| m.content.clone())
-            .ok_or_else(|| anyhow::anyhow!("No user message found"))?;
+        if !messages.iter().any(|m| m.role == "user") {
+            anyhow::bail!("No user message found");
+        }
+        let prompt = genai_prompt(&messages, config.session_id.is_some());
 
         // Build request body
         let mut body = serde_json::json!({
@@ -525,6 +572,9 @@ impl OpenAiProvider {
             usage: None, // This custom REST contract doesn't provide token usage in response
             user_message: None,
             tool_calls,
+            cut_off: ["finish_reason", "finishReason", "stop_reason"]
+                .iter()
+                .any(|key| crate::ai::stopped_early(json[*key].as_str())),
         })
     }
 
@@ -622,6 +672,53 @@ impl OpenAiProvider {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_reply_stopped_by_the_token_limit_is_marked() {
+        for (reason, cut) in [("length", true), ("stop", false)] {
+            let json = serde_json::json!({
+                "choices": [{ "finish_reason": reason, "message": { "content": "x" } }]
+            });
+            assert_eq!(super::parse_chat_response(&json, "m").cut_off, cut);
+        }
+    }
+
+    fn message(role: &str, content: &str) -> crate::ai::Message {
+        crate::ai::Message {
+            role: role.into(),
+            content: content.into(),
+            tool_call_id: None,
+            tool_calls: None,
+            images: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn the_genai_prompt_keeps_the_attachment_after_later_messages() {
+        let messages = vec![
+            message("system", "sys"),
+            message("user", "look\nATTACHED LOG"),
+            message("assistant", "calling"),
+            message("tool", "PART TWO"),
+            message("user", "2 rounds remaining"),
+        ];
+        let prompt = super::genai_prompt(&messages, false);
+        for wanted in ["ATTACHED LOG", "PART TWO", "2 rounds remaining"] {
+            assert!(prompt.contains(wanted), "{prompt}");
+        }
+        assert!(!prompt.contains("sys"));
+        assert_eq!(
+            super::genai_prompt(&messages[..2], false),
+            "look\nATTACHED LOG"
+        );
+        // With a server-side session, earlier turns are already held there.
+        let next = vec![
+            message("user", "old question"),
+            message("assistant", "old answer"),
+            message("user", "new question"),
+        ];
+        assert_eq!(super::genai_prompt(&next, true), "new question");
+    }
+
     use super::{is_generic_genai_format, OpenAiProvider};
     use crate::ai::provider::Provider;
     use crate::state::ProviderConfig;

@@ -32,3 +32,30 @@ describe("release workflow macOS packaging", () => {
     },
   );
 });
+
+describe.each([
+  ["release-beta.yml", "beta"],
+  ["auto-tag.yml", "master"],
+])("Gitea %s macOS signing", (file, branch) => {
+  const workflow = fs.readFileSync(
+    path.resolve(process.cwd(), ".gitea/workflows", file),
+    "utf8",
+  );
+
+  it("signs with the shared script, never ad-hoc", () => {
+    expect(workflow).toContain('sh scripts/macos-sign.sh "$APP" "$DMG"');
+    expect(workflow).not.toContain("--sign -");
+  });
+
+  it("releases only from its own branch, even when run by hand", () => {
+    expect(workflow).toMatch(
+      new RegExp(`\\n  autotag:\\n    if: github\\.ref == 'refs/heads/${branch}'\\n`),
+    );
+  });
+
+  it("drops cached bundles before building", () => {
+    expect(workflow).toMatch(
+      /rm -rf src-tauri\/target\/aarch64-apple-darwin\/release\/bundle\n\s+CI=true npx tauri build --target aarch64-apple-darwin/,
+    );
+  });
+});

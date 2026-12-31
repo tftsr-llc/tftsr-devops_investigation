@@ -17,6 +17,7 @@ import {
   CircuitBoard,
   ServerCog,
   Users,
+  Fingerprint,
 } from "lucide-react";
 import {
   Card,
@@ -51,6 +52,7 @@ const iconMap: Record<string, React.ElementType> = {
   CircuitBoard,
   ServerCog,
   Users,
+  Fingerprint,
 };
 
 export default function NewIssue() {

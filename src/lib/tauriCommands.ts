@@ -147,7 +147,7 @@ export interface LogFile {
   id: string;
   issue_id: string;
   file_name: string;
-  filePath: string;
+  file_path: string;
   file_size: number;
   mime_type: string;
   content_hash: string;
@@ -159,7 +159,7 @@ export interface ImageAttachment {
   id: string;
   issue_id: string;
   file_name: string;
-  filePath: string;
+  file_path: string;
   file_size: number;
   mime_type: string;
   upload_hash: string;
@@ -308,6 +308,9 @@ export const listProviderModelsCmd = (providerConfig: ProviderConfig) =>
 
 export const uploadLogFileCmd = (issueId: string, filePath: string) =>
   invoke<LogFile>("upload_log_file", { issueId, filePath });
+
+export const deleteLogFileCmd = (logFileId: string) =>
+  invoke<void>("delete_log_file", { logFileId });
 
 export const uploadLogFileByContentCmd = (issueId: string, fileName: string, content: string) =>
   invoke<LogFile>("upload_log_file_by_content", { issueId, fileName, content });
@@ -2543,3 +2546,77 @@ export const saveJumpServerConfigCmd = (input: JumpServerSaveInput) =>
 
 export const testJumpServerConnectionCmd = () =>
   invoke<string>("test_jump_server_connection");
+
+// ─── Forensic evidence ───────────────────────────────────────────────────────
+
+export interface EvidenceTargetInput {
+  id: string | null;
+  name: string;
+  hostname: string;
+  port: number;
+  username: string;
+  os: "linux" | "macos";
+  key_path: string | null;
+  secret: string | null;
+  secret_kind: "password" | "passphrase" | "key" | null;
+  jump_target_id: string | null;
+  use_sudo: boolean;
+}
+
+export interface EvidenceTarget extends Omit<EvidenceTargetInput, "id" | "secret"> {
+  id: string;
+  has_secret: boolean;
+  host_key: string | null;
+}
+
+export interface EvidenceConnectionTest {
+  status: "ok" | "unknown_host" | "changed_key" | "failed";
+  target_id: string;
+  fingerprint: string | null;
+  message: string;
+}
+
+export interface EvidenceRecord {
+  id: string;
+  issue_id: string;
+  host: string;
+  artifacts: string;
+  reason: string;
+  status: "running" | "complete" | "partial" | "failed";
+  sha256: string | null;
+  size: number | null;
+  summary: string | null;
+  created_at: string;
+  downloaded_at: string | null;
+}
+
+export interface EvidenceFile {
+  name: string;
+  size: number;
+}
+
+export const listEvidenceTargetsCmd = () => invoke<EvidenceTarget[]>("list_evidence_targets");
+export const saveEvidenceTargetCmd = (target: EvidenceTargetInput) =>
+  invoke<string>("save_evidence_target", { target });
+export const deleteEvidenceTargetCmd = (targetId: string) =>
+  invoke<void>("delete_evidence_target", { targetId });
+export const testEvidenceTargetCmd = (targetId: string) =>
+  invoke<EvidenceConnectionTest>("test_evidence_target", { targetId });
+export const confirmEvidenceHostKeyCmd = (targetId: string, fingerprint: string) =>
+  invoke<void>("confirm_evidence_host_key", { targetId, fingerprint });
+export const forgetEvidenceHostKeyCmd = (targetId: string) =>
+  invoke<void>("forget_evidence_host_key", { targetId });
+export const collectEvidenceCmd = (
+  issueId: string,
+  targetId: string,
+  collections: string[],
+  reason: string,
+) => invoke<EvidenceRecord>("collect_evidence", { issueId, targetId, collections, reason });
+export const listEvidenceCmd = (issueId: string) =>
+  invoke<EvidenceRecord[]>("list_evidence", { issueId });
+export const exportEvidenceCmd = (collectionId: string, path: string) =>
+  invoke<void>("export_evidence", { collectionId, path });
+export const listEvidenceFilesCmd = (collectionId: string) =>
+  invoke<EvidenceFile[]>("list_evidence_files", { collectionId });
+export const readEvidenceFileCmd = (collectionId: string, name: string) =>
+  invoke<string>("read_evidence_file", { collectionId, name });

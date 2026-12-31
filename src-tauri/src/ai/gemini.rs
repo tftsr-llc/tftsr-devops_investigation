@@ -17,6 +17,16 @@ fn gemini_base_url(config: &ProviderConfig) -> String {
     }
 }
 
+pub(crate) fn message_parts(message: &Message) -> Vec<serde_json::Value> {
+    let mut parts = vec![serde_json::json!({ "text": message.content })];
+    parts.extend(message.images.iter().map(|image| {
+        serde_json::json!({
+            "inline_data": { "mime_type": image.media_type, "data": image.data }
+        })
+    }));
+    parts
+}
+
 #[async_trait]
 impl Provider for GeminiProvider {
     fn name(&self) -> &str {
@@ -34,6 +44,10 @@ impl Provider for GeminiProvider {
                 "gemini-1.5-flash".to_string(),
             ],
         }
+    }
+
+    fn supports_tools(&self) -> bool {
+        false
     }
 
     async fn chat(
@@ -69,7 +83,7 @@ impl Provider for GeminiProvider {
                     // "user" and anything else maps to "user"
                     contents.push(serde_json::json!({
                         "role": "user",
-                        "parts": [{"text": msg.content}],
+                        "parts": message_parts(msg),
                     }));
                 }
             }
@@ -109,10 +123,14 @@ impl Provider for GeminiProvider {
             .as_array()
             .and_then(|arr| arr.first())
             .and_then(|candidate| candidate["content"]["parts"].as_array())
-            .and_then(|parts| parts.first())
-            .and_then(|part| part["text"].as_str())
-            .ok_or_else(|| anyhow::anyhow!("No text content in Gemini response"))?
-            .to_string();
+            .map(|parts| {
+                parts
+                    .iter()
+                    .filter_map(|part| part["text"].as_str())
+                    .collect::<String>()
+            })
+            .filter(|text| !text.is_empty())
+            .ok_or_else(|| anyhow::anyhow!("No text content in Gemini response"))?;
 
         // Parse token usage from usageMetadata
         let usage = json.get("usageMetadata").and_then(|u| {
@@ -129,6 +147,7 @@ impl Provider for GeminiProvider {
             usage,
             user_message: None,
             tool_calls: None,
+            cut_off: crate::ai::stopped_early(json["candidates"][0]["finishReason"].as_str()),
         })
     }
 

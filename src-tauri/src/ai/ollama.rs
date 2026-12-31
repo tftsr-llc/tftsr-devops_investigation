@@ -11,6 +11,43 @@ static AUTO_START_ATTEMPTED: AtomicBool = AtomicBool::new(false);
 
 pub struct OllamaProvider;
 
+pub(crate) fn api_message(m: &Message) -> serde_json::Value {
+    let mut msg = serde_json::json!({
+        "role": m.role,
+        "content": m.content,
+    });
+    if let Some(ref tool_calls) = m.tool_calls {
+        msg["tool_calls"] = serde_json::json!(tool_calls);
+    }
+    if let Some(ref tool_call_id) = m.tool_call_id {
+        msg["tool_call_id"] = serde_json::json!(tool_call_id);
+    }
+    if !m.images.is_empty() {
+        msg["images"] = m
+            .images
+            .iter()
+            .map(|image| image.data.clone())
+            .collect::<Vec<_>>()
+            .into();
+    }
+    msg
+}
+
+/// Roughly what one picture takes of the window, in bytes of text.
+const BYTES_PER_IMAGE: usize = 3_200;
+
+/// The size of a request for sizing the window: pictures count by number, not
+/// by the length of their encoding.
+pub(crate) fn request_size(body: &serde_json::Value) -> usize {
+    let images = body["messages"].as_array().into_iter().flatten();
+    let (count, encoded) = images
+        .flat_map(|m| m["images"].as_array().into_iter().flatten())
+        .fold((0, 0), |(count, bytes), image| {
+            (count + 1, bytes + image.as_str().map_or(0, str::len))
+        });
+    body.to_string().len().saturating_sub(encoded) + count * BYTES_PER_IMAGE
+}
+
 #[async_trait]
 impl Provider for OllamaProvider {
     fn name(&self) -> &str {
@@ -31,14 +68,43 @@ impl Provider for OllamaProvider {
         }
     }
 
+    /// Models without vision ignore pictures without saying so.
+    async fn accepts_images(&self, config: &ProviderConfig) -> bool {
+        let base_url = if config.api_url.is_empty() {
+            "http://localhost:11434"
+        } else {
+            config.api_url.trim_end_matches('/')
+        };
+        let details = reqwest::Client::new()
+            .post(format!("{base_url}/api/show"))
+            .timeout(std::time::Duration::from_secs(10))
+            .json(&serde_json::json!({ "model": config.model }))
+            .send()
+            .await;
+        let Ok(reply) = details else { return true };
+        let Ok(details) = reply.json::<serde_json::Value>().await else {
+            return true;
+        };
+        details["capabilities"]
+            .as_array()
+            .is_none_or(|all| all.iter().any(|c| c == "vision"))
+    }
+
     async fn chat(
         &self,
         messages: Vec<Message>,
         config: &ProviderConfig,
         tools: Option<Vec<crate::ai::Tool>>,
     ) -> anyhow::Result<ChatResponse> {
-        // Longer timeout for tool calling - models need time to generate structured output
-        let timeout_secs = if tools.is_some() { 180 } else { 60 };
+        // Longer timeouts for tool calling and for long prompts, which local models read slowly.
+        let prompt_bytes: usize = messages.iter().map(|m| m.content.len()).sum();
+        let timeout_secs = if prompt_bytes > 16_000 {
+            600
+        } else if tools.is_some() {
+            180
+        } else {
+            60
+        };
 
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(timeout_secs))
@@ -108,27 +174,7 @@ impl Provider for OllamaProvider {
         let url = format!("{base_url}/api/chat");
 
         // Ollama expects {model, messages: [{role, content, tool_calls?, tool_call_id?}], stream: false}
-        let api_messages: Vec<serde_json::Value> = messages
-            .iter()
-            .map(|m| {
-                let mut msg = serde_json::json!({
-                    "role": m.role,
-                    "content": m.content,
-                });
-
-                // Include tool_calls if present (for assistant messages with tool requests)
-                if let Some(ref tool_calls) = m.tool_calls {
-                    msg["tool_calls"] = serde_json::json!(tool_calls);
-                }
-
-                // Include tool_call_id if present (for tool result messages)
-                if let Some(ref tool_call_id) = m.tool_call_id {
-                    msg["tool_call_id"] = serde_json::json!(tool_call_id);
-                }
-
-                msg
-            })
-            .collect();
+        let api_messages: Vec<serde_json::Value> = messages.iter().map(api_message).collect();
 
         let mut body = serde_json::json!({
             "model": config.model,
@@ -153,6 +199,21 @@ impl Provider for OllamaProvider {
                 .collect();
             body["tools"] = serde_json::Value::from(formatted_tools);
         }
+
+        // Ollama silently drops what does not fit its window, so size it to the request.
+        let request_bytes = request_size(&body);
+        let details: Option<serde_json::Value> = match client
+            .post(format!("{base_url}/api/show"))
+            .json(&serde_json::json!({ "model": config.model }))
+            .send()
+            .await
+        {
+            Ok(reply) if reply.status().is_success() => reply.json().await.ok(),
+            _ => None,
+        };
+        let limit = details.as_ref().and_then(model_context_length);
+        let window = context_window(request_bytes, limit).map_err(|e| anyhow::anyhow!(e))?;
+        body["options"] = serde_json::json!({ "num_ctx": window });
 
         // Retry logic for transient connection issues
         let max_retries = 2;
@@ -213,6 +274,13 @@ impl Provider for OllamaProvider {
                     }
                 }
             };
+
+            if filled_window(json["prompt_eval_count"].as_u64(), window) {
+                anyhow::bail!(
+                    "The request was longer than the context length Ollama gave it \
+                     ({window} tokens), so part of it was not read."
+                );
+            }
 
             // Parse response.message.content
             let content = json["message"]["content"]
@@ -295,6 +363,7 @@ impl Provider for OllamaProvider {
                 usage,
                 user_message: None,
                 tool_calls,
+                cut_off: crate::ai::stopped_early(json["done_reason"].as_str()),
             });
         }
 
@@ -422,5 +491,93 @@ mod tests {
         let result = OllamaProvider.list_models(&config).await;
 
         assert!(result.is_err());
+    }
+}
+
+/// Room kept in the window for the model's reply.
+const REPLY_TOKENS: usize = 4096;
+
+/// The largest context the model supports, from `/api/show`.
+fn model_context_length(details: &serde_json::Value) -> Option<u32> {
+    details["model_info"]
+        .as_object()?
+        .iter()
+        .find(|(key, _)| key.ends_with(".context_length"))
+        .and_then(|(_, value)| value.as_u64())
+        .and_then(|value| u32::try_from(value).ok())
+}
+
+/// Ollama drops what does not fit without saying, leaving the prompt at the
+/// size of the window.
+fn filled_window(prompt_tokens: Option<u64>, window: u32) -> bool {
+    prompt_tokens.is_some_and(|tokens| tokens >= u64::from(window - window / 32))
+}
+
+/// The `num_ctx` to ask for. Tokens are estimated at two bytes each, which
+/// covers dense text such as hex dumps.
+fn context_window(request_bytes: usize, model_limit: Option<u32>) -> Result<u32, String> {
+    let wanted = (request_bytes / 2 + REPLY_TOKENS)
+        .next_power_of_two()
+        .max(8192);
+    let wanted = u32::try_from(wanted).unwrap_or(u32::MAX);
+    // Ollama clamps to the real limit without saying, so assume a small one.
+    let limit = model_limit.unwrap_or(8192);
+    let reply = REPLY_TOKENS.min(limit as usize / 4);
+    if request_bytes / 2 + reply > limit as usize {
+        return Err(format!(
+            "The request is longer than this model's context length of {limit} tokens. \
+             Start a new issue or choose a model with a larger context."
+        ));
+    }
+    Ok(wanted.min(limit))
+}
+
+#[cfg(test)]
+mod context_window_tests {
+    use super::*;
+
+    #[test]
+    fn dense_text_still_fits_the_window_asked_for() {
+        assert_eq!(context_window(36_000, Some(131_072)).unwrap(), 32_768);
+    }
+
+    #[test]
+    fn a_prompt_that_filled_the_window_was_truncated() {
+        assert!(filled_window(Some(8191), 8192));
+        assert!(!filled_window(Some(4000), 8192));
+        assert!(!filled_window(None, 8192));
+    }
+
+    #[test]
+    fn room_for_the_reply_counts_against_the_model_limit() {
+        assert!(context_window(32_000, Some(8192)).is_err());
+        assert!(context_window(12_000, Some(8192)).is_ok());
+        assert!(context_window(6_000, Some(4096)).is_ok());
+    }
+
+    #[test]
+    fn an_unknown_model_limit_is_assumed_to_be_small() {
+        assert!(context_window(90_000, None).is_err());
+        assert_eq!(context_window(9_000, None).unwrap(), 8192);
+    }
+
+    #[test]
+    fn the_window_grows_to_hold_the_request() {
+        assert_eq!(context_window(100, None).unwrap(), 8192);
+        assert_eq!(context_window(90_000, Some(131_072)).unwrap(), 65_536);
+    }
+
+    #[test]
+    fn the_window_never_exceeds_the_model_and_oversize_is_an_error() {
+        assert_eq!(context_window(12_000, Some(8192)).unwrap(), 8192);
+        let error = context_window(60_000, Some(8192)).unwrap_err();
+        assert!(error.contains("context length"), "{error}");
+    }
+
+    #[test]
+    fn the_model_limit_is_read_from_its_details() {
+        let details = serde_json::json!({ "model_info": { "llama.context_length": 4096 } });
+        assert_eq!(model_context_length(&details), Some(4096));
+        assert_eq!(model_context_length(&serde_json::json!({})), None);
     }
 }
