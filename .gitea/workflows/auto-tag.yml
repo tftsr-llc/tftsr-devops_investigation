@@ -16,6 +16,7 @@ concurrency:
 
 jobs:
   autotag:
+    if: github.ref == 'refs/heads/master'
     runs-on: linux-amd64
     container:
       image: alpine:latest
@@ -757,6 +758,8 @@ jobs:
       - name: Build
         env:
           MACOSX_DEPLOYMENT_TARGET: "11.0"
+          # Certificate and notary key live in the runner Mac's keychain, not in CI.
+          APPLE_SIGNING_IDENTITY: "Developer ID Application: SHAUN DALE ARMAN (KQ8PKNYTSU)"
           # Force fully static OpenSSL linking -- see release-beta.yml's
           # build-macos-arm64 job for the full explanation. Without this,
           # an explicit `--target aarch64-apple-darwin` cross-build resolves
@@ -772,6 +775,8 @@ jobs:
           npm ci --legacy-peer-deps
           rustup target add aarch64-apple-darwin
           bash scripts/download-velociraptor.sh
+          # The cached target folder must not contribute an old .app or .dmg.
+          rm -rf src-tauri/target/aarch64-apple-darwin/release/bundle
           CI=true npx tauri build --target aarch64-apple-darwin --bundles app
           APP=$(find src-tauri/target/aarch64-apple-darwin/release/bundle/macos -maxdepth 1 -type d -name "*.app" | head -n 1)
           if [ -z "$APP" ]; then
@@ -790,10 +795,8 @@ jobs:
             echo "$BAD_DEPS"
             exit 1
           fi
-          codesign --deep --force --sign - "$APP"
-          mkdir -p src-tauri/target/aarch64-apple-darwin/release/bundle/dmg
           DMG=src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/${APP_NAME}.dmg
-          hdiutil create -volname "$APP_NAME" -srcfolder "$APP" -ov -format UDZO "$DMG"
+          sh scripts/macos-sign.sh "$APP" "$DMG"
       - name: Upload artifacts
         env:
           RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}

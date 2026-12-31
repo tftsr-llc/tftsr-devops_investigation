@@ -316,3 +316,5 @@ jobs:
           git checkout FETCH_HEAD
       - name: Validate CI image tag consistency
         run: sh scripts/validate-ci-images.sh
+      - name: Test macOS signing script
+        run: sh scripts/test-macos-sign.sh
