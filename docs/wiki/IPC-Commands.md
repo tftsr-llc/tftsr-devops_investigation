@@ -1675,3 +1675,18 @@ Matching rules: a command rule is ignored when the command has any other risk fl
 - `save_dropped_file` `{ fileName, base64Content }`: stores a file chosen or dropped in the page under the app data folder and returns its path.
 - `delete_log_file` `{ logFileId }`: removes an attached log.
 - `upload_log_file` keeps the log's text under the app data folder; nothing is written beside the source file.
+
+## Forensic evidence (`commands/evidence.rs`)
+
+Saving and deleting targets, testing and collecting need the Agentic license; collecting also needs your approval each time. Listing, viewing and downloading do not.
+
+| Command | Purpose |
+|---|---|
+| `list_evidence_targets`, `save_evidence_target`, `delete_evidence_target` | Saved targets. Secrets are never returned |
+| `test_evidence_target` | Connect and sign in; returns a fingerprint to confirm for an unknown host |
+| `confirm_evidence_host_key` | Pin that fingerprint |
+| `collect_evidence` | Collect from a target onto an issue |
+| `list_evidence` | An issue's collections |
+| `export_evidence` | Save the plain ZIP. The AI may read an archive only after this |
+| `list_evidence_files`, `read_evidence_file` | View an archive in the app (one file up to 2 MiB) |
+

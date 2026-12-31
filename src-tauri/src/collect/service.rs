@@ -18,6 +18,8 @@ pub struct Job<'a> {
     pub target_id: &'a str,
     pub collections: &'a [Collection],
     pub reason: &'a str,
+    /// `Connect::describe` as the user approved it.
+    pub approved: &'a str,
 }
 
 fn lock(db: &Mutex<Connection>) -> Result<MutexGuard<'_, Connection>, String> {
@@ -64,6 +66,9 @@ fn run_with(
     let (to, id) = {
         let conn = lock(db)?;
         let to = store::login(&conn, job.target_id)?;
+        if to.describe() != job.approved {
+            return Err("The target changed after it was approved; try again".into());
+        }
         let host = &to.target.config.hostname;
         // The record and its audit entry exist together or not at all.
         let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
@@ -260,12 +265,19 @@ mod tests {
         }
     }
 
+    fn approved(world: &World) -> String {
+        store::login(&world.db.lock().unwrap(), &world.target)
+            .unwrap()
+            .describe()
+    }
+
     fn go(world: &World, connect: Result<Fake, String>) -> Result<store::Record, String> {
         let job = Job {
             issue_id: "i1",
             target_id: &world.target,
             collections: &[Collection::Processes],
             reason: "suspicious process",
+            approved: &approved(world),
         };
         run_with(
             &world.db,
@@ -374,6 +386,35 @@ mod tests {
         assert!(error.contains("/tmp/trcaa.abc123"), "{error}");
     }
 
+    #[test]
+    fn a_target_changed_after_approval_is_not_touched() {
+        let world = world();
+        let approved = approved(&world);
+        world
+            .db
+            .lock()
+            .unwrap()
+            .execute("UPDATE evidence_targets SET use_sudo = 1", [])
+            .unwrap();
+        let job = Job {
+            issue_id: "i1",
+            target_id: &world.target,
+            collections: &[Collection::Processes],
+            reason: "why",
+            approved: &approved,
+        };
+        let outcome = run_with(
+            &world.db,
+            world.dir.path(),
+            &KEY,
+            &job,
+            |_| panic!("connected to a target nobody approved"),
+            |_| Err(String::new()),
+        );
+        assert!(outcome.unwrap_err().contains("changed"));
+        assert!(audit(&world).is_empty());
+    }
+
     /// Needs an SSH server, like the transport's live test.
     #[test]
     #[ignore]
@@ -402,6 +443,7 @@ mod tests {
             target_id: &world.target,
             collections: &Collection::ALL,
             reason: "live test",
+            approved: &approved(&world),
         };
         let record = run(
             &world.db,
